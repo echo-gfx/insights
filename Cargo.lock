@@ -3855,28 +3855,40 @@ dependencies = [
 ]
 
 [[package]]
-name = "insights-bridge"
-version = "0.1.0"
-dependencies = [
- "tempfile",
-]
-
-[[package]]
 name = "insights-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "clap",
- "insights-bridge",
+ "insights-gui",
  "insights-i18n",
  "insights-ingest",
- "insights-ir",
+ "insights-model",
  "insights-query",
- "insights-ui",
+ "insights-tools",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "insights-gui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui-fps",
+ "gpui-kit",
+ "insights-i18n",
+ "insights-ingest",
+ "insights-model",
+ "insights-query",
+ "insights-tools",
+ "rfd",
+ "rustc-hash 2.1.5",
+ "serde",
+ "serde_json",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -3896,7 +3908,7 @@ dependencies = [
  "anyhow",
  "csv",
  "flate2",
- "insights-ir",
+ "insights-model",
  "insights-rgp",
  "insights-tracy",
  "prost",
@@ -3910,7 +3922,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "insights-ir"
+name = "insights-model"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.2",
@@ -3924,7 +3936,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "insights-ingest",
- "insights-ir",
+ "insights-model",
  "rayon",
  "rustc-hash 2.1.5",
  "serde",
@@ -3936,10 +3948,17 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "dunce",
- "insights-ir",
+ "insights-model",
  "insights-zstd-sys",
  "serde_json",
  "thiserror 2.0.24",
+]
+
+[[package]]
+name = "insights-tools"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]
@@ -3948,28 +3967,9 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "dunce",
- "insights-ir",
+ "insights-model",
  "insights-zstd-sys",
  "thiserror 2.0.24",
-]
-
-[[package]]
-name = "insights-ui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "gpui-fps",
- "gpui-kit",
- "insights-bridge",
- "insights-i18n",
- "insights-ingest",
- "insights-ir",
- "insights-query",
- "rfd",
- "rustc-hash 2.1.5",
- "serde",
- "serde_json",
- "xxhash-rust",
 ]
 
 [[package]]

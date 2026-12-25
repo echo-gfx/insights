@@ -1,6 +1,6 @@
 //! Evidence links never modify trace timing or infer a flow between different runs.
 use crate::manifest::Binding;
-use insights_ir::{AnnotationValue, TraceSession, Track, TrackDomain};
+use insights_model::{AnnotationValue, TraceSession, Track, TrackDomain};
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -103,7 +103,7 @@ fn attribute(s: &TraceSession, t: &Track, depth: u16, index: usize, key: &str) -
     })
 }
 
-fn frame_at(s: &TraceSession, time: u64) -> Option<&insights_ir::FrameRecord> {
+fn frame_at(s: &TraceSession, time: u64) -> Option<&insights_model::FrameRecord> {
     s.frames
         .get(s.frames.partition_point(|f| f.end_ns <= time))
         .filter(|f| f.start_ns <= time)

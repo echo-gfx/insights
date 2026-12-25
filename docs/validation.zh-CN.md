@@ -9,11 +9,11 @@
 ```sh
 cargo test --locked -p insights-i18n
 cargo test --locked -p insights-cli --no-default-features
-cargo test --locked -p insights-ui --all-features
+cargo test --locked -p insights-gui --all-features
 ```
 
 - [命令行测试](../crates/insights-cli/tests/cli.rs)核对两种语言下的 JSON、中文统计、HTML 语言标记和教程数值。帧表排除预热后为 13 帧，3 帧超预算。对比示例中，GBuffer 的每次平均耗时从 9 ms 降至 5 ms。
-- [桌面测试](../crates/insights-ui/src/workspace/docking.rs)检查切换语言后能返回已加载的录制、英文命令仍可搜索，未绑定和多目标时打开检查器。翻译统一由 `rust-i18n` 加载外部资源文件 [en.json](../crates/insights-i18n/locales/en.json) 和 [zh-CN.json](../crates/insights-i18n/locales/zh-CN.json)，由 `insights-i18n` 单测校验双语键、占位符和全库调用点一致性，离线 HTML 报告也从同一翻译源注入。新增文案时只翻译展示文本，保留文件路径、用户标记和 JSON 字段。
+- [桌面测试](../crates/insights-gui/src/workspace/docking.rs)检查切换语言后能返回已加载的录制、英文命令仍可搜索，未绑定和多目标时打开检查器。翻译统一由 `rust-i18n` 加载外部资源文件 [en.json](../crates/insights-i18n/locales/en.json) 和 [zh-CN.json](../crates/insights-i18n/locales/zh-CN.json)，由 `insights-i18n` 单测校验双语键、占位符和全库调用点一致性，离线 HTML 报告也从同一翻译源注入。新增文案时只翻译展示文本，保留文件路径、用户标记和 JSON 字段。
 - 教程截图来自 Xvfb、Mesa llvmpipe 下运行的桌面程序和 Chromium 打开的离线 HTML。查询基准可执行 `cargo bench --locked -p insights-query --bench timeline`。
 
 ## 公开抓包

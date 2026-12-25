@@ -3,12 +3,13 @@ name = "insights-ingest"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
 csv = "1.4"
 flate2.workspace = true
-insights-ir.workspace = true
+insights-model.workspace = true
 insights-rgp.workspace = true
 insights-tracy.workspace = true
 prost.workspace = true

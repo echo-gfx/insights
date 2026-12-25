@@ -4,7 +4,7 @@ use crate::{
     manifest::ManifestAssetKind,
 };
 use anyhow::{Context, Result, ensure};
-use insights_ir::{SourceFormat, TraceSession, TrackDomain};
+use insights_model::{SourceFormat, TraceSession, TrackDomain};
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 

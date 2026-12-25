@@ -79,7 +79,7 @@ impl Locale {
     }
 
     /// Translate a dynamic runtime English message (such as a diagnostic warning from
-    /// `insights-query`, `insights-ingest`, or `insights-bridge`), falling back to `message`.
+    /// `insights-query`, `insights-ingest`, or `insights-tools`), falling back to `message`.
     pub fn translate(self, message: &str) -> &str {
         match self {
             Self::English => message,
@@ -388,7 +388,7 @@ mod tests {
     fn all_workspace_keys_exist_in_locale_catalogs() {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = Vec::new();
-        for sub in ["crates/insights-cli/src", "crates/insights-ui/src"] {
+        for sub in ["crates/insights-cli/src", "crates/insights-gui/src"] {
             collect_rs_files(&workspace.join(sub), &mut files);
         }
         let mut checked_rust_keys = 0usize;
@@ -411,7 +411,8 @@ mod tests {
         );
 
         let report_js =
-            std::fs::read_to_string(workspace.join("crates/insights-cli/src/report.js")).unwrap();
+            std::fs::read_to_string(workspace.join("crates/insights-cli/assets/report.js"))
+                .unwrap();
         let js_keys = scan_macro_keys(&report_js, "t(", true);
         assert!(!js_keys.is_empty(), "expected to scan report.js i18n keys");
         for short_key in js_keys {

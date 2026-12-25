@@ -1,0 +1,441 @@
+//! Summary and regression tables share virtual rows, marker identity and sorting.
+
+mod table;
+#[cfg(test)]
+mod tests;
+
+use gpui_kit::component::{
+    Sizable, Size,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
+    table::{DataTable, TableEvent, TableState},
+    theme::ActiveTheme,
+};
+use gpui_kit::{
+    App, ClipboardItem, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Subscription,
+    WeakEntity, Window, div, prelude::*, px,
+};
+use insights_i18n::{t, tf, tr};
+use insights_model::TrackDomain;
+use insights_query::comparison::{Metric, Status};
+
+use crate::{
+    session::format_duration,
+    workspace::{MarkerKey, Workspace},
+};
+
+pub(in crate::panels) use table::domain_badge;
+use table::{Filters, Markers, Rows};
+
+pub(crate) struct SummaryPanel {
+    workspace: WeakEntity<Workspace>,
+    input: Entity<InputState>,
+    table: Entity<TableState<Markers>>,
+    diff: bool,
+    filters: Filters,
+    synced: Option<usize>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SummaryPanel {
+    pub(crate) fn refresh_language(&self, window: &mut Window, cx: &mut App) {
+        self.input.update(cx, |input, cx| {
+            input.set_placeholder(t!("ui.summary.filter_paths"), window, cx)
+        });
+        self.table.update(cx, |table, cx| table.refresh(cx));
+    }
+
+    pub(crate) fn new(
+        ws: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::create(ws, false, window, cx)
+    }
+
+    pub(crate) fn regressions(
+        ws: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::create(ws, true, window, cx)
+    }
+
+    fn create(
+        workspace: WeakEntity<Workspace>,
+        diff: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t!("ui.summary.filter_paths")));
+        let table = cx.new(|cx| {
+            TableState::new(Markers::new(diff), window, cx)
+                .multi_sort(true)
+                .col_resizable(true)
+                .col_movable(false)
+                .row_selectable(true)
+        });
+        let filter = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.filters.query = input.read(cx).value().trim().to_lowercase();
+                cx.notify();
+            }
+        });
+        let select = cx.subscribe(&table, |this, table, event: &TableEvent, cx| match event {
+            TableEvent::ColumnWidthsChanged(widths) => table.update(cx, |state, _| {
+                let d = state.delegate_mut();
+                for ((key, _, _), width) in d.columns.iter().zip(widths) {
+                    d.widths.insert(key, *width);
+                }
+            }),
+            TableEvent::SelectRow(index) => {
+                if this.synced.take() == Some(*index) {
+                    return;
+                }
+                let d = table.read(cx).delegate();
+                let Some(&i) = d.order.get(*index) else {
+                    return;
+                };
+                let (domain, path) = d.rows.key(i);
+                let key = MarkerKey {
+                    domain,
+                    path: path.to_vec(),
+                };
+                let _ = this.workspace.update(cx, |ws, cx| {
+                    if this.diff {
+                        ws.focus_pair(key, cx)
+                    } else {
+                        ws.focus_marker(key.domain, key.path, cx)
+                    }
+                });
+            }
+            _ => {}
+        });
+        Self {
+            workspace,
+            input,
+            table,
+            diff,
+            filters: Filters::default(),
+            synced: None,
+            _subscriptions: vec![filter, select],
+        }
+    }
+
+    fn copy(&self, cx: &mut Context<Self>) {
+        let table = self.table.read(cx);
+        if let Some(text) = table
+            .selected_row()
+            .and_then(|i| table.delegate().row_text(i))
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+}
+
+impl Focusable for SummaryPanel {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.table.focus_handle(cx)
+    }
+}
+
+impl Render for SummaryPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(ws) = self.workspace.upgrade() else {
+            return div().into_any_element();
+        };
+        let ws = ws.read(cx);
+        let diff = self.diff;
+        let width = ws.panel_width(if diff { "regressions" } else { "summary" }, window, cx);
+        let (rows, selection, loading) = if diff {
+            self.filters.metric = ws.pair.metric;
+            self.filters.threshold = ws.pair.threshold;
+            (
+                Rows::Diff(ws.pair.rows.clone()),
+                ws.pair.selected.clone(),
+                ws.pair.loading,
+            )
+        } else {
+            self.filters.domain = ws.domain_filter;
+            (
+                Rows::Summary(ws.active_markers()),
+                ws.selection.clone(),
+                ws.active_time_range.is_some() && ws.scoped_markers.is_none(),
+            )
+        };
+        self.filters.unit = ws.prefs.time_unit;
+        let scope = if diff {
+            ws.pair.scope.map(|r| r[0])
+        } else {
+            ws.active_time_range
+        };
+        let filters = self.filters.clone();
+        let range_label = scope.map(|(lo, hi)| {
+            tf!(
+                "ui.summary.range_x",
+                v = format_duration((hi - lo) as f64, filters.unit)
+            )
+        });
+        let table = self.table.clone();
+        let count = table.update(cx, |table, cx| {
+            let d = table.delegate_mut();
+            if !d.rows.same(&rows) || d.filters != filters {
+                d.replace(rows, filters.clone());
+                table.refresh(cx);
+            }
+            let d = table.delegate();
+            let count = d.order.len();
+            let target = selection.as_ref().and_then(|key| {
+                d.order
+                    .iter()
+                    .position(|&i| d.rows.key(i) == (key.domain, key.path.as_slice()))
+            });
+            // The workspace keeps its selection when the timeline takes focus.
+            // Store the source index so the emphasis follows header sorts too.
+            let highlighted = target.map(|row| d.order[row]);
+            if d.highlighted != highlighted {
+                table.delegate_mut().highlighted = highlighted;
+                cx.notify();
+            }
+            if target != table.selected_row() {
+                if let Some(i) = target {
+                    self.synced = Some(i);
+                    table.set_selected_row(i, cx);
+                    table.scroll_to_row(i, cx);
+                } else {
+                    table.clear_selection(cx)
+                }
+            }
+            count
+        });
+        let theme = crate::style::ChromeStyle::panel_theme(cx.theme());
+        let colors = crate::style::ChromeStyle::new(&theme);
+        let domain = filters.domain;
+        let status = filters.status;
+        let compact = width < 800.;
+        let mut controls = div()
+            .id("marker-controls")
+            .flex()
+            .items_center()
+            .gap_1()
+            .h(px(30.))
+            .flex_shrink_0()
+            .px_2()
+            .overflow_x_scroll()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.sidebar)
+            .text_xs()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w(px(if width < 600. {
+                        88.
+                    } else if compact {
+                        108.
+                    } else {
+                        162.
+                    }))
+                    .child(
+                        Styled::h(Input::new(&self.input).xsmall(), crate::style::CONTROL)
+                            .rounded(crate::style::BUTTON_RADIUS)
+                            .bg(colors.field)
+                            .border_color(colors.border),
+                    ),
+            )
+            .child(
+                Button::new("domain")
+                    .rounded(crate::style::BUTTON_RADIUS)
+                    .ghost()
+                    .xsmall()
+                    .label(tr(domain.map_or("All domains", TrackDomain::label)))
+                    .tooltip(t!("ui.summary.cycle_all_domains_gpu_cpu_and_other"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let next = match domain {
+                            None => Some(TrackDomain::Gpu),
+                            Some(TrackDomain::Gpu) => Some(TrackDomain::Cpu),
+                            Some(TrackDomain::Cpu) => Some(TrackDomain::Other),
+                            _ => None,
+                        };
+                        if diff {
+                            this.filters.domain = next;
+                            cx.notify()
+                        } else {
+                            let _ = this
+                                .workspace
+                                .update(cx, |ws, cx| ws.set_domain_filter(next, cx));
+                        }
+                    })),
+            );
+        if diff {
+            for (name, metric) in [
+                ("Mean", Metric::Mean),
+                ("P50", Metric::P50),
+                ("P95", Metric::P95),
+                ("P99", Metric::P99),
+            ] {
+                let ws = self.workspace.clone();
+                controls = controls.child(
+                    Button::new(name)
+                        .rounded(crate::style::BUTTON_RADIUS)
+                        .xsmall()
+                        .ghost()
+                        .toggled(metric == filters.metric)
+                        .when(metric == filters.metric, |s| {
+                            s.bg(colors.selected).text_color(colors.accent)
+                        })
+                        .label(tr(name))
+                        .on_click(move |_, _, cx| {
+                            let _ = ws.update(cx, |ws, cx| ws.set_pair_metric(metric, cx));
+                        }),
+                );
+            }
+            let ws = self.workspace.clone();
+            controls = controls
+                .child(
+                    Button::new("status")
+                        .rounded(crate::style::BUTTON_RADIUS)
+                        .ghost()
+                        .xsmall()
+                        .label(status.map_or_else(
+                            || t!("ui.summary.all_changes").into(),
+                            |s| crate::session::status_label(s).to_owned(),
+                        ))
+                        .tooltip(t!("ui.summary.filter_by_change_status"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.filters.status = match status {
+                                None => Some(Status::Regression),
+                                Some(Status::Regression) => Some(Status::Improvement),
+                                Some(Status::Improvement) => Some(Status::Added),
+                                Some(Status::Added) => Some(Status::Removed),
+                                Some(Status::Removed) => Some(Status::Stable),
+                                _ => None,
+                            };
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("threshold")
+                        .rounded(crate::style::BUTTON_RADIUS)
+                        .ghost()
+                        .xsmall()
+                        .label(format!("±{}%", filters.threshold))
+                        .tooltip(t!("ui.summary.cycle_noise_threshold_0_pct_1_pct_5"))
+                        .on_click(move |_, _, cx| {
+                            let _ = ws.update(cx, |ws, cx| {
+                                ws.pair.threshold = match ws.pair.threshold as u32 {
+                                    0 => 1.,
+                                    1 => 5.,
+                                    5 => 10.,
+                                    _ => 0.,
+                                };
+                                ws.notify_compare(cx);
+                            });
+                        }),
+                );
+        } else {
+            controls = controls.child(
+                Button::new("hide-roots")
+                    .rounded(crate::style::BUTTON_RADIUS)
+                    .ghost()
+                    .xsmall()
+                    .label(if filters.hide_roots {
+                        t!("ui.summary.show_roots")
+                    } else {
+                        t!("ui.summary.hide_roots")
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.filters.hide_roots = !this.filters.hide_roots;
+                        cx.notify();
+                    })),
+            );
+        }
+        let ws = self.workspace.clone();
+        controls = controls
+            .when_some(range_label, |s, label| {
+                s.child(Button::new("clear-scope").xsmall().label(label).on_click(
+                    move |_, _, cx| {
+                        let _ = ws.update(cx, |ws, cx| {
+                            if diff {
+                                ws.compare_selection(cx)
+                            } else {
+                                ws.clear_time_range(cx)
+                            }
+                        });
+                    },
+                ))
+            })
+            .child(div().flex_1())
+            .when(!compact, |s| {
+                s.child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .whitespace_nowrap()
+                        .child(if loading {
+                            t!("ui.summary.computing").into()
+                        } else {
+                            tf!("ui.summary.markers", count = count)
+                        }),
+                )
+            })
+            .child(
+                Button::new("columns")
+                    .rounded(crate::style::BUTTON_RADIUS)
+                    .ghost()
+                    .xsmall()
+                    .label(if filters.expanded {
+                        t!("ui.summary.fewer_columns")
+                    } else {
+                        t!("ui.summary.columns")
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.filters.expanded = !this.filters.expanded;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("copy-row")
+                    .rounded(crate::style::BUTTON_RADIUS)
+                    .ghost()
+                    .xsmall()
+                    .label(t!("ui.summary.copy"))
+                    .tooltip(t!("ui.summary.copy_the_selected_row_as_tab"))
+                    .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
+            );
+        div()
+            .id(if diff { "regressions" } else { "summary" })
+            .on_action(cx.listener(|this, _: &crate::actions::CopyMarkerRow, _, cx| this.copy(cx)))
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(controls)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .when(!loading, |el| {
+                        el.child(
+                            DataTable::new(&self.table)
+                                .with_size(Size::Size(px(24.)))
+                                .header_row_height(px(25.))
+                                .bordered(false)
+                                .stripe(false)
+                                .scroll_bounce(false),
+                        )
+                    })
+                    .when(loading, |el| {
+                        el.child(
+                            div()
+                                .p_3()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(t!("ui.common.computing_statistics")),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+}

@@ -1,6 +1,6 @@
 //! Assemble already-timed events while preserving track identity and sparse data.
 use anyhow::{Result, ensure};
-use insights_ir::*;
+use insights_model::*;
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Default)]

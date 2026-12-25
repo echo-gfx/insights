@@ -3,7 +3,7 @@
 use crate::events::{Events, ns};
 use anyhow::{Context, Result, bail, ensure};
 use csv::{ReaderBuilder, StringRecord};
-use insights_ir::*;
+use insights_model::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, io::Read};

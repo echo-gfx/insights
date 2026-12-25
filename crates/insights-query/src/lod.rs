@@ -1,4 +1,4 @@
-use insights_ir::{DepthLane, StringId, Track};
+use insights_model::{DepthLane, StringId, Track};
 use serde::Serialize;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

@@ -1,4 +1,4 @@
-use crate::Output;
+use crate::output::Output;
 use anyhow::Result;
 use base64::Engine;
 use insights_i18n::{locale, t, tf, tr};
@@ -299,7 +299,7 @@ pub fn page(title: &str, body: &str) -> String {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
 <title>{title}</title><style>{}</style><main><header>ECHO &nbsp; / &nbsp; INSIGHTS &nbsp; · &nbsp; {}</header><h1>{title}</h1>{body}</main></html>"##,
         locale().tag(),
-        include_str!("report.css"),
+        include_str!("../assets/report.css"),
         t!("cli.report.offline_report")
     )
 }
@@ -364,7 +364,7 @@ pub fn html(b: &SessionBundle, a: &Analysis, comparison: Option<&Comparison>) ->
         &format!(
             r#"<div id="overview"></div>{diff}<div id="evidence"></div><noscript><pre>{}</pre></noscript><script type="application/json" id="data">{payload}</script><script>{}</script>"#,
             escape(&analysis(a)),
-            include_str!("report.js")
+            include_str!("../assets/report.js")
         ),
     )
 }

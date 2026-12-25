@@ -1,6 +1,6 @@
 //! Deterministic trace generation for development, benchmarks, and regression checks.
 
-use insights_ir::{
+use insights_model::{
     AnnotationValue, CounterSample, CounterTrack, DeviceInfo, FlowEdge, FlowKind, FrameRecord,
     RawAnnotation, RawSlice, SourceFormat, StringInterner, TraceSession, Track, TrackKind,
 };

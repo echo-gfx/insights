@@ -2,14 +2,14 @@
 resolver = "3"
 members = [
     "crates/insights-i18n",
-    "crates/insights-ir",
+    "crates/insights-model",
     "crates/insights-query",
     "crates/insights-ingest",
-    "crates/insights-bridge",
+    "crates/insights-tools",
     "crates/insights-zstd-sys",
     "crates/insights-tracy",
     "crates/insights-rgp",
-    "crates/insights-ui",
+    "crates/insights-gui",
     "crates/insights-cli",
 ]
 
@@ -17,6 +17,7 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+rust-version = "1.88"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -32,14 +33,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 thiserror = "2"
-insights-bridge = { path = "crates/insights-bridge" }
+insights-tools = { path = "crates/insights-tools" }
 insights-i18n = { path = "crates/insights-i18n" }
-insights-ir = { path = "crates/insights-ir" }
+insights-model = { path = "crates/insights-model" }
 insights-ingest = { path = "crates/insights-ingest" }
 insights-query = { path = "crates/insights-query" }
 insights-rgp = { path = "crates/insights-rgp" }
 insights-tracy = { path = "crates/insights-tracy" }
-insights-ui = { path = "crates/insights-ui" }
+insights-gui = { path = "crates/insights-gui" }
 insights-zstd-sys = { path = "crates/insights-zstd-sys" }
 
 [workspace.lints.rust]

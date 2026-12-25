@@ -76,7 +76,7 @@ impl Timings {
             }
             s.end_ns = s.end_ns.max(end);
             if end == start {
-                s.checkpoints.push(insights_ir::Checkpoint {
+                s.checkpoints.push(insights_model::Checkpoint {
                     timestamp_ns: start,
                     name: format!("{label} (queue {})", e.queue),
                 });

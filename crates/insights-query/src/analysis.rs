@@ -1,6 +1,6 @@
 //! Headless frame pacing and evidence for excursions. All times are nanoseconds.
 use super::{MarkerSummary, gpu_coverage, percentile, summarize_markers_in_range};
-use insights_ir::{FlowKind, FrameRecord, TraceSession, TrackDomain};
+use insights_model::{FlowKind, FrameRecord, TraceSession, TrackDomain};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 

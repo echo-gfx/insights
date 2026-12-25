@@ -4,7 +4,7 @@ use crate::{
     analysis::{FrameStats, frame_stats},
     diff_summaries, summarize_markers_in_range,
 };
-use insights_ir::{TraceSession, Track, TrackDomain, TrackId};
+use insights_model::{TraceSession, Track, TrackDomain, TrackId};
 use serde::Serialize;
 
 /// Select the same population for the table, representative events and reports.

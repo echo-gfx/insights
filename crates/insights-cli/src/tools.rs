@@ -1,7 +1,7 @@
-use crate::Output;
+use crate::output::Output;
 use anyhow::{Context, Result, bail, ensure};
-use insights_bridge::{ToolKind, discover};
 use insights_i18n::{t, tf, tr};
+use insights_tools::{ToolKind, discover};
 use serde_json::json;
 use std::{
     fs,
@@ -84,12 +84,12 @@ pub fn replay(args: Replay) -> Result<()> {
     insights_ingest::rdc::scan_path(&args.path)?;
     let exe=args.python.or_else(||std::env::var_os("INSIGHTS_RENDERDOC_PYTHON").map(PathBuf::from)).context("set INSIGHTS_RENDERDOC_PYTHON or --python to a trusted interpreter with the renderdoc module")?;
     ensure!(
-        exe.is_absolute() && insights_bridge::is_executable(&exe),
+        exe.is_absolute() && insights_tools::is_executable(&exe),
         "expected absolute Python executable"
     );
     let mut cmd = Command::new(exe);
     cmd.env("PYTHONSAFEPATH", "1")
-        .args(["-u", "-c", include_str!("rdc_worker.py")])
+        .args(["-u", "-c", include_str!("../assets/rdc_worker.py")])
         .arg(args.path.canonicalize()?);
     let request = json!({"event":args.event});
     let response = cmd

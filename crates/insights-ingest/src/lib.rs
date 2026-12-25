@@ -10,7 +10,7 @@ pub mod rdc;
 pub mod synthetic;
 pub mod tabular;
 
-use insights_ir::{SourceFormat, TraceSession};
+use insights_model::{SourceFormat, TraceSession};
 use std::path::Path;
 
 /// A trace source that can be converted into the shared intermediate representation.
