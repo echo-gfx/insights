@@ -62,7 +62,19 @@ impl SessionSlot {
         self.resolutions.get(index)?.as_ref()
     }
     fn event(&self, index: Option<usize>, context: &DebugContext) -> Option<u32> {
-        let i = index?;
+        let Some(i) = index else {
+            let primary = self.primary.as_ref()?;
+            if primary.kind != ManifestAssetKind::RenderDoc
+                || self.session.source_format != insights_model::SourceFormat::RenderDoc
+                || self.session.metadata.ambiguous_stream
+            {
+                return None;
+            }
+            return context
+                .slice_uint(&self.session, "rdc.event_id")
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|&id| id > 0);
+        };
         let asset = self.linked_assets.get(i)?;
         if asset.kind != ManifestAssetKind::RenderDoc
             || asset.rdc_metadata.is_none()
@@ -677,6 +689,17 @@ impl Workspace {
                 "{version} · {}",
                 format_file_size(meta.file_size_bytes)
             )));
+            if index.is_none() && asset.kind == ManifestAssetKind::RenderDoc {
+                let replay = workspace.clone();
+                buttons = buttons.child(
+                    style::button(format!("{id}-re-replay"))
+                        .ghost()
+                        .label(t!("ui.evidence.re_replay"))
+                        .on_click(move |_, _, cx| {
+                            let _ = replay.update(cx, |ws, cx| ws.reload_without_cache(side, cx));
+                        }),
+                );
+            }
             if meta.thumbnail_size.is_some() {
                 let preview = workspace.clone();
                 let path = asset.path.clone();

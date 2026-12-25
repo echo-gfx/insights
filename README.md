@@ -30,12 +30,12 @@ The desktop follows the system language. Use **Settings → Language** (`Ctrl+,`
 | A trace and a graphics capture | Open the folder, save its manifest and bind an attachment to a frame or pass. `Ctrl+Enter` opens a unique linked target. |
 | Two recordings | Run `insights compare BASE HEAD --domain gpu` or `insights compare BASE HEAD --format html -o comparison.html`. |
 
-Run `insights doctor` to check installed viewers and readers. A verified RenderDoc event can be selected in qrenderdoc. For other viewers, click **Open in** followed by the viewer name to launch it and copy the selection for manual lookup. A manifest never launches programs on import. Only replay trusted captures.
+Run `insights doctor` to check installed viewers, readers, and RenderDoc replay backends. Opening a primary `.rdc` directly replays it through local RenderDoc (preferring headless Python `renderdoc` and falling back to installed `qrenderdoc`) with local disk caching, so any selected pass or draw can jump straight to its EID in `qrenderdoc` via `Ctrl+Enter`. Linked `.rdc` assets inside a manifest remain fast header-only scans. Only replay trusted captures.
 
 ## Build options
 
 - Build the portable CLI with `cargo build --locked -p insights-cli --no-default-features`. The [CI workflow](.github/workflows/ci.yml) lists desktop packages for Ubuntu and tests headless builds on Linux and Windows.
-- Built-in readers include Perfetto, Chrome Trace, frame logs, timing CSV, pinned Tracy (0.9.0–0.11.1), AMD RGP queue timings, Nsight Systems SQLite, PIX Timing SQLite and RenderDoc headers. Building requires a C/C++20 toolchain for the native readers.
+- Built-in readers include Perfetto, Chrome Trace, frame logs, timing CSV, pinned Tracy (0.9.0–0.11.1), AMD RGP queue timings, Nsight Systems SQLite, PIX Timing SQLite and RenderDoc `.rdc` (replayed locally with disk caching, falling back to header + thumbnail). Building requires a C/C++20 toolchain for the native readers.
 - To emit correlated frames, passes and submits from a custom engine, follow the [Chrome Trace JSON extension convention](docs/capture.zh-CN.md).
 
 Further reading in Chinese includes the [workbench reference](docs/guide.zh-CN.md), [tool support](docs/tools.zh-CN.md), [collection and engine integration](docs/capture.zh-CN.md), [validation](docs/validation.zh-CN.md) and [project scope](docs/PLAN.md).

@@ -39,7 +39,7 @@
 | [PresentMon](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md) | 读取 CSV，Windows 用控制台采集器按进程采集 | 按进程和交换链分流。多路预览提示来源有歧义。呈现间隔、显示间隔和 GPU 忙碌时间需要分开解释 |
 | [MangoHud](https://github.com/flightlessmango/MangoHud/blob/master/data/MangoHud.conf) | 读取日志、传感器，Linux 支持命令包装 | 稀疏采样仅用于诊断。采集逐帧日志时使用 log_interval=0 |
 | Tracy | 内置 v0.11.1 TracyWorker、原厂 CSV 导入和查看器桥接 | 原生跨版本能力受固定上游版本限制。新版使用匹配版本的 [tracy-csvexport](https://github.com/wolfpld/tracy/tree/master/csvexport) 导出单次 CPU 或 GPU 事件 |
-| RenderDoc | 读取 RDC 头和 JPEG。可从帧或 Pass 通过 qrenderdoc 定位已绑定事件。CLI 按需列出动作树或查询单个动作 | 校验文件、动作号和实际选中事件。计时、管线和资源交由 RenderDoc 查看 |
+| RenderDoc | 直接重放主 `.rdc` 提取完整 Action/Pass 树、GPU 耗时（`EventGPUDuration`）、跨厂商通用计数器与 EID 并本地缓存（优先无头 Python 模块，回退已安装的 `qrenderdoc`）；无可用重放环境或作为清单附件时仅读文件头和缩略图。选中任意 Pass/Draw 可直接通过 `qrenderdoc` 定位 EID | 时间为按 EID 顺序拼接的重放 GPU 时长，不反映硬件队列并发重叠。管线、资源和着色器检查交由 RenderDoc 查看 |
 | [Nsight Systems](https://docs.nvidia.com/nsight-systems/AnalysisGuide/) | 内置 SQLite 读取 NVTX、Vulkan、DX12 API 和工作负载，桥接查看器 | 缺少表或关联键时不能还原完整调度。保留 .nsys-rep 给官方工具 |
 | [PIX on Windows](https://devblogs.microsoft.com/pix/querying-the-pix-timing-capture-file-format/) | 内置官方 Timing Capture SQLite 表读取和可信 PixStorage.dll，桥接 PIX | 针对 D3D12。GPU Capture 与 Timing Capture 的容器和语义不同，GPU Capture 作为附件 |
 | AMD RGP、Radeon Developer Panel | 内置读取严格校验过的 RDF 队列子集和部分旧式 RADV 抓包，发现 RDP、打开 RGP | 命令缓冲区粒度时间，单独标为 profile。缺失精确时间的事件仅作提示，不推断着色器级原因 |

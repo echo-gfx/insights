@@ -1,0 +1,333 @@
+//! Convert extracted RenderDoc replay data into a factual [`TraceSession`].
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use insights_model::{
+    AnnotationValue, CaptureMetadata, CounterSample, CounterTrack, DepthLane, DeviceInfo,
+    FrameRecord, RawAnnotation, Slice, SliceAnnotation, SliceCorrelation, SourceFormat,
+    StringInterner, TraceSession, Track, TrackKind,
+};
+
+use crate::header::RdcMetadata;
+use crate::replay::{ReplayAction, ReplayCapture};
+
+pub const SEQUENTIAL_TIMING_WARNING: &str = "RenderDoc replay durations are laid out sequentially by event ID and do not reflect hardware queue overlap.";
+pub const NO_TIMING_WARNING: &str = "RenderDoc replay succeeded without GPU timing support on this driver; durations are 0 ns (action hierarchy, counts, counters, and EID lookup remain available).";
+
+/// Convert a [`ReplayCapture`] into an honest [`TraceSession`].
+pub fn to_trace_session(capture: &ReplayCapture, header: &RdcMetadata) -> TraceSession {
+    let mut strings = StringInterner::default();
+    let mut lane_slices: Vec<Vec<Slice>> = Vec::new();
+    let mut correlations: Vec<SliceCorrelation> = Vec::with_capacity(capture.actions.len());
+    let mut annotations: Vec<SliceAnnotation> = Vec::with_capacity(capture.actions.len() * 3);
+
+    // Map event ID -> index in capture.actions (first occurrence wins).
+    let mut by_eid: HashMap<u32, usize> = HashMap::with_capacity(capture.actions.len());
+    for (idx, action) in capture.actions.iter().enumerate() {
+        by_eid.entry(action.event).or_insert(idx);
+    }
+
+    // Build parent -> ordered children adjacency list; orphaned parents become roots.
+    let mut children: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut roots = Vec::new();
+    for (idx, action) in capture.actions.iter().enumerate() {
+        if let Some(parent_eid) = action.parent
+            && parent_eid != action.event
+            && by_eid.contains_key(&parent_eid)
+        {
+            children.entry(parent_eid).or_default().push(idx);
+        } else {
+            roots.push(idx);
+        }
+    }
+
+    let mut counter_samples: BTreeMap<String, Vec<CounterSample>> = BTreeMap::new();
+    for def in &capture.counters {
+        counter_samples.entry(def.name.clone()).or_default();
+    }
+
+    let mut cursor_ns: u64 = 0;
+    let mut visited = HashSet::with_capacity(capture.actions.len());
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit(
+        idx: usize,
+        depth: u16,
+        capture: &ReplayCapture,
+        children: &HashMap<u32, Vec<usize>>,
+        visited: &mut HashSet<usize>,
+        cursor_ns: &mut u64,
+        strings: &mut StringInterner,
+        lane_slices: &mut Vec<Vec<Slice>>,
+        correlations: &mut Vec<SliceCorrelation>,
+        annotations: &mut Vec<SliceAnnotation>,
+        counter_samples: &mut BTreeMap<String, Vec<CounterSample>>,
+    ) {
+        if !visited.insert(idx) {
+            return;
+        }
+        let action = &capture.actions[idx];
+        let start_ns = *cursor_ns;
+
+        let depth_usize = depth as usize;
+        if depth_usize >= lane_slices.len() {
+            lane_slices.resize_with(depth_usize + 1, Vec::new);
+        }
+        let slice_slot = lane_slices[depth_usize].len();
+
+        let name_id = strings.intern(&action.name);
+        let category = if action.category.is_empty() {
+            "Action"
+        } else {
+            action.category.as_str()
+        };
+        let category_id = strings.intern(category);
+
+        // Push directly onto the exact tree depth lane so 0 ns siblings never spill
+        // under a following positive-duration sibling.
+        lane_slices[depth_usize].push(Slice {
+            start_ns,
+            dur_ns: 0,
+            name_id,
+            category_id,
+        });
+        if let Ok(slice_index) = u32::try_from(slice_slot) {
+            correlations.push(SliceCorrelation {
+                depth,
+                slice_index,
+                key: u64::from(action.event),
+            });
+            for ann in build_annotations(action, strings) {
+                annotations.push(SliceAnnotation {
+                    depth,
+                    slice_index,
+                    key_id: ann.key_id,
+                    value: ann.value,
+                });
+            }
+        }
+
+        let own_gpu_ns = if capture.timing_available {
+            action.gpu_ns.unwrap_or(0)
+        } else {
+            0
+        };
+
+        if let Some(child_indices) = children.get(&action.event) {
+            let next_depth = depth.saturating_add(1);
+            for &child_idx in child_indices {
+                visit(
+                    child_idx,
+                    next_depth,
+                    capture,
+                    children,
+                    visited,
+                    cursor_ns,
+                    strings,
+                    lane_slices,
+                    correlations,
+                    annotations,
+                    counter_samples,
+                );
+            }
+            let children_span = cursor_ns.saturating_sub(start_ns);
+            let dur_ns = children_span.max(own_gpu_ns);
+            lane_slices[depth_usize][slice_slot].dur_ns = dur_ns;
+            *cursor_ns = start_ns.saturating_add(dur_ns);
+        } else {
+            lane_slices[depth_usize][slice_slot].dur_ns = own_gpu_ns;
+            *cursor_ns = start_ns.saturating_add(own_gpu_ns);
+        }
+
+        for (cname, &val) in &action.counters {
+            if val.is_finite() {
+                counter_samples
+                    .entry(cname.clone())
+                    .or_default()
+                    .push(CounterSample {
+                        timestamp_ns: start_ns,
+                        value: val,
+                    });
+            }
+        }
+    }
+
+    for root_idx in roots {
+        visit(
+            root_idx,
+            0,
+            capture,
+            &children,
+            &mut visited,
+            &mut cursor_ns,
+            &mut strings,
+            &mut lane_slices,
+            &mut correlations,
+            &mut annotations,
+            &mut counter_samples,
+        );
+    }
+
+    // Visit any cyclic or disconnected nodes defensively so no action is dropped.
+    for idx in 0..capture.actions.len() {
+        if !visited.contains(&idx) {
+            visit(
+                idx,
+                0,
+                capture,
+                &children,
+                &mut visited,
+                &mut cursor_ns,
+                &mut strings,
+                &mut lane_slices,
+                &mut correlations,
+                &mut annotations,
+                &mut counter_samples,
+            );
+        }
+    }
+
+    correlations.sort_unstable_by_key(|entry| (entry.depth, entry.slice_index));
+    annotations.sort_by_key(|entry| (entry.depth, entry.slice_index));
+
+    let queue_name = match capture.api.as_deref() {
+        Some(api) if !api.is_empty() => format!("GPU ({api})"),
+        _ => "GPU".to_owned(),
+    };
+    let track_name_id = strings.intern(&queue_name);
+    let track = Track {
+        id: 0,
+        name_id: track_name_id,
+        kind: TrackKind::GpuQueue { queue_name },
+        parent_id: None,
+        lanes: lane_slices.into_iter().map(DepthLane::new).collect(),
+        correlations,
+        annotations,
+    };
+
+    let unit_map: HashMap<&str, Option<&str>> = capture
+        .counters
+        .iter()
+        .map(|d| (d.name.as_str(), d.unit.as_deref()))
+        .collect();
+    let counters: Vec<CounterTrack> = counter_samples
+        .into_iter()
+        .filter(|(_, samples)| !samples.is_empty())
+        .map(|(name, samples)| {
+            let unit = unit_map
+                .get(name.as_str())
+                .and_then(|u| *u)
+                .map(str::to_owned);
+            CounterTrack {
+                name,
+                unit,
+                samples,
+            }
+        })
+        .collect();
+
+    let total_ns = cursor_ns;
+    let frames = if capture.timing_available && total_ns > 0 {
+        vec![FrameRecord {
+            frame_number: 1,
+            start_ns: 0,
+            end_ns: total_ns,
+        }]
+    } else {
+        Vec::new()
+    };
+
+    let mut warnings = Vec::new();
+    if capture.timing_available {
+        warnings.push(SEQUENTIAL_TIMING_WARNING.to_owned());
+    } else {
+        warnings.push(NO_TIMING_WARNING.to_owned());
+    }
+
+    let metadata = CaptureMetadata {
+        backend: capture.api.clone(),
+        gpu: capture.gpu.clone(),
+        driver: capture
+            .driver
+            .clone()
+            .or_else(|| header.renderdoc_version.clone()),
+        resolution: capture.resolution.clone(),
+        capture_mode: Some("renderdoc_replay".to_owned()),
+        frame_source: capture
+            .timing_available
+            .then(|| "renderdoc_replay_gpu_duration".to_owned()),
+        ..CaptureMetadata::default()
+    };
+
+    let device = DeviceInfo {
+        name: capture.gpu.clone(),
+        vendor: None,
+        backend: capture.api.clone(),
+    };
+
+    TraceSession {
+        source_format: SourceFormat::RenderDoc,
+        metadata,
+        checkpoints: Vec::new(),
+        resources: Vec::new(),
+        warnings,
+        device,
+        start_ns: 0,
+        end_ns: total_ns,
+        strings,
+        frames,
+        tracks: vec![track],
+        counters,
+        flows: Vec::new(),
+        correlation_anchors: Vec::new(),
+    }
+}
+
+fn build_annotations(action: &ReplayAction, strings: &mut StringInterner) -> Vec<RawAnnotation> {
+    let mut anns = Vec::new();
+    anns.push(RawAnnotation {
+        key_id: strings.intern("rdc.event_id"),
+        value: AnnotationValue::Uint(u64::from(action.event)),
+    });
+    if !action.flags.is_empty() {
+        let val_id = strings.intern(&action.flags);
+        anns.push(RawAnnotation {
+            key_id: strings.intern("action.flags"),
+            value: AnnotationValue::String(val_id),
+        });
+    }
+    if action.draw_index_count > 0 {
+        anns.push(RawAnnotation {
+            key_id: strings.intern("draw.indices"),
+            value: AnnotationValue::Uint(u64::from(action.draw_index_count)),
+        });
+    }
+    if action.instances > 0 {
+        anns.push(RawAnnotation {
+            key_id: strings.intern("draw.instances"),
+            value: AnnotationValue::Uint(u64::from(action.instances)),
+        });
+    }
+    if let Some([x, y, z]) = action.dispatch
+        && (x > 0 || y > 0 || z > 0)
+    {
+        let dim = format!("{x}x{y}x{z}");
+        let val_id = strings.intern(&dim);
+        anns.push(RawAnnotation {
+            key_id: strings.intern("dispatch.dim"),
+            value: AnnotationValue::String(val_id),
+        });
+    }
+    for (name, &val) in &action.counters {
+        if val.is_finite() {
+            let key_id = strings.intern(format!("counter.{name}"));
+            let value = if val >= 0.0 && val.fract() == 0.0 && val <= u64::MAX as f64 {
+                AnnotationValue::Uint(val as u64)
+            } else {
+                AnnotationValue::Double(val)
+            };
+            anns.push(RawAnnotation { key_id, value });
+        }
+    }
+    anns
+}

@@ -782,3 +782,83 @@ fn clicking_a_summary_row_focuses_its_instance_and_copies_the_row(cx: &mut TestA
     let text = cx.read_from_clipboard().unwrap().text().unwrap();
     assert!(text.contains(&name) && text.contains('\t'));
 }
+
+#[gpui_kit::test]
+fn primary_rdc_slice_exposes_direct_eid_without_manual_binding(cx: &mut TestAppContext) {
+    use insights_ingest::manifest::{LinkedAsset, ManifestAssetKind};
+    use insights_ingest::rdc::{
+        REPLAY_SCHEMA_VERSION, ReplayAction, ReplayCapture, scan_bytes, to_trace_session,
+    };
+    use std::collections::BTreeMap;
+
+    let mut header_bytes = b"RDOC\0\0\0\0".to_vec();
+    header_bytes.extend_from_slice(&0x0102_u32.to_le_bytes());
+    header_bytes.extend_from_slice(&32_u32.to_le_bytes());
+    let mut version = [0_u8; 16];
+    version[..5].copy_from_slice(b"v1.34");
+    header_bytes.extend_from_slice(&version);
+    let meta = scan_bytes(&header_bytes).unwrap();
+
+    let capture = ReplayCapture {
+        schema_version: REPLAY_SCHEMA_VERSION,
+        api: Some("Vulkan".into()),
+        gpu: None,
+        driver: Some("Vulkan".into()),
+        resolution: Some("1920x1080".into()),
+        timing_available: true,
+        counters: Vec::new(),
+        actions: vec![
+            ReplayAction {
+                event: 20,
+                parent: None,
+                name: "Lighting".into(),
+                flags: "PushMarker".into(),
+                category: "Marker".into(),
+                draw_index_count: 0,
+                instances: 0,
+                dispatch: None,
+                gpu_ns: None,
+                counters: BTreeMap::new(),
+            },
+            ReplayAction {
+                event: 42,
+                parent: Some(20),
+                name: "DrawLight".into(),
+                flags: "Drawcall".into(),
+                category: "Draw".into(),
+                draw_index_count: 36,
+                instances: 1,
+                dispatch: None,
+                gpu_ns: Some(500_000),
+                counters: BTreeMap::new(),
+            },
+        ],
+    };
+    let session = to_trace_session(&capture, &meta);
+    let (ws, mut cx) = mount(cx, false);
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            let loaded = crate::session::LoadedSession {
+                session: std::sync::Arc::new(session),
+                primary: Some(LinkedAsset {
+                    path: "direct.rdc".into(),
+                    kind: ManifestAssetKind::RenderDoc,
+                    rdc_metadata: Some(meta),
+                    label: None,
+                    binding: None,
+                }),
+                manifest: None,
+                linked_assets: std::sync::Arc::new(Vec::new()),
+            };
+            ws.base = crate::workspace::load::SessionSlot::new(loaded, Some("direct.rdc".into()));
+            ws.has_loaded_session = true;
+            ws.reset_primary(cx);
+            ws.focus_slice(0, 1, 0, cx);
+        });
+    });
+    cx.simulate_keystrokes("ctrl-shift-c");
+    cx.run_until_parked();
+    let text = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(text.contains("direct.rdc"), "{text}");
+    assert!(text.contains("EID 42"), "{text}");
+}

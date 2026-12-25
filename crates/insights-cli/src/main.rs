@@ -1,4 +1,4 @@
-//! Echo Insights command line. Opening data never runs an embedded command.
+//! Echo Insights command line.
 use insights_cli::{
     output::{Format, Output},
     report, tools,
@@ -6,8 +6,8 @@ use insights_cli::{
 
 use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use insights_i18n::{Language, set_locale, t, tf};
-use insights_ingest::manifest::{self, ManifestAssetKind};
+use insights_i18n::{Language, set_locale, t};
+use insights_ingest::{OpenOptions, manifest};
 use insights_model::TrackDomain;
 use insights_query::{
     analysis::{DEFAULT_BUDGET_NS, analyze},
@@ -124,6 +124,8 @@ struct AnalyzeOptions {
     warmup_frames: usize,
     #[arg(long, default_value_t = 10)]
     top: usize,
+    #[arg(long, help = t!("cli.app.bypass_rdc_replay_cache"))]
+    no_cache: bool,
 }
 impl AnalyzeOptions {
     fn budget(&self) -> Result<u64> {
@@ -206,33 +208,22 @@ fn run(command: Option<Command>) -> Result<()> {
             options,
             output,
         } => {
-            if ManifestAssetKind::from_path(&path) == ManifestAssetKind::RenderDoc {
-                let meta = insights_ingest::rdc::scan_path(&path)?;
-                output.write(&meta, || {
-                    tf!(
-                        "cli.app.renderdoc_capture_size_bytes_header",
-                        p0 = path.display(),
-                        p1 = meta.file_size_bytes,
-                        p2 = format!("{:?}", meta.header_version),
-                        p3 = meta
-                            .renderdoc_version
-                            .as_deref()
-                            .unwrap_or(t!("cli.app.unknown"))
-                    )
-                })?;
+            let bundle = insights_ingest::open_with_options(
+                &path,
+                OpenOptions {
+                    rdc_no_cache: options.no_cache,
+                },
+            )?;
+            let a = analyze(
+                &bundle.session,
+                options.budget()?,
+                options.warmup_frames,
+                options.top,
+            );
+            if output.format == Format::Html {
+                output.emit(&report::html(&bundle, &a, None))?;
             } else {
-                let bundle = insights_ingest::open(&path)?;
-                let a = analyze(
-                    &bundle.session,
-                    options.budget()?,
-                    options.warmup_frames,
-                    options.top,
-                );
-                if output.format == Format::Html {
-                    output.emit(&report::html(&bundle, &a, None))?;
-                } else {
-                    output.write(&a, || report::analysis(&a))?;
-                }
+                output.write(&a, || report::analysis(&a))?;
             }
         }
         Command::Compare {
@@ -242,8 +233,11 @@ fn run(command: Option<Command>) -> Result<()> {
             options,
             output,
         } => {
-            let base = insights_ingest::open(&base)?;
-            let head = insights_ingest::open(&head)?;
+            let open_opts = OpenOptions {
+                rdc_no_cache: options.no_cache,
+            };
+            let base = insights_ingest::open_with_options(&base, open_opts)?;
+            let head = insights_ingest::open_with_options(&head, open_opts)?;
             let budget = options.budget()?;
             let c = compare(
                 &base.session,

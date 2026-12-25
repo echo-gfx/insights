@@ -271,13 +271,13 @@ pub fn load_bundle(path: &Path) -> anyhow::Result<SessionBundle> {
     assemble(path, manifest)
 }
 pub fn assemble(path: &Path, manifest: InsightsManifest) -> anyhow::Result<SessionBundle> {
-    assemble_with(path, manifest, crate::read_asset)
+    assemble_with(path, manifest, &crate::read_asset)
 }
 
 pub(crate) fn assemble_with(
     path: &Path,
     manifest: InsightsManifest,
-    reader: crate::Reader,
+    reader: crate::Reader<'_>,
 ) -> anyhow::Result<SessionBundle> {
     manifest.validate()?;
     let primary = manifest.primary()?;

@@ -26,14 +26,29 @@ use manifest::{ManifestAssetKind as Kind, ManifestIngestor, SessionBundle};
 use std::io::{BufRead, BufReader, Read};
 use tabular::Columns;
 
-type Reader = fn(&Path, Kind, &Columns) -> anyhow::Result<TraceSession>;
+type Reader<'a> = &'a dyn Fn(&Path, Kind, &Columns) -> anyhow::Result<TraceSession>;
+
+/// Options controlling how a capture or manifest is opened.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OpenOptions {
+    /// Bypass the local RenderDoc replay cache and force a fresh replay.
+    pub rdc_no_cache: bool,
+}
 
 /// Open a trace file, manifest, or capture directory into a session bundle.
 pub fn open(path: &Path) -> anyhow::Result<SessionBundle> {
-    open_with(path, read_asset)
+    open_with_options(path, OpenOptions::default())
 }
 
-fn open_with(path: &Path, reader: Reader) -> anyhow::Result<SessionBundle> {
+/// Open a trace file, manifest, or capture directory with explicit ingest options.
+pub fn open_with_options(path: &Path, options: OpenOptions) -> anyhow::Result<SessionBundle> {
+    let reader = |p: &Path, kind: Kind, columns: &Columns| {
+        read_asset_with_options(p, kind, columns, options)
+    };
+    open_with(path, &reader)
+}
+
+fn open_with(path: &Path, reader: Reader<'_>) -> anyhow::Result<SessionBundle> {
     if path.is_dir() {
         let file = path.join(manifest::MANIFEST_FILE_NAME);
         let manifest = if file.is_file() {
@@ -107,6 +122,15 @@ fn viewer_only(path: &Path, format: SourceFormat, hint: &str) -> anyhow::Result<
 }
 
 pub fn read_asset(path: &Path, kind: Kind, columns: &Columns) -> anyhow::Result<TraceSession> {
+    read_asset_with_options(path, kind, columns, OpenOptions::default())
+}
+
+pub fn read_asset_with_options(
+    path: &Path,
+    kind: Kind,
+    columns: &Columns,
+    options: OpenOptions,
+) -> anyhow::Result<TraceSession> {
     if let Some(prefix) = &columns.track_prefix {
         anyhow::ensure!(
             kind == Kind::Perfetto,
@@ -146,16 +170,13 @@ pub fn read_asset(path: &Path, kind: Kind, columns: &Columns) -> anyhow::Result<
         );
     }
     match kind {
-        Kind::RenderDoc => {
-            rdc::scan_path(path)?;
-            let mut s = TraceSession::empty();
-            s.source_format = SourceFormat::RenderDoc;
-            s.warnings.push(
-                "RenderDoc header only. Open in RenderDoc for replay, or link to a timed capture."
-                    .into(),
-            );
-            Ok(s)
-        }
+        Kind::RenderDoc => insights_rdc::open_session(
+            path,
+            &insights_rdc::ReplayOptions {
+                use_cache: !options.rdc_no_cache,
+                ..insights_rdc::ReplayOptions::default()
+            },
+        ),
         Kind::Perfetto => perfetto::PerfettoIngestor.ingest(path),
         Kind::Tracy => {
             let mut s = insights_tracy::parse_file(path).context("native Tracy reader supports 0.9.0–0.11.1. For newer files import tracy-csvexport -u or -g CSV from the matching version")?;

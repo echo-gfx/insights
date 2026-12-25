@@ -57,7 +57,7 @@ insights analyze fixtures/pacing.manifest.json --format html --lang zh-CN -o tar
 
 ## 把一次调用交给外部工具
 
-[查看从选中调用到 RenderDoc 的实机截图](getting-started.zh-CN.md#选中帧或-pass-后打开对应抓包)。一份清单包含一条主时间线和独立附件。清单格式为 `schema_version: 1`，路径相对清单所在目录。显式设置 `primary: true` 可以避免选错主文件。导入和浏览清单不会启动外部进程。
+[查看从选中调用到 RenderDoc 的实机截图](getting-started.zh-CN.md#选中帧或-pass-后打开对应抓包)。一份清单包含一条主时间线和独立附件。清单格式为 `schema_version: 1`，路径相对清单所在目录。显式设置 `primary: true` 可以避免选错主文件。清单中作为附件关联的 `.rdc` 仅读取文件头，不会自动重放；仅当 `.rdc` 作为主文件直接打开时执行本机 RenderDoc 重放。
 
 1. 把同一次录制的时间线和原厂抓包放在同一目录，打开目录并在检查器里点「保存清单」。只扫描目录直接包含的文件，已有的 `insights.manifest.json` 会受到保护。
 2. 在帧条上选一帧，或点选队列中的一次 Pass。展开「其他抓包」，选择「绑定帧…」或「绑定 Pass…」。如果是可信的 RDC，可以填写已核对的事件号。点击「保存绑定」会替换这个附件原有的关联。

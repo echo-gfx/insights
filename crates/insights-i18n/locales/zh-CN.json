@@ -1,8 +1,9 @@
 {
   "cli": {
     "app": {
-      "analyze_spikes_over_budget_runs": "分析帧时间尖峰、超预算帧、相关 Pass、计数器、调度延迟或 RDC 文件头",
+      "analyze_spikes_over_budget_runs": "分析帧时间尖峰、超预算帧、相关 Pass、计数器、调度延迟或 RenderDoc 抓包",
       "bind_a_linked_asset_to_an_explicit": "在已有清单中把附件绑定到指定帧或标记",
+      "bypass_rdc_replay_cache": "跳过本地 RenderDoc 重放缓存并强制重新重放",
       "compare_two_recordings_for": "对比两份录制，并可选输出离线 HTML 报告",
       "follow_a_frame_or_pass_from_a_local": "从本地时间线的帧或 Pass 跳转到图形调试器",
       "language_of_human_readable_cli": "命令行和报告的显示语言。桌面语言在设置中选择",
@@ -33,9 +34,10 @@
     "tools": {
       "absolute_python_interpreter_path": "可导入匹配版本 RenderDoc 模块的 Python 解释器绝对路径",
       "allow_etw_access_for_presentmon_run": "请允许 PresentMon 访问 ETW，并使用适合本机的权限运行。",
-      "built_in_readers_perfetto_chrome": "内置读取器：Perfetto、Chrome Trace、帧日志、计时 CSV、Tracy、RGP、SQLite（Nsight Systems、PIX）、RDC 文件头 · 桌面端 %{v}",
+      "built_in_readers_perfetto_chrome": "内置读取器：Perfetto、Chrome Trace、帧日志、计时 CSV、Tracy、RGP、SQLite（Nsight Systems、PIX）、RenderDoc (.rdc) · 桌面端 %{v}",
       "linux_perf_event_paranoid_kernel": "Linux perf_event_paranoid = %{v}。内核追踪可能需要额外权限。",
-      "look_up_a_single_action_id_instead": "只查询指定动作号，省略时列出全部动作"
+      "look_up_a_single_action_id_instead": "只查询指定动作号，省略时列出全部动作",
+      "renderdoc_replay_backend": "RenderDoc 重放 · %{kind} · %{detail}"
     }
   },
   "common": {
@@ -96,6 +98,7 @@
     "no_complete_frames_after_warm_up": "预热后没有完整帧，无法统计帧时间。",
     "no_matching_evidence": "无匹配的证据",
     "no_pix_timing_capture_tables_found": "未找到 PIX 计时表，请在 PIX 中打开原始抓包。",
+    "headless_frame_replay": "无头帧重放",
     "offline_export": "离线导出",
     "open_the_matched_file_and_copy": "打开匹配的抓包并复制上下文 (Ctrl+Enter)",
     "open_the_original_capture_and_copy": "打开原始抓包并复制所选调试上下文",
@@ -105,9 +108,13 @@
     "other_platform": "其他平台",
     "periodic": "周期性",
     "profile_viewer": "性能分析查看器",
+    "python": "Python 模块",
+    "qrenderdoc_fallback": "qrenderdoc 兜底",
     "regression": "变慢",
     "regressions": "回归分析",
     "renderdoc_header_only_open_in": "仅读取了 RenderDoc 文件头。请在 RenderDoc 中重放或关联带计时的录制。",
+    "renderdoc_replay_no_timing_warning": "当前驱动不支持 RenderDoc GPU 计时，所有事件耗时为 0 ns（动作层级、调用计数、通用计数器与 EID 定位仍可用）。",
+    "renderdoc_replay_sequential_warning": "RenderDoc 重放耗时按事件号顺序拼接，不反映硬件队列并发重叠。",
     "renderdoc_ui_could_not_verify_event": "RenderDoc 无法验证所选事件",
     "rgp_queue_timings_reflect_command": "RGP 队列计时为命令缓冲区粒度，并非单个 Pass。不含无计时信号量事件和 SQTT。",
     "select_one_application_stream_before": "请先选定一路应用数据，再绑定帧或 Pass",
@@ -319,6 +326,7 @@
       "other_captures": "其他抓包 (%{v})",
       "pass_id": "Pass 编号 %{pass}",
       "preview": "预览",
+      "re_replay": "重新重放",
       "renderdoc_eid": "RenderDoc · 定位 EID %{v}",
       "renderdoc_selected_eid": "RenderDoc 已选中 EID %{id}",
       "renderdoc_started_selection": "RenderDoc 已启动 · 未确认事件选择",
@@ -389,6 +397,7 @@
       "could_not_save_manifest": "无法保存清单 · %{e}",
       "generating_demo": "正在生成示例…",
       "loading": "正在加载 %{v}…",
+      "replaying_rdc": "正在重放 %{v}…",
       "saved": "已保存 %{v}",
       "swapped_base_and_head": "已交换基准和对比录制",
       "trace_or_manifest": "录制或清单"

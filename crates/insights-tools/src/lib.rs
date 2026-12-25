@@ -22,6 +22,7 @@ macro_rules! tools {
 }
 tools! {
     RenderDoc => ("RenderDoc","QRENDERDOC",["qrenderdoc"],"frame debugger"),
+    RenderDocPython => ("RenderDoc Python","RENDERDOC_PYTHON",["python3","python"],"headless frame replay"),
     RenderDocCmd => ("RenderDoc CLI","RENDERDOCCMD",["renderdoccmd"],"capture"),
     RadeonGpuProfiler => ("Radeon GPU Profiler","RGP",["RadeonGPUProfiler"],"profile viewer"),
     RadeonDeveloperPanel => ("Radeon Developer Panel","RDP",["RadeonDeveloperPanel"],"capture control"),
@@ -108,6 +109,11 @@ pub fn discover(kind: ToolKind) -> Option<ToolInstallation> {
     {
         return (path.is_absolute() && is_executable(&path)).then(|| installation(path));
     }
+    // Generic system Python rarely ships the `renderdoc` module; require an
+    // explicit override here while `insights-rdc` probes PATH on demand.
+    if kind == ToolKind::RenderDocPython {
+        return None;
+    }
     let mut directories: Vec<_> = env::var_os("PATH")
         .as_deref()
         .into_iter()
@@ -167,7 +173,7 @@ pub enum Role {
 impl ToolKind {
     pub fn group(self) -> Role {
         match self {
-            Self::TracyExport => Role::Exporter,
+            Self::TracyExport | Self::RenderDocPython => Role::Exporter,
             Self::RenderDocCmd
             | Self::RadeonDeveloperPanel
             | Self::TracyCapture

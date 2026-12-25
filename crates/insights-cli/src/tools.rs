@@ -1,13 +1,10 @@
 use crate::output::Output;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::Result;
 use insights_i18n::{t, tf, tr};
+use insights_rdc::ReplayBackend;
 use insights_tools::{ToolKind, discover};
 use serde_json::json;
-use std::{
-    fs,
-    path::PathBuf,
-    process::{Command, Stdio},
-};
+use std::{fs, path::PathBuf};
 
 pub fn doctor(output: &Output) -> Result<()> {
     let mut lines = vec![
@@ -54,6 +51,24 @@ pub fn doctor(output: &Output) -> Result<()> {
     if cfg!(windows) {
         lines.push(t!("cli.tools.allow_etw_access_for_presentmon_run").into());
     }
+    let rdc_replay = insights_rdc::backend_status();
+    let (rdc_kind, rdc_detail) = match &rdc_replay.active {
+        Some(ReplayBackend::Python { executable }) => {
+            (tr("python"), executable.display().to_string())
+        }
+        Some(ReplayBackend::QRenderDoc { executable }) => {
+            (tr("qrenderdoc fallback"), executable.display().to_string())
+        }
+        None => (
+            tr("Unavailable"),
+            "INSIGHTS_RENDERDOC_PYTHON / INSIGHTS_QRENDERDOC".to_owned(),
+        ),
+    };
+    lines.push(tf!(
+        "cli.tools.renderdoc_replay_backend",
+        kind = rdc_kind,
+        detail = rdc_detail
+    ));
     let settings = ["INSIGHTS_RENDERDOC_PYTHON", "INSIGHTS_PIX_STORAGE"].map(|key| {
         let ok = std::env::var_os(key)
             .map(PathBuf::from)
@@ -64,7 +79,7 @@ pub fn doctor(output: &Output) -> Result<()> {
         ));
         json!({"env":key,"configured":ok})
     });
-    output.write(&json!({"platform":std::env::consts::OS,"tracy":true,"rgp":true,"sqlite":true,"gui":cfg!(feature="gui"),"tools":entries,"settings":settings,"perf_event_paranoid":perf}),||lines.join("\n"))
+    output.write(&json!({"platform":std::env::consts::OS,"tracy":true,"rgp":true,"rdc":true,"rdc_replay":rdc_replay,"sqlite":true,"gui":cfg!(feature="gui"),"tools":entries,"settings":settings,"perf_event_paranoid":perf}),||lines.join("\n"))
 }
 
 #[derive(clap::Args)]
@@ -76,41 +91,26 @@ pub struct Replay {
     #[arg(help = t!("cli.tools.look_up_a_single_action_id_instead"))]
     #[arg(long)]
     event: Option<u32>,
+    #[arg(help = t!("cli.app.bypass_rdc_replay_cache"))]
+    #[arg(long)]
+    no_cache: bool,
     #[arg(short, long)]
     output: Option<PathBuf>,
 }
 
 pub fn replay(args: Replay) -> Result<()> {
-    insights_ingest::rdc::scan_path(&args.path)?;
-    let exe=args.python.or_else(||std::env::var_os("INSIGHTS_RENDERDOC_PYTHON").map(PathBuf::from)).context("set INSIGHTS_RENDERDOC_PYTHON or --python to a trusted interpreter with the renderdoc module")?;
-    ensure!(
-        exe.is_absolute() && insights_tools::is_executable(&exe),
-        "expected absolute Python executable"
-    );
-    let mut cmd = Command::new(exe);
-    cmd.env("PYTHONSAFEPATH", "1")
-        .args(["-u", "-c", include_str!("../assets/rdc_worker.py")])
-        .arg(args.path.canonicalize()?);
-    let request = json!({"event":args.event});
-    let response = cmd
-        .arg(request.to_string())
-        .stdin(Stdio::null())
-        .stderr(Stdio::inherit())
-        .output()?;
-    ensure!(
-        response.status.success(),
-        "replay worker exited with {}",
-        response.status
-    );
-    let result: serde_json::Value =
-        serde_json::from_slice(&response.stdout).context("invalid replay worker response")?;
-    if let Some(error) = result["error"].as_str() {
-        bail!("{error}");
-    }
+    let use_cache = !args.no_cache && args.python.is_none();
+    let options = insights_rdc::ReplayOptions {
+        python: args.python,
+        event: args.event,
+        use_cache,
+        ..insights_rdc::ReplayOptions::default()
+    };
+    let (capture, _) = insights_rdc::replay_with_options(&args.path, &options)?;
     if let Some(file) = args.output {
-        fs::write(file, serde_json::to_vec_pretty(&result)?)?;
+        fs::write(file, serde_json::to_vec_pretty(&capture)?)?;
     } else {
-        println!("{}", serde_json::to_string_pretty(&result)?);
+        println!("{}", serde_json::to_string_pretty(&capture)?);
     }
     Ok(())
 }

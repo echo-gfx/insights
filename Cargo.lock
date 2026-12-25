@@ -3844,6 +3844,7 @@ dependencies = [
  "insights-ingest",
  "insights-model",
  "insights-query",
+ "insights-rdc",
  "insights-tools",
  "serde",
  "serde_json",
@@ -3887,6 +3888,7 @@ dependencies = [
  "csv",
  "flate2",
  "insights-model",
+ "insights-rdc",
  "insights-rgp",
  "insights-tracy",
  "prost",
@@ -3918,6 +3920,19 @@ dependencies = [
  "rayon",
  "rustc-hash 2.1.5",
  "serde",
+]
+
+[[package]]
+name = "insights-rdc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "insights-model",
+ "insights-tools",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.24",
 ]
 
 [[package]]

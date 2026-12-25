@@ -1,8 +1,9 @@
 {
   "cli": {
     "app": {
-      "analyze_spikes_over_budget_runs": "Analyze spikes, over-budget runs, contributors, counters, scheduling, or RDC headers",
+      "analyze_spikes_over_budget_runs": "Analyze spikes, over-budget runs, contributors, counters, scheduling, or RenderDoc captures",
       "bind_a_linked_asset_to_an_explicit": "Bind a linked asset to an explicit frame or marker in an existing manifest",
+      "bypass_rdc_replay_cache": "Bypass the local RenderDoc replay cache and force a fresh replay",
       "compare_two_recordings_for": "Compare two recordings for investigation and optionally write an HTML report",
       "follow_a_frame_or_pass_from_a_local": "Follow a frame or pass from a local trace into a graphics debugger",
       "language_of_human_readable_cli": "Language of human-readable CLI output and reports. The GUI uses Settings",
@@ -33,9 +34,10 @@
     "tools": {
       "absolute_python_interpreter_path": "Absolute Python interpreter path with the matching RenderDoc module available",
       "allow_etw_access_for_presentmon_run": "Allow ETW access for PresentMon. Run with the permissions appropriate for your machine.",
-      "built_in_readers_perfetto_chrome": "Built-in readers: Perfetto, Chrome Trace, frame logs, timing CSV, Tracy, RGP, SQLite (Nsight Systems, PIX), RDC headers · desktop %{v}",
+      "built_in_readers_perfetto_chrome": "Built-in readers: Perfetto, Chrome Trace, frame logs, timing CSV, Tracy, RGP, SQLite (Nsight Systems, PIX), RenderDoc (.rdc) · desktop %{v}",
       "linux_perf_event_paranoid_kernel": "Linux perf_event_paranoid = %{v}. Kernel tracing may require separate permissions.",
-      "look_up_a_single_action_id_instead": "Look up a single action ID instead of listing all actions"
+      "look_up_a_single_action_id_instead": "Look up a single action ID instead of listing all actions",
+      "renderdoc_replay_backend": "RenderDoc replay · %{kind} · %{detail}"
     }
   },
   "common": {
@@ -96,6 +98,7 @@
     "no_complete_frames_after_warm_up": "No complete frames after warm-up. Frame metrics unavailable.",
     "no_matching_evidence": "No matching evidence",
     "no_pix_timing_capture_tables_found": "No PIX Timing Capture tables found. Open the original capture in PIX.",
+    "headless_frame_replay": "headless frame replay",
     "offline_export": "offline export",
     "open_the_matched_file_and_copy": "Open the matched file and copy context (Ctrl+Enter)",
     "open_the_original_capture_and_copy": "Open the original capture and copy the selected debug context",
@@ -105,9 +108,13 @@
     "other_platform": "other platform",
     "periodic": "periodic",
     "profile_viewer": "profile viewer",
+    "python": "python",
+    "qrenderdoc_fallback": "qrenderdoc fallback",
     "regression": "Regression",
     "regressions": "Regressions",
     "renderdoc_header_only_open_in": "RenderDoc header only. Open in RenderDoc for replay, or link to a timed capture.",
+    "renderdoc_replay_no_timing_warning": "RenderDoc replay succeeded without GPU timing support on this driver; durations are 0 ns (action hierarchy, counts, counters, and EID lookup remain available).",
+    "renderdoc_replay_sequential_warning": "RenderDoc replay durations are laid out sequentially by event ID and do not reflect hardware queue overlap.",
     "renderdoc_ui_could_not_verify_event": "RenderDoc UI could not verify event selection",
     "rgp_queue_timings_reflect_command": "RGP queue timings reflect command buffers rather than individual passes. Untimed semaphore events and SQTT are excluded.",
     "select_one_application_stream_before": "select one application stream before binding a frame or pass",
@@ -319,6 +326,7 @@
       "other_captures": "Other captures (%{v})",
       "pass_id": "Pass ID %{pass}",
       "preview": "Preview",
+      "re_replay": "Re-replay",
       "renderdoc_eid": "RenderDoc · EID %{v}",
       "renderdoc_selected_eid": "RenderDoc selected EID %{id}",
       "renderdoc_started_selection": "RenderDoc started · selection unconfirmed",
@@ -389,6 +397,7 @@
       "could_not_save_manifest": "Could not save manifest · %{e}",
       "generating_demo": "Generating demo…",
       "loading": "Loading %{v}…",
+      "replaying_rdc": "Replaying %{v}…",
       "saved": "Saved %{v}",
       "swapped_base_and_head": "Swapped Base and Head",
       "trace_or_manifest": "Trace or manifest"

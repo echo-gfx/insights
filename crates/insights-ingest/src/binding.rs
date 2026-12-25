@@ -155,6 +155,12 @@ impl DebugContext {
         }
     }
 
+    pub fn slice_uint(&self, s: &TraceSession, key: &str) -> Option<u64> {
+        let (id, depth, i) = self.slice?;
+        let t = s.tracks.iter().find(|t| t.id == id)?;
+        attribute(s, t, depth, i, key)
+    }
+
     pub fn relevant(&self, r: &Resolution) -> bool {
         if r.total != 1 {
             return false;

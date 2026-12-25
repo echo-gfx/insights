@@ -9,6 +9,7 @@ members = [
     "crates/insights-zstd-sys",
     "crates/insights-tracy",
     "crates/insights-rgp",
+    "crates/insights-rdc",
     "crates/insights-gui",
     "crates/insights-cli",
 ]
@@ -38,6 +39,7 @@ insights-i18n = { path = "crates/insights-i18n" }
 insights-model = { path = "crates/insights-model" }
 insights-ingest = { path = "crates/insights-ingest" }
 insights-query = { path = "crates/insights-query" }
+insights-rdc = { path = "crates/insights-rdc" }
 insights-rgp = { path = "crates/insights-rgp" }
 insights-tracy = { path = "crates/insights-tracy" }
 insights-gui = { path = "crates/insights-gui" }

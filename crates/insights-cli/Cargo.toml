@@ -24,6 +24,7 @@ insights-i18n.workspace = true
 insights-ingest.workspace = true
 insights-model.workspace = true
 insights-query.workspace = true
+insights-rdc.workspace = true
 insights-gui = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

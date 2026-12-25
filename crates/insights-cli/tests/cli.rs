@@ -114,6 +114,8 @@ fn analyze_compare_and_error_exit_codes() {
     let info = json_cmd(d, &["doctor"], 0);
     assert_eq!(info["tracy"], true);
     assert_eq!(info["rgp"], true);
+    assert_eq!(info["rdc"], true);
+    assert!(info.get("rdc_replay").is_some());
     assert_eq!(info["sqlite"], true);
     assert!(info["tools"].as_array().unwrap().len() >= 10);
 }
@@ -292,4 +294,118 @@ fn compare_shows_source_warnings_and_one_sided_markers() {
     let c = json_cmd(d, &["compare", "base.json", "head.json"], 0);
     assert_eq!(c["markers"].as_array().unwrap().len(), 2);
     assert!(c["markers"][0]["head"].is_null() && c["markers"][1]["base"].is_null());
+}
+
+#[test]
+fn direct_rdc_analyze_compare_and_replay_via_python_backend() {
+    let Some(python) = std::env::var_os("PATH").and_then(|path_var| {
+        let names: &[&str] = if cfg!(windows) {
+            &["python.exe", "python3.exe"]
+        } else {
+            &["python3", "python"]
+        };
+        std::env::split_paths(&path_var).find_map(|dir| {
+            names
+                .iter()
+                .map(|n| dir.join(n))
+                .find(|p| p.is_absolute() && insights_tools::is_executable(p))
+        })
+    }) else {
+        return;
+    };
+
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    let cache_dir = d.join("cache");
+    let fake_rd = r#"
+from types import SimpleNamespace as Data
+import os
+
+ResultCode = Data(Succeeded=0)
+GlobalEnvironment = ReplayOptions = Data
+ActionFlags = Data(Drawcall=1, PushMarker=128)
+GPUCounter = Data(EventGPUDuration=1)
+CompType = Data(Float=1)
+
+def InitialiseReplay(*args): pass
+def ShutdownReplay(): pass
+
+def _a(eid, name, flags, children=None, indices=0, instances=0):
+    return Data(eventId=eid, children=children or [], GetName=lambda _: name,
+                flags=flags, numIndices=indices, numInstances=instances)
+
+class Controller:
+    def __init__(self, dur):
+        self.dur = dur
+    def GetStructuredFile(self): return None
+    def GetAPIProperties(self): return Data(pipelineType="GraphicsAPI.Vulkan", vendor="GPUVendor.AMD")
+    def GetRootActions(self):
+        return [_a(10, "ShadowPass", ActionFlags.PushMarker, [_a(11, "DrawShadow", ActionFlags.Drawcall, indices=120, instances=1)])]
+    def EnumerateCounters(self): return [GPUCounter.EventGPUDuration]
+    def DescribeCounter(self, cid): return Data(resultType=CompType.Float, resultByteWidth=8, unit="CounterUnit.Seconds")
+    def FetchCounters(self, cids):
+        return [Data(eventId=11, counter=GPUCounter.EventGPUDuration, value=Data(d=self.dur))]
+    def Shutdown(self): pass
+
+class OpenCaptureFile:
+    def __init__(self):
+        self.dur = 0.004
+    def OpenFile(self, path, *args):
+        if os.path.basename(path).startswith("head"):
+            self.dur = 0.007
+        return 0
+    def LocalReplaySupport(self): return True
+    def DriverName(self): return "Vulkan"
+    def OpenCapture(self, *args): return 0, Controller(self.dur)
+    def Shutdown(self): pass
+"#;
+    fs::write(d.join("renderdoc.py"), fake_rd).unwrap();
+    for name in ["base.rdc", "head.rdc"] {
+        let mut bytes = b"RDOC\0\0\0\0".to_vec();
+        bytes.extend_from_slice(&0x0102_u32.to_le_bytes());
+        bytes.extend_from_slice(&32_u32.to_le_bytes());
+        let mut version = [0_u8; 16];
+        version[..5].copy_from_slice(b"v1.34");
+        bytes.extend_from_slice(&version);
+        fs::write(d.join(name), bytes).unwrap();
+    }
+
+    let run_json = |args: &[&str]| -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_insights"))
+            .current_dir(d)
+            .env("PYTHONPATH", d)
+            .env("INSIGHTS_RENDERDOC_PYTHON", &python)
+            .env("INSIGHTS_RDC_CACHE_DIR", &cache_dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    let analyzed = run_json(&["analyze", "base.rdc", "--format", "json"]);
+    assert_eq!(analyzed["frames"]["count"], 1);
+    assert_eq!(analyzed["frames"]["mean_ns"], 4_000_000.0);
+
+    let compared = run_json(&[
+        "compare", "base.rdc", "head.rdc", "--domain", "gpu", "--format", "json",
+    ]);
+    assert_eq!(compared["base_frames"]["mean_ns"], 4_000_000.0);
+    assert_eq!(compared["head_frames"]["mean_ns"], 7_000_000.0);
+    let pass = compared["markers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["path"][0] == "ShadowPass")
+        .unwrap();
+    assert_eq!(pass["mean_delta_ns"], 3_000_000.0);
+
+    let replayed = run_json(&["replay", "base.rdc", "--event", "11"]);
+    assert_eq!(replayed["actions"].as_array().unwrap().len(), 1);
+    assert_eq!(replayed["actions"][0]["event"], 11);
+    assert_eq!(replayed["actions"][0]["gpu_ns"], 4_000_000);
 }

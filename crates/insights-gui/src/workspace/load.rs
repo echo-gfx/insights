@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::{AppPage, GPU_BUBBLE_THRESHOLD_NS, Workspace};
 #[cfg(test)]
 use crate::session::load_synthetic_demo;
-use crate::session::{FrameSummaryStats, LoadedSession, load_session};
+use crate::session::{FrameSummaryStats, LoadedSession, load_session_with_options};
 use gpui_kit::{App, Context, Window};
 use insights_ingest::manifest::LinkedAsset;
 use insights_model::{TraceSession, TrackId};
@@ -159,11 +159,24 @@ impl Workspace {
         } else {
             LoadTarget::Primary
         };
-        self.start_load(target, Some(path), cx);
+        self.start_load(target, Some(path), false, cx);
+    }
+    pub(crate) fn reload_without_cache(&mut self, side: Option<usize>, cx: &mut Context<Self>) {
+        let Some(path) = self.slot(side).session_path.clone() else {
+            return;
+        };
+        let target = if side == Some(1) {
+            LoadTarget::Comparison
+        } else if self.page == AppPage::Compare {
+            LoadTarget::CompareBase
+        } else {
+            LoadTarget::Primary
+        };
+        self.start_load(target, Some(path), true, cx);
     }
     #[cfg(test)]
     pub(super) fn load_demo(&mut self, slices: usize, frames: usize, cx: &mut Context<Self>) {
-        self.start_load(LoadTarget::Demo(slices, frames), None, cx);
+        self.start_load(LoadTarget::Demo(slices, frames), None, false, cx);
     }
     fn spawn_trace_load(&mut self, target: LoadTarget, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
@@ -195,27 +208,44 @@ impl Workspace {
                 .await;
             if let Some(handle) = picked {
                 let _ = this.update(cx, |ws, cx| {
-                    ws.start_load(target, Some(handle.path().to_owned()), cx)
+                    ws.start_load(target, Some(handle.path().to_owned()), false, cx)
                 });
             }
         })
         .detach();
     }
-    fn start_load(&mut self, target: LoadTarget, path: Option<PathBuf>, cx: &mut Context<Self>) {
+    fn start_load(
+        &mut self,
+        target: LoadTarget,
+        path: Option<PathBuf>,
+        rdc_no_cache: bool,
+        cx: &mut Context<Self>,
+    ) {
         let side = usize::from(target == LoadTarget::Comparison);
         self.load_generation[side] += 1;
         let ticket = self.load_generation[side];
         self.status_message = None;
         self.pending_loads[side] = Some(path.as_ref().map_or_else(
             || t!("ui.load.generating_demo").to_owned(),
-            |p| tf!("ui.load.loading", v = p.display()),
+            |p| {
+                let is_rdc = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("rdc"));
+                if is_rdc {
+                    tf!("ui.load.replaying_rdc", v = p.display())
+                } else {
+                    tf!("ui.load.loading", v = p.display())
+                }
+            },
         ));
         cx.notify();
+        let options = insights_ingest::OpenOptions { rdc_no_cache };
         let task = cx.background_executor().spawn(async move {
             let loaded = match target {
                 #[cfg(test)]
                 LoadTarget::Demo(slices, frames) => load_synthetic_demo(slices, frames)?,
-                _ => load_session(path.as_deref())?,
+                _ => load_session_with_options(path.as_deref(), options)?,
             };
             Ok::<_, anyhow::Error>(SessionSlot::new(loaded, path))
         });

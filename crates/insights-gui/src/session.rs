@@ -115,11 +115,14 @@ impl FrameSummaryStats {
     }
 }
 
-pub(crate) fn load_session(source: Option<&Path>) -> anyhow::Result<LoadedSession> {
+pub(crate) fn load_session_with_options(
+    source: Option<&Path>,
+    options: insights_ingest::OpenOptions,
+) -> anyhow::Result<LoadedSession> {
     match source {
         None => Ok(LoadedSession::from_session(TraceSession::empty())),
         Some(path) => {
-            let bundle = insights_ingest::open(path)?;
+            let bundle = insights_ingest::open_with_options(path, options)?;
             Ok(LoadedSession {
                 session: Arc::new(bundle.session),
                 primary: Some(bundle.primary),
