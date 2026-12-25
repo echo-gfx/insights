@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest,  kind: cli, toolchain: stable}
+          - {os: windows-latest, kind: cli, toolchain: stable}
+          - {os: ubuntu-latest,  kind: gui, toolchain: nightly}
+          - {os: windows-latest, kind: gui, toolchain: nightly}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@${{ matrix.toolchain }}
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mold
+          if [[ "${{ matrix.kind }}" == "gui" ]]; then
+            sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libdbus-1-dev libudev-dev libx11-dev libxcb1-dev libxi-dev libxrandr-dev libxcursor-dev libgl-dev
+          fi
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v0
+          shared-key: ${{ matrix.toolchain }}
+      - name: Build release binary
+        shell: bash
+        run: |
+          ARGS=""
+          if [[ "${{ matrix.kind }}" == "cli" ]]; then ARGS="--no-default-features"; fi
+          cargo build --locked --release $ARGS -p insights-cli
+      - name: Smoke test
+        shell: bash
+        run: |
+          BIN="target/release/insights${{ runner.os == 'Windows' && '.exe' || '' }}"
+          "$BIN" analyze fixtures/pacing.manifest.json --format json -o target/pacing-${{ matrix.kind }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: insights-${{ matrix.kind }}-${{ runner.os }}-${{ runner.arch }}
+          path: target/release/insights${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error
+
+  publish:
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Package release archives
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          chmod +x artifacts/insights-gui-Linux-X64/insights artifacts/insights-cli-Linux-X64/insights
+          tar -czf "dist/insights-${TAG}-linux-x86_64.tar.gz" -C artifacts/insights-gui-Linux-X64 insights
+          tar -czf "dist/insights-cli-${TAG}-linux-x86_64.tar.gz" -C artifacts/insights-cli-Linux-X64 insights
+          (cd artifacts/insights-gui-Windows-X64 && zip -q "../../dist/insights-${TAG}-windows-x86_64.zip" insights.exe)
+          (cd artifacts/insights-cli-Windows-X64 && zip -q "../../dist/insights-cli-${TAG}-windows-x86_64.zip" insights.exe)
+          (cd dist && sha256sum *.tar.gz *.zip > SHA256SUMS.txt)
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          PRERELEASE_FLAG=()
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --verify-tag --title "$TAG" --generate-notes "${PRERELEASE_FLAG[@]}"
+          fi
