@@ -28,15 +28,15 @@ The desktop follows the system language. Use **Settings → Language** (`Ctrl+,`
 | Frame logs from PresentMon, MangoHud or an engine | Run `insights analyze PATH --fps 60` to find excursions and compare nearby counters. |
 | A Perfetto or Chrome trace | Open `insights gui PATH`, search with `Ctrl+F` and select a slice. `Ctrl+Shift+C` copies the debug context. |
 | A trace and a graphics capture | Open the folder, save its manifest and bind an attachment to a frame or pass. `Ctrl+Enter` opens a unique linked target. |
-| Two recordings | Run `insights compare BASE HEAD --domain gpu` or `insights report HEAD --base BASE -o comparison.html`. |
+| Two recordings | Run `insights compare BASE HEAD --domain gpu` or `insights compare BASE HEAD --format html -o comparison.html`. |
 
-Run `insights doctor` to check installed viewers and readers. A verified RenderDoc event can be selected in qrenderdoc. For other viewers, click **Open in** followed by the viewer name to launch it and copy the selection for manual lookup. A manifest never launches programs on import. Only replay trusted captures or run trusted collection recipes.
+Run `insights doctor` to check installed viewers and readers. A verified RenderDoc event can be selected in qrenderdoc. For other viewers, click **Open in** followed by the viewer name to launch it and copy the selection for manual lookup. A manifest never launches programs on import. Only replay trusted captures.
 
 ## Build options
 
 - Build the portable CLI with `cargo build --locked -p insights-cli --no-default-features`. The [CI workflow](.github/workflows/ci.yml) lists desktop packages for Ubuntu and tests headless builds on Linux and Windows.
-- Add `--features tracy,rgp,sqlite` as needed for the pinned Tracy reader, experimental RGP queue timing, Nsight Systems SQLite and PIX Timing exports. The native readers require a C/C++ toolchain.
-- To record from an engine, see the [C API](crates/insights-sdk/include/insights.h), [C++ example](crates/insights-sdk/examples/engine.cpp) and [marker adapters](crates/insights-sdk/include/insights_markers.hpp).
+- Built-in readers include Perfetto, Chrome Trace, frame logs, timing CSV, pinned Tracy (0.9.0–0.11.1), AMD RGP queue timings, Nsight Systems SQLite, PIX Timing SQLite and RenderDoc headers. Building requires a C/C++20 toolchain for the native readers.
+- To emit correlated frames, passes and submits from a custom engine, follow the [Chrome Trace JSON extension convention](docs/capture.zh-CN.md).
 
 Further reading in Chinese includes the [workbench reference](docs/guide.zh-CN.md), [tool support](docs/tools.zh-CN.md), [collection and engine integration](docs/capture.zh-CN.md), [validation](docs/validation.zh-CN.md) and [project scope](PLAN.md).
 

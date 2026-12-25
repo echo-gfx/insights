@@ -19,4 +19,4 @@ pm=https://raw.githubusercontent.com/GameTechDev/PresentMon/02aa0982242107ff8241
 verify_sample pm.csv "$pm/test_case_0.csv" 0036a3c35caa7fc06b13604484fcd1758bf1912ee53aa8416812b020f95d8993
 verify_sample pm_v1.csv "$pm/test_case_0_v1.csv" c44407ee31bf829f241a8e64d5e8f5e5209d042b312c46f2da0bd26e330a979f
 verify_sample pm_v2.csv "$pm/test_case_0_v2.csv" 46a596f04065f76364f37eaf9b5edc064132a71daa8e7650c29cf2ef537041af
-cargo test --locked -p insights-query --features insights-ingest/rgp --test public_traces -- --ignored --nocapture
+cargo test --locked -p insights-query --test public_traces -- --ignored --nocapture

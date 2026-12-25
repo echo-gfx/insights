@@ -1,6 +1,6 @@
 //! Workbench panels hosted inside the resizable 3-zone layout and shared analysis scope.
 
-use insights_i18n::{tr, tr_format};
+use insights_i18n::{t, tf, tr};
 mod bottom_up;
 mod inspector;
 mod sessions;
@@ -103,7 +103,7 @@ fn analysis_scope(workspace: &WeakEntity<Workspace>, cx: &App) -> Option<AnyElem
                 el.child(
                     Button::new("clear-range")
                         .xsmall()
-                        .label(tr_format!("Range {duration} ×", duration = duration))
+                        .label(tf!("ui.mod.range_x", duration = duration))
                         .on_click(move |_, _, cx| {
                             let _ = clear_range.update(cx, |ws, cx| ws.clear_time_range(cx));
                         }),
@@ -121,7 +121,7 @@ fn analysis_scope(workspace: &WeakEntity<Workspace>, cx: &App) -> Option<AnyElem
                         }),
                 )
             })
-            .when(loading, |el| el.child(tr("Computing statistics…")))
+            .when(loading, |el| el.child(t!("ui.common.computing_statistics")))
             .into_any_element(),
     )
 }

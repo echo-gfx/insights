@@ -8,7 +8,7 @@ use gpui_kit::component::{
     },
 };
 use gpui_kit::{AnyElement, AnyView, EventEmitter, Pixels, SharedString, Size};
-use insights_i18n::{tr, tr_format};
+use insights_i18n::{t, tf, tr};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use std::{cell::Cell, rc::Rc};
@@ -478,7 +478,7 @@ impl Workspace {
                 };
                 if let Err(err) = save() {
                     ws.status_message =
-                        Some(tr_format!("Layout could not be saved · {err}", err = err));
+                        Some(tf!("ui.docking.layout_could_not_be_saved", err = err));
                     cx.notify();
                 }
             });
@@ -555,7 +555,7 @@ impl Workspace {
                 let content = layout.panels[last].read(cx).content.clone();
                 window.open_sheet(cx, move |sheet, _, _| {
                     sheet
-                        .title(tr("Inspector"))
+                        .title(t!("ui.docking.inspector"))
                         .size(px(320.))
                         .child(div().size_full().overflow_hidden().child(content.clone()))
                 });
@@ -813,7 +813,7 @@ mod tests {
     #[gpui_kit::test]
     fn language_switch_keeps_recordings_and_english_command_search(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt;
-        use insights_i18n::{Language, tr};
+        use insights_i18n::Language;
         let (ws, mut cx) = mount(cx, true);
         cx.simulate_keystrokes("ctrl-,");
         cx.update(|window, cx| window.click(("pref-language", 2usize), cx));
@@ -822,7 +822,7 @@ mod tests {
             ws.read_with(&cx, |ws, _| ws.prefs.language),
             Language::SimplifiedChinese
         );
-        assert_eq!(tr("Settings"), "设置");
+        assert_eq!(t!("ui.common.settings"), "设置");
         cx.simulate_keystrokes("ctrl-2");
         cx.run_until_parked();
         assert_eq!(ws.read_with(&cx, |ws, _| ws.page), AppPage::Compare);
@@ -831,7 +831,7 @@ mod tests {
         assert_eq!(ws.read_with(&cx, |ws, _| ws.page), AppPage::Settings);
         cx.update(|window, cx| window.click(("pref-language", 1usize), cx));
         cx.run_until_parked();
-        assert_eq!(tr("Settings"), "Settings");
+        assert_eq!(t!("ui.common.settings"), "Settings");
         assert_eq!(
             ws.read_with(&cx, |ws, _| ws.prefs.language),
             Language::English

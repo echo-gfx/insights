@@ -1,7 +1,7 @@
 //! Bottom drawer tab: true hierarchical Call Tree isolated by `(domain, path)`
 //! with expand/collapse state, virtual scrolling, and monospace metrics.
 
-use insights_i18n::tr;
+use insights_i18n::t;
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
@@ -195,11 +195,26 @@ impl Render for SessionsPanel {
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.table_head_foreground)
-                    .child(div().flex_1().child(tr("Call Hierarchy")))
-                    .child(div().w(px(72.)).text_right().child(tr("Calls")))
-                    .child(div().w(px(90.)).text_right().child(tr("Self Mean")))
-                    .child(div().w(px(90.)).text_right().child(tr("Incl. Mean")))
-                    .child(div().w(px(136.)).text_right().child(tr("% of Parent"))),
+                    .child(div().flex_1().child(t!("ui.call_tree.call_hierarchy")))
+                    .child(div().w(px(72.)).text_right().child(t!("ui.common.calls")))
+                    .child(
+                        div()
+                            .w(px(90.))
+                            .text_right()
+                            .child(t!("ui.common.self_mean")),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.))
+                            .text_right()
+                            .child(t!("ui.common.incl_mean")),
+                    )
+                    .child(
+                        div()
+                            .w(px(136.))
+                            .text_right()
+                            .child(t!("ui.call_tree.pct_of_parent")),
+                    ),
             )
             .child(if row_count == 0 {
                 div()
@@ -208,7 +223,7 @@ impl Render for SessionsPanel {
                     .p_4()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(tr("No markers match the current filter."))
+                    .child(t!("ui.common.no_markers_match_the_current_filter"))
                     .into_any_element()
             } else {
                 div()

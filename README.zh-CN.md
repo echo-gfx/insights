@@ -28,16 +28,16 @@ insights gui fixtures/tutorial/base.json --compare fixtures/tutorial/head.json
 | PresentMon、MangoHud 或引擎帧日志 | `insights analyze PATH --fps 60 --lang zh-CN`，对照正常帧查看计数器变化 |
 | Perfetto 或 Chrome Trace 时间线 | `insights gui PATH`，按 `Ctrl+F` 搜索，点选时间片后按 `Ctrl+Shift+C` 复制调试上下文 |
 | 时间线和原厂抓包 | 打开目录并保存清单，把附件绑定到帧或 Pass。仅有一个关联目标时按 `Ctrl+Enter` 打开 |
-| 修改前后的两份录制 | `insights compare BASE HEAD --domain gpu`，或用 `insights report HEAD --base BASE -o comparison.html --lang zh-CN` 分享结果 |
+| 修改前后的两份录制 | `insights compare BASE HEAD --domain gpu`，或用 `insights compare BASE HEAD --format html -o comparison.html --lang zh-CN` 分享结果 |
 
-用 `insights doctor --lang zh-CN` 检查本机工具。已绑定事件号的 RenderDoc 抓包可以在 qrenderdoc 中验证定位，其他查看器使用带工具名的打开按钮，同时复制调试上下文。导入清单不会启动外部程序。只对可信文件执行重放，只运行可信采集配方。
+用 `insights doctor --lang zh-CN` 检查本机工具。已绑定事件号的 RenderDoc 抓包可以在 qrenderdoc 中验证定位，其他查看器使用带工具名的打开按钮，同时复制调试上下文。导入清单不会启动外部程序。只对可信文件执行重放。
 
 ## 构建与参考
 
 - 只用命令行时，执行 `cargo build --locked -p insights-cli --no-default-features`。[CI 配置](.github/workflows/ci.yml)列出了 Ubuntu 桌面构建依赖和 Linux、Windows 命令行测试。
-- 按需加 `--features tracy,rgp,sqlite`，启用固定版本的 Tracy 读取器、实验性 RGP 队列计时，以及 Nsight Systems 和 PIX Timing 的 SQLite 导入。原生读取器需要 C/C++ 工具链。
+- 默认内置 Perfetto、Chrome Trace、帧日志、计时 CSV、Tracy（0.9.0–0.11.1）、RGP 队列计时、Nsight Systems / PIX Timing SQLite 与 RDC 文件头读取器。构建原生读取器需要 C/C++20 工具链。
 - [工作台手册](docs/guide.zh-CN.md)介绍快捷键、统计口径、清单和绑定。[工具支持](docs/tools.zh-CN.md)列出不同格式能读取什么，以及哪些操作要回到原厂工具完成。
-- [采集与引擎接入](docs/capture.zh-CN.md)提供单次采集配方、C 接口和 C++ 标记示例。[验证记录](docs/validation.zh-CN.md)列出可复现的测试和设备覆盖范围。[产品边界](PLAN.md)说明项目定位。
+- [引擎接入与事件查询](docs/capture.zh-CN.md)说明自定义引擎的 Chrome Trace JSON 扩展字段约定和 RenderDoc 无头事件查询。[验证记录](docs/validation.zh-CN.md)列出可复现的测试和设备覆盖范围。[产品边界](PLAN.md)说明项目定位。
 
 ## 许可证
 

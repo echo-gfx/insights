@@ -16,7 +16,7 @@ use gpui_kit::{
     App, ClipboardItem, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render,
     SharedString, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
-use insights_i18n::{tr, tr_format};
+use insights_i18n::{t, tf, tr};
 use insights_ir::TrackDomain;
 use insights_query::{
     MarkerDiff, MarkerSummary,
@@ -361,9 +361,9 @@ impl TableDelegate for Markers {
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .child(if self.rows.len() == 0 {
-                tr("No marker statistics in this range")
+                t!("ui.summary.no_marker_statistics_in_this_range")
             } else {
-                tr("No matching markers")
+                t!("ui.summary.no_matching_markers")
             })
     }
     fn render_td(
@@ -507,7 +507,7 @@ pub(crate) struct SummaryPanel {
 impl SummaryPanel {
     pub(crate) fn refresh_language(&self, window: &mut Window, cx: &mut App) {
         self.input.update(cx, |input, cx| {
-            input.set_placeholder(tr("Filter paths…"), window, cx)
+            input.set_placeholder(t!("ui.summary.filter_paths"), window, cx)
         });
         self.table.update(cx, |table, cx| table.refresh(cx));
     }
@@ -532,7 +532,8 @@ impl SummaryPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Filter paths…")));
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t!("ui.summary.filter_paths")));
         let table = cx.new(|cx| {
             TableState::new(Markers::new(diff), window, cx)
                 .multi_sort(true)
@@ -633,9 +634,9 @@ impl Render for SummaryPanel {
         };
         let filters = self.filters.clone();
         let range_label = scope.map(|(lo, hi)| {
-            tr_format!(
-                "Range {} ×",
-                format_duration((hi - lo) as f64, filters.unit)
+            tf!(
+                "ui.summary.range_x",
+                v = format_duration((hi - lo) as f64, filters.unit)
             )
         });
         let table = self.table.clone();
@@ -711,7 +712,7 @@ impl Render for SummaryPanel {
                     .ghost()
                     .xsmall()
                     .label(tr(domain.map_or("All domains", TrackDomain::label)))
-                    .tooltip(tr("Cycle all domains, GPU, CPU and other tracks"))
+                    .tooltip(t!("ui.summary.cycle_all_domains_gpu_cpu_and_other"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let next = match domain {
                             None => Some(TrackDomain::Gpu),
@@ -760,10 +761,10 @@ impl Render for SummaryPanel {
                         .ghost()
                         .xsmall()
                         .label(status.map_or_else(
-                            || tr("All changes").into(),
+                            || t!("ui.summary.all_changes").into(),
                             |s| crate::session::status_label(s).to_owned(),
                         ))
-                        .tooltip(tr("Filter by change status"))
+                        .tooltip(t!("ui.summary.filter_by_change_status"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.filters.status = match status {
                                 None => Some(Status::Regression),
@@ -782,7 +783,7 @@ impl Render for SummaryPanel {
                         .ghost()
                         .xsmall()
                         .label(format!("±{}%", filters.threshold))
-                        .tooltip(tr("Cycle noise threshold · 0%, 1%, 5%, 10%"))
+                        .tooltip(t!("ui.summary.cycle_noise_threshold_0_pct_1_pct_5"))
                         .on_click(move |_, _, cx| {
                             let _ = ws.update(cx, |ws, cx| {
                                 ws.pair.threshold = match ws.pair.threshold as u32 {
@@ -802,9 +803,9 @@ impl Render for SummaryPanel {
                     .ghost()
                     .xsmall()
                     .label(if filters.hide_roots {
-                        tr("Show roots")
+                        t!("ui.summary.show_roots")
                     } else {
-                        tr("Hide roots")
+                        t!("ui.summary.hide_roots")
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.filters.hide_roots = !this.filters.hide_roots;
@@ -834,9 +835,9 @@ impl Render for SummaryPanel {
                         .text_color(theme.muted_foreground)
                         .whitespace_nowrap()
                         .child(if loading {
-                            tr("Computing…").into()
+                            t!("ui.summary.computing").into()
                         } else {
-                            tr_format!("{count} markers", count = count)
+                            tf!("ui.summary.markers", count = count)
                         }),
                 )
             })
@@ -846,9 +847,9 @@ impl Render for SummaryPanel {
                     .ghost()
                     .xsmall()
                     .label(if filters.expanded {
-                        tr("Fewer columns")
+                        t!("ui.summary.fewer_columns")
                     } else {
-                        tr("+ Columns")
+                        t!("ui.summary.columns")
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.filters.expanded = !this.filters.expanded;
@@ -860,8 +861,8 @@ impl Render for SummaryPanel {
                     .rounded(crate::style::BUTTON_RADIUS)
                     .ghost()
                     .xsmall()
-                    .label(tr("Copy"))
-                    .tooltip(tr("Copy the selected row as tab-separated values (Ctrl+C)"))
+                    .label(t!("ui.summary.copy"))
+                    .tooltip(t!("ui.summary.copy_the_selected_row_as_tab"))
                     .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
             );
         div()
@@ -893,7 +894,7 @@ impl Render for SummaryPanel {
                                 .p_3()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr("Computing statistics…")),
+                                .child(t!("ui.common.computing_statistics")),
                         )
                     }),
             )

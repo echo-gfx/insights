@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 游戏开发者 | 偶发卡顿、周期性尖峰、锁帧体验 | PresentMon、MangoHud 或引擎 CSV → analyze → 单文件 HTML |
 | 渲染开发者 | 哪个 Pass 自身变慢，还是调用次数增加了 | Perfetto、Chrome Trace、Tracy → Compare → 关联帧 → RenderDoc、PIX、Nsight 或 RGP |
-| 引擎开发者 | 时间线、提交和原厂抓包中的同名调用难以区分 | SDK 或引擎标记 → 稳定帧号、队列、Pass ID → 绑定一次调用 → 交接清单 |
+| 引擎开发者 | 时间线、提交和原厂抓包中的同名调用难以区分 | 引擎 Chrome Trace JSON 扩展字段 → 稳定帧号、队列、Pass ID → 绑定一次调用 → 交接清单 |
 
 ## 从选中项打开查看器
 
@@ -28,7 +28,7 @@
 
 - 有可信的 RDC 事件号时，`Ctrl+Enter` 和「RenderDoc · 定位 EID」都会请求定位。只有核对文件、动作和选择成功才会报告已选中。首次启动时如有确认窗口，先在 RenderDoc 中处理。等待 30 秒仍未确认时，查看器会保持打开。
 - 其他查看器或未设置 EID 的抓包使用带工具名的打开按钮，同时复制帧号、队列和路径等调试上下文。手动定位时也可选「打开并复制」。仅复制使用 `Ctrl+Shift+C`。
-- CSV、SQLite 等计时数据在 Echo 中查看。未编译原生 Tracy 或 RGP 读取器时仍能从桌面打开原始文件，时间线需要相应读取器或导出数据。只在可信文件上执行查看器和重放操作。
+- CSV、SQLite、Tracy 和 RGP 计时数据均可在 Echo 中直接读取。只在可信文件上执行查看器和重放操作。
 
 ## 各格式能提供的证据
 
@@ -38,11 +38,11 @@
 | Chrome Trace、引擎自定义事件 | 默认流式读取 JSON 和 gzip，支持完整事件、嵌套起止、计数器和流。SDK 可直接生成 | 为无专用插件的引擎提供稳定交换格式，明确传入帧号、队列和提交 ID |
 | [PresentMon](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md) | 读取 CSV，Windows 用控制台采集器按进程采集 | 按进程和交换链分流。多路预览提示来源有歧义。呈现间隔、显示间隔和 GPU 忙碌时间需要分开解释 |
 | [MangoHud](https://github.com/flightlessmango/MangoHud/blob/master/data/MangoHud.conf) | 读取日志、传感器，Linux 支持命令包装 | 稀疏采样仅用于诊断。采集逐帧日志时使用 log_interval=0 |
-| Tracy | 可选 v0.11.1 TracyWorker、capture、原厂 CSV 导出和查看器 | 原生跨版本能力受固定上游版本限制。新版使用匹配版本的 [tracy-csvexport](https://github.com/wolfpld/tracy/tree/master/csvexport) 导出单次 CPU 或 GPU 事件 |
+| Tracy | 内置 v0.11.1 TracyWorker、原厂 CSV 导入和查看器桥接 | 原生跨版本能力受固定上游版本限制。新版使用匹配版本的 [tracy-csvexport](https://github.com/wolfpld/tracy/tree/master/csvexport) 导出单次 CPU 或 GPU 事件 |
 | RenderDoc | 读取 RDC 头和 JPEG。可从帧或 Pass 通过 qrenderdoc 定位已绑定事件。CLI 按需列出动作树或查询单个动作 | 校验文件、动作号和实际选中事件。计时、管线和资源交由 RenderDoc 查看 |
-| [Nsight Systems](https://docs.nvidia.com/nsight-systems/AnalysisGuide/) | nsys profile 和 export，可选 SQLite 读取 NVTX、Vulkan、DX12 API 和工作负载，桥接查看器 | 缺少表或关联键时不能还原完整调度。保留 .nsys-rep 给官方工具 |
-| [PIX on Windows](https://devblogs.microsoft.com/pix/querying-the-pix-timing-capture-file-format/) | 可选官方 Timing Capture SQLite 表和可信 PixStorage.dll，桥接 PIX | 针对 D3D12。GPU Capture 与 Timing Capture 的容器和语义不同，GPU Capture 作为附件 |
-| AMD RGP、Radeon Developer Panel | 可选读取严格校验过的 RDF 队列子集和部分旧式 RADV 抓包，发现 RDP、打开 RGP | 实验性命令缓冲区时间，单独标为 profile。缺失精确时间的事件仅作提示，不推断着色器级原因 |
+| [Nsight Systems](https://docs.nvidia.com/nsight-systems/AnalysisGuide/) | 内置 SQLite 读取 NVTX、Vulkan、DX12 API 和工作负载，桥接查看器 | 缺少表或关联键时不能还原完整调度。保留 .nsys-rep 给官方工具 |
+| [PIX on Windows](https://devblogs.microsoft.com/pix/querying-the-pix-timing-capture-file-format/) | 内置官方 Timing Capture SQLite 表读取和可信 PixStorage.dll，桥接 PIX | 针对 D3D12。GPU Capture 与 Timing Capture 的容器和语义不同，GPU Capture 作为附件 |
+| AMD RGP、Radeon Developer Panel | 内置读取严格校验过的 RDF 队列子集和部分旧式 RADV 抓包，发现 RDP、打开 RGP | 命令缓冲区粒度时间，单独标为 profile。缺失精确时间的事件仅作提示，不推断着色器级原因 |
 | Unreal Insights | 导入 Timing Events CSV，.utrace 可作为附件打开 | 复用 TimerName、StartTime、Duration、ThreadName。引擎原始归档随版本变化，优先使用官方导出 |
 | Nsight Graphics | 识别 `.ngfx-bincap`、`.ngfx-gputrace`、`.ngfx-capture`，传递原始文件并复制上下文 | 原厂程序中手动查找对应标记。尚未验证 NVIDIA 设备上的定位能力 |
 
@@ -52,8 +52,7 @@
 | --- | --- | --- |
 | Mesa Perfetto / u_trace、VulkanProfiler | 分别试用 GPU Render Stage 和 Chrome Trace Event JSON 读取器 | 先核对一个项目样本的轨道、单位、事件嵌套和帧边界。尚未对所有驱动或导出版本做兼容性承诺 |
 | Unity、Godot | 导出逐帧时间、Draw 和内存数据，用 CSV / JSON 列映射 | 保留计时来源和单位。若要做 Pass 归因，还需事件时间线或 SDK 埋点 |
-| Bevy、wgpu、自研引擎 | Rust SDK、C ABI、Tracy 或 Chrome Trace | 保留场景种子、稳定帧号、Pass 路径和提交关系 |
-| 项目已有的 PIX、RDP 或 Nsight Graphics 采集程序 | `capture --frame` 通过 INSIGHTS_TARGET_FRAME 请求目标帧。由可信配方或引擎执行厂商调用 | 必须在对应平台验证厂商控制接口、文件完整性和目标帧。程序发现或附件关联本身不能证明定帧抓取成功 |
+| Bevy、wgpu、自研引擎 | 按 [Chrome Trace JSON 扩展约定](capture.zh-CN.md) 输出，或使用 Tracy / Perfetto | 保留场景种子、稳定帧号、Pass 路径和提交关系 |
 
 ## 暂缓的方向
 

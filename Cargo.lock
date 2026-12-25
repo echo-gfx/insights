@@ -3871,20 +3871,19 @@ dependencies = [
  "insights-ingest",
  "insights-ir",
  "insights-query",
- "insights-sdk",
  "insights-ui",
- "libc",
  "serde",
  "serde_json",
  "tempfile",
- "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
 name = "insights-i18n"
 version = "0.1.0"
 dependencies = [
+ "rust-i18n",
  "serde",
+ "serde_json",
  "sys-locale",
 ]
 
@@ -3932,14 +3931,6 @@ dependencies = [
  "insights-zstd-sys",
  "serde_json",
  "thiserror 2.0.24",
-]
-
-[[package]]
-name = "insights-sdk"
-version = "0.1.0"
-dependencies = [
- "insights-ir",
- "serde_json",
 ]
 
 [[package]]

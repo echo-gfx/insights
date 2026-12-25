@@ -1,7 +1,7 @@
 //! Center workbench panel: Frame Strip overview + ruler + virtualized
 //! unified-gutter multi-depth LoD flamegraph + collapsible counter tracks.
 
-use insights_i18n::{tr, tr_format};
+use insights_i18n::{t, tf};
 mod counters;
 mod frame_strip;
 mod lanes;
@@ -107,9 +107,9 @@ pub(super) enum FlowMode {
 impl FlowMode {
     fn label(self) -> &'static str {
         match self {
-            Self::Direct => tr("Direct"),
-            Self::All => tr("All flows"),
-            Self::Off => tr("Flows off"),
+            Self::Direct => t!("ui.timeline.direct"),
+            Self::All => t!("ui.timeline.all_flows"),
+            Self::Off => t!("ui.timeline.flows_off"),
         }
     }
 }
@@ -589,7 +589,7 @@ impl Render for TimelinePanel {
                                     div()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(tr("Window")),
+                                        .child(t!("ui.timeline.window")),
                                 )
                                 .child(
                                     div()
@@ -654,11 +654,11 @@ impl Render for TimelinePanel {
                                 Button::new("timeline-restore-hidden")
                                     .ghost()
                                     .xsmall()
-                                    .label(tr_format!(
-                                        "Show {hidden_count} hidden",
+                                    .label(tf!(
+                                        "ui.timeline.show_hidden",
                                         hidden_count = hidden_count
                                     ))
-                                    .tooltip(tr("Restore all hidden tracks"))
+                                    .tooltip(t!("ui.timeline.restore_all_hidden_tracks"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.restore_hidden_tracks(cx);
                                     })),
@@ -670,7 +670,7 @@ impl Render for TimelinePanel {
                                     .ghost()
                                     .xsmall()
                                     .label(self.flow_mode.label())
-                                    .tooltip(tr("Cycle flow lines · Direct / All / Off"))
+                                    .tooltip(t!("ui.timeline.cycle_flow_lines_direct_all_off"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_flows(cx);
                                     })),
@@ -682,11 +682,11 @@ impl Render for TimelinePanel {
                                     .ghost()
                                     .xsmall()
                                     .label(if self.show_bubbles {
-                                        tr("Gaps ✓")
+                                        t!("ui.timeline.gaps_checked")
                                     } else {
-                                        tr("Gaps")
+                                        t!("ui.timeline.gaps")
                                     })
-                                    .tooltip(tr("Toggle GPU track gap highlights"))
+                                    .tooltip(t!("ui.timeline.toggle_gpu_track_gap_highlights"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_bubbles(cx);
                                     })),
@@ -700,9 +700,9 @@ impl Render for TimelinePanel {
                                     .compact()
                                     .icon(IconName::Layers)
                                     .tooltip(if any_expanded {
-                                        tr("Collapse all nested depths")
+                                        t!("ui.timeline.collapse_all_nested_depths")
                                     } else {
-                                        tr("Expand all nested depths")
+                                        t!("ui.timeline.expand_all_nested_depths")
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.toggle_all_tracks(ids.clone(), cx);
@@ -715,7 +715,7 @@ impl Render for TimelinePanel {
                                 .ghost()
                                 .compact()
                                 .icon(IconName::ZoomOut)
-                                .tooltip(tr("Zoom out (S / Ctrl+-)"))
+                                .tooltip(t!("ui.timeline.zoom_out_s_ctrl"))
                                 .on_click(cx.listener(|this, _, _, cx| this.zoom(1.4, cx))),
                         )
                         .child(
@@ -723,7 +723,7 @@ impl Render for TimelinePanel {
                                 .ghost()
                                 .compact()
                                 .icon(IconName::ZoomIn)
-                                .tooltip(tr("Zoom in (W / Ctrl+=)"))
+                                .tooltip(t!("ui.timeline.zoom_in_w_ctrl"))
                                 .on_click(cx.listener(|this, _, _, cx| this.zoom(0.7, cx))),
                         )
                         .child(
@@ -731,7 +731,7 @@ impl Render for TimelinePanel {
                                 .ghost()
                                 .compact()
                                 .icon(IconName::Maximize2)
-                                .tooltip(tr("Fit full range (F / Ctrl+0)"))
+                                .tooltip(t!("ui.timeline.fit_full_range_f_ctrl_0"))
                                 .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
                         ),
                 )

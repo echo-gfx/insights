@@ -108,8 +108,8 @@ insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --domai
 ## 5. Share an offline report
 
 ```sh
-insights report fixtures/pacing.manifest.json -o target/pacing.html
-insights report fixtures/tutorial/head.json --base fixtures/tutorial/base.json -o target/comparison.html
+insights analyze fixtures/pacing.manifest.json --format html -o target/pacing.html
+insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --format html -o target/comparison.html
 ```
 
 Open `target/pacing.html` in a browser. The plot excludes warm-up. Click the rightmost orange bar to expand the evidence for frame 112. The other file contains the GBuffer comparison. Review metadata, marker names and embedded capture thumbnails before sharing.

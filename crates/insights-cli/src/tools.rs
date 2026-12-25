@@ -1,24 +1,13 @@
 use crate::Output;
 use anyhow::{Context, Result, bail, ensure};
 use insights_bridge::{ToolKind, discover};
-use insights_i18n::{tr, tr_format};
-use insights_ingest::manifest::ManifestAssetKind as Kind;
+use insights_i18n::{t, tf, tr};
 use serde_json::json;
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
 };
-
-pub fn tool(kind: ToolKind) -> Result<PathBuf> {
-    discover(kind).map(|i| i.executable).with_context(|| {
-        format!(
-            "{} not found. Set {} to the absolute executable path",
-            kind.display_name(),
-            kind.environment_variable()
-        )
-    })
-}
 
 pub fn doctor(output: &Output) -> Result<()> {
     let mut lines = vec![
@@ -27,12 +16,9 @@ pub fn doctor(output: &Output) -> Result<()> {
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS
         ),
-        tr_format!(
-            "Offline: Perfetto, Chrome Trace, frame logs, timing CSV, RDC headers. Native Tracy {} · RGP {} · SQLite {} · desktop {}",
-            cfg!(feature = "tracy"),
-            cfg!(feature = "rgp"),
-            cfg!(feature = "sqlite"),
-            cfg!(feature = "gui")
+        tf!(
+            "cli.tools.built_in_readers_perfetto_chrome",
+            v = cfg!(feature = "gui")
         ),
     ];
     let mut entries = vec![];
@@ -63,13 +49,10 @@ pub fn doctor(output: &Output) -> Result<()> {
         .ok()
         .and_then(|s| s.trim().parse::<i32>().ok());
     if let Some(v) = perf {
-        lines.push(tr_format!(
-            "Linux perf_event_paranoid = {}. Kernel tracing may require separate permissions.",
-            v
-        ));
+        lines.push(tf!("cli.tools.linux_perf_event_paranoid_kernel", v = v));
     }
     if cfg!(windows) {
-        lines.push(tr("Allow ETW access for PresentMon. Run with the permissions appropriate for your machine.").into());
+        lines.push(t!("cli.tools.allow_etw_access_for_presentmon_run").into());
     }
     let settings = ["INSIGHTS_RENDERDOC_PYTHON", "INSIGHTS_PIX_STORAGE"].map(|key| {
         let ok = std::env::var_os(key)
@@ -81,62 +64,16 @@ pub fn doctor(output: &Output) -> Result<()> {
         ));
         json!({"env":key,"configured":ok})
     });
-    output.write(&json!({"platform":std::env::consts::OS,"tracy":cfg!(feature="tracy"),"rgp":cfg!(feature="rgp"),"sqlite":cfg!(feature="sqlite"),"gui":cfg!(feature="gui"),"tools":entries,"settings":settings,"perf_event_paranoid":perf}),||lines.join("\n"))
-}
-
-pub fn export(path: &Path, output: &Path, gpu: bool) -> Result<()> {
-    let path = path.canonicalize()?;
-    ensure!(!output.exists(), "export destination exists");
-    let status = match Kind::from_path(&path) {
-        Kind::Tracy => {
-            ensure!(
-                output.extension().is_some_and(|s| s == "csv"),
-                "Tracy export requires .csv"
-            );
-            let exe = tool(ToolKind::TracyExport)?;
-            let tmp = tempfile::NamedTempFile::new_in(
-                output
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or(Path::new(".")),
-            )?;
-            let result = Command::new(exe)
-                .arg(if gpu { "-g" } else { "-u" })
-                .arg(path)
-                .stdout(tmp.reopen()?)
-                .status()?;
-            if result.success() {
-                tmp.persist_noclobber(output)?;
-            }
-            result
-        }
-        Kind::NsightSystems if path.extension().is_some_and(|s| s == "nsys-rep") => {
-            ensure!(
-                !gpu && output.extension().is_some_and(|s| s == "sqlite"),
-                "nsys export requires .sqlite and no --gpu"
-            );
-            Command::new(tool(ToolKind::Nsys)?)
-                .args(["export", "--type", "sqlite", "--output"])
-                .arg(output)
-                .arg(path)
-                .status()?
-        }
-        _ => bail!("expected a .tracy or .nsys-rep file"),
-    };
-    ensure!(
-        status.success() && output.metadata()?.len() > 0,
-        "exporter failed: {status}"
-    );
-    Ok(())
+    output.write(&json!({"platform":std::env::consts::OS,"tracy":true,"rgp":true,"sqlite":true,"gui":cfg!(feature="gui"),"tools":entries,"settings":settings,"perf_event_paranoid":perf}),||lines.join("\n"))
 }
 
 #[derive(clap::Args)]
 pub struct Replay {
     path: PathBuf,
-    #[arg(help = tr("Absolute Python interpreter path with the matching RenderDoc module available"))]
+    #[arg(help = t!("cli.tools.absolute_python_interpreter_path"))]
     #[arg(long)]
     python: Option<PathBuf>,
-    #[arg(help = tr("Look up a single action ID instead of listing all actions"))]
+    #[arg(help = t!("cli.tools.look_up_a_single_action_id_instead"))]
     #[arg(long)]
     event: Option<u32>,
     #[arg(short, long)]

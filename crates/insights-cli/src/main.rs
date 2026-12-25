@@ -1,15 +1,11 @@
 //! Echo Insights command line. Opening data never runs an embedded command.
-mod capture;
 mod report;
 mod tools;
 
 use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use insights_i18n::{Language, set_locale, tr, tr_format};
-use insights_ingest::{
-    manifest::{self, ManifestAssetKind},
-    synthetic::{SyntheticConfig, generate},
-};
+use insights_i18n::{Language, set_locale, t, tf};
+use insights_ingest::manifest::{self, ManifestAssetKind};
 use insights_ir::TrackDomain;
 use insights_query::{
     analysis::{DEFAULT_BUDGET_NS, analyze},
@@ -21,10 +17,10 @@ use std::{fs, path::PathBuf, process::ExitCode};
 #[command(
     name = "insights",
     version,
-    about = tr("Follow a frame or pass from a local trace into a graphics debugger")
+    about = t!("cli.app.follow_a_frame_or_pass_from_a_local")
 )]
 struct Cli {
-    #[arg(help = tr("Language of human-readable CLI output and reports. The GUI uses Settings"))]
+    #[arg(help = t!("cli.app.language_of_human_readable_cli"))]
     #[arg(long, global = true, value_parser = ["en", "zh-CN", "system"], default_value = "en")]
     lang: String,
     #[command(subcommand)]
@@ -33,20 +29,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    #[command(about = tr("Open a timeline or a pair of traces in the desktop workbench"))]
+    #[command(about = t!("cli.app.open_a_timeline_or_a_pair_of_traces"))]
     #[cfg(feature = "gui")]
     Gui {
         source: Option<PathBuf>,
         #[arg(long)]
         compare: Option<PathBuf>,
     },
-    #[command(about = tr("Print frame statistics, GPU event coverage and the most expensive markers"))]
-    Summary {
-        path: PathBuf,
-        #[command(flatten)]
-        options: SummaryOptions,
-    },
-    #[command(about = tr("Inspect spikes, over-budget runs, contributing passes, counters and flow delays"))]
+    #[command(about = t!("cli.app.analyze_spikes_over_budget_runs"))]
     Analyze {
         path: PathBuf,
         #[command(flatten)]
@@ -54,47 +44,35 @@ enum Command {
         #[command(flatten)]
         output: Output,
     },
-    #[command(about = tr("Write an offline report, optionally comparing a second recording"))]
-    Report {
-        path: PathBuf,
-        #[arg(long, short)]
-        output: Option<PathBuf>,
-        #[arg(long, default_value = "html")]
-        format: Format,
-        #[arg(long)]
-        base: Option<PathBuf>,
-        #[command(flatten)]
-        options: AnalyzeOptions,
-    },
-    #[command(about = tr("Compare two recordings for investigation. Differences never set an exit code"))]
+    #[command(about = t!("cli.app.compare_two_recordings_for"))]
     Compare {
         base: PathBuf,
         head: PathBuf,
         #[arg(long, default_value = "all")]
         domain: Domain,
-        #[arg(long, default_value_t = 0)]
-        warmup_frames: usize,
+        #[command(flatten)]
+        options: AnalyzeOptions,
         #[command(flatten)]
         output: Output,
     },
-    #[command(about = tr("List built-in readers and optional local tools, without launching any"))]
+    #[command(about = t!("cli.app.list_built_in_readers_and_optional"))]
     Doctor {
         #[command(flatten)]
         output: Output,
     },
-    #[command(about = tr("Save a directory of related captures as insights.manifest.json"))]
+    #[command(about = t!("cli.app.save_a_directory_of_related_captures"))]
     Bundle {
         directory: PathBuf,
         #[arg(long)]
         primary: Option<PathBuf>,
     },
-    #[command(about = tr("Show how linked evidence maps to the primary trace"))]
+    #[command(about = t!("cli.app.show_how_linked_evidence_maps_to_the"))]
     Links {
         path: PathBuf,
         #[command(flatten)]
         output: Output,
     },
-    #[command(about = tr("Bind a linked asset to an explicit frame or marker in an existing manifest"))]
+    #[command(about = t!("cli.app.bind_a_linked_asset_to_an_explicit"))]
     Bind {
         manifest: PathBuf,
         asset: PathBuf,
@@ -113,66 +91,8 @@ enum Command {
         #[arg(long)]
         domain: Option<Domain>,
     },
-    #[command(about = tr("Collect one recording using a trusted local TOML recipe"))]
-    Capture {
-        config: PathBuf,
-        #[arg(help = tr("Parent for the new session directory"))]
-        #[arg(long, short)]
-        output: Option<PathBuf>,
-        #[arg(help = tr("Request this frame from a cooperating engine or collector"))]
-        #[arg(long)]
-        frame: Option<u64>,
-    },
-    #[command(about = tr("List or look up events in a trusted RenderDoc capture"))]
+    #[command(about = t!("cli.app.list_or_look_up_events_in_a_trusted"))]
     Replay(tools::Replay),
-    #[command(about = tr("Use the installed official exporter for .tracy or .nsys-rep"))]
-    Export {
-        path: PathBuf,
-        #[arg(long, short)]
-        output: PathBuf,
-        #[arg(long)]
-        gpu: bool,
-    },
-    #[command(about = tr("Development helpers with synthetic data"))]
-    Dev {
-        #[command(subcommand)]
-        command: Dev,
-    },
-}
-#[derive(Subcommand)]
-enum Dev {
-    Summary {
-        #[command(flatten)]
-        options: SummaryOptions,
-        #[command(flatten)]
-        data: Synthetic,
-    },
-    #[cfg(feature = "gui")]
-    Gui {
-        #[arg(long, default_value_t = 100_000)]
-        slices: usize,
-        #[arg(long, default_value_t = 120)]
-        frames: usize,
-    },
-}
-#[derive(Args)]
-struct Synthetic {
-    #[arg(long, default_value_t = 0x4543_484f)]
-    seed: u64,
-    #[arg(long, default_value_t = 1_000_000)]
-    slices: usize,
-    #[arg(long, default_value_t = 120)]
-    frames: usize,
-}
-impl Synthetic {
-    fn config(&self) -> SyntheticConfig {
-        SyntheticConfig {
-            seed: self.seed,
-            slice_count: self.slices,
-            frame_count: self.frames,
-            ..Default::default()
-        }
-    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -191,15 +111,6 @@ impl Domain {
             Self::Other => Some(TrackDomain::Other),
         }
     }
-}
-#[derive(Args)]
-struct SummaryOptions {
-    #[arg(long, default_value_t = 10)]
-    top: usize,
-    #[arg(long, default_value = "all")]
-    domain: Domain,
-    #[command(flatten)]
-    output: Output,
 }
 #[derive(Args)]
 struct AnalyzeOptions {
@@ -263,12 +174,11 @@ impl Output {
     }
 }
 
-// Clap constructs help before returning a parsed Cli. Read the language
-// early for help and migration notices, leaving validation to clap.
-fn presentation_options() -> (Language, Option<String>) {
+// Clap constructs help before returning a parsed Cli. Read --lang early so
+// help output uses the requested locale, leaving validation to clap.
+fn requested_language() -> Language {
     let mut args = std::env::args_os().skip(1);
     let mut language = Language::English;
-    let mut command = None;
     while let Some(arg) = args.next() {
         let Some(arg) = arg.to_str() else { continue };
         if arg == "--" {
@@ -279,9 +189,6 @@ fn presentation_options() -> (Language, Option<String>) {
         } else if let Some(v) = arg.strip_prefix("--lang=") {
             Some(v.to_owned())
         } else {
-            if command.is_none() {
-                command = Some(arg.to_owned());
-            }
             continue;
         };
         language = match value.as_deref() {
@@ -290,52 +197,15 @@ fn presentation_options() -> (Language, Option<String>) {
             _ => Language::English,
         };
     }
-    (language, command)
+    language
 }
 
 fn main() -> ExitCode {
-    let (language, command) = presentation_options();
-    set_locale(language.resolve());
-    // Git treats ordinary usage failures as bad revisions. Abort retired jobs explicitly.
-    if let Some(command) = command.as_deref() {
-        let migration = match command {
-            "run" => Some(
-                "use 'capture RECIPE' for one recording. Remove repeat, warmup_runs, diagnostic and policy from the recipe",
-            ),
-            "diff" => Some(
-                "use 'compare BASE HEAD' for descriptive differences only. Move pass/fail decisions to your CI",
-            ),
-            "trend" | "history" => Some(
-                "open an individual recording with 'report' or 'gui'. Existing history files are unchanged",
-            ),
-            "bisect" | "bisect-run" => {
-                Some("use your own revision test. 'compare' does not classify revisions")
-            }
-            _ => None,
-        };
-        if let Some(message) = migration {
-            eprintln!("error: '{command}' was removed. {message}.");
-            return ExitCode::from(if command == "bisect-run" { 128 } else { 1 });
-        }
-    }
+    set_locale(requested_language().resolve());
     let cli = match Cli::try_parse() {
         Ok(c) => c,
         Err(e) => {
             let _ = e.print();
-            if e.kind() == clap::error::ErrorKind::UnknownArgument {
-                let hint = match command.as_deref() {
-                    Some("replay") => Some(
-                        "Use 'replay CAPTURE.rdc [--event ID]' for action lookup. Inspect timings and resources in RenderDoc.",
-                    ),
-                    Some("compare" | "report") => Some(
-                        "These commands compare two recordings. Keep thresholds and pass/fail decisions in the calling test system.",
-                    ),
-                    _ => None,
-                };
-                if let Some(hint) = hint {
-                    eprintln!("{hint}");
-                }
-            }
             return if e.use_stderr() {
                 ExitCode::FAILURE
             } else {
@@ -363,79 +233,37 @@ fn run(command: Option<Command>) -> Result<()> {
     match command {
         #[cfg(feature = "gui")]
         Command::Gui { source, compare } => insights_ui::run(source, compare),
-        Command::Summary { path, options } => {
-            if ManifestAssetKind::from_path(&path) == ManifestAssetKind::RenderDoc {
-                let meta = insights_ingest::rdc::scan_path(&path)?;
-                options.output.write(&meta, || {
-                    tr_format!(
-                        "RenderDoc capture: {}\nSize: {} bytes\nHeader version: {:?}\nRenderDoc version: {}",
-                        path.display(),
-                        meta.file_size_bytes,
-                        meta.header_version,
-                        meta.renderdoc_version.as_deref().unwrap_or(tr("unknown"))
-                    )
-                })?;
-            } else {
-                report::summary(&insights_ingest::open(&path)?.session, &options)?;
-            }
-        }
         Command::Analyze {
             path,
             options,
             output,
         } => {
-            let bundle = insights_ingest::open(&path)?;
-            let a = analyze(
-                &bundle.session,
-                options.budget()?,
-                options.warmup_frames,
-                options.top,
-            );
-            if output.format == Format::Html {
-                output.emit(&report::html(&bundle, &a, None))?;
+            if ManifestAssetKind::from_path(&path) == ManifestAssetKind::RenderDoc {
+                let meta = insights_ingest::rdc::scan_path(&path)?;
+                output.write(&meta, || {
+                    tf!(
+                        "cli.app.renderdoc_capture_size_bytes_header",
+                        p0 = path.display(),
+                        p1 = meta.file_size_bytes,
+                        p2 = format!("{:?}", meta.header_version),
+                        p3 = meta
+                            .renderdoc_version
+                            .as_deref()
+                            .unwrap_or(t!("cli.app.unknown"))
+                    )
+                })?;
             } else {
-                output.write(&a, || report::analysis(&a))?;
-            }
-        }
-        Command::Report {
-            path,
-            output,
-            format,
-            base,
-            options,
-        } => {
-            let bundle = insights_ingest::open(&path)?;
-            let budget = options.budget()?;
-            let a = analyze(&bundle.session, budget, options.warmup_frames, options.top);
-            let comparison = if let Some(path) = base {
-                let base = insights_ingest::open(&path)?;
-                Some(compare(
-                    &base.session,
+                let bundle = insights_ingest::open(&path)?;
+                let a = analyze(
                     &bundle.session,
+                    options.budget()?,
                     options.warmup_frames,
-                    budget,
-                    None,
-                ))
-            } else {
-                None
-            };
-            let destination = Output { format, output };
-            match format {
-                Format::Html => {
-                    destination.emit(&report::html(&bundle, &a, comparison.as_ref()))?
-                }
-                Format::Json => {
-                    destination.emit(&serde_json::to_string_pretty(&serde_json::json!({
-                        "metadata": bundle.session.metadata, "source": bundle.session.source_format,
-                        "analysis": a, "comparison": comparison
-                    }))?)?
-                }
-                Format::Markdown => {
-                    let mut text = report::analysis(&a);
-                    if let Some(c) = &comparison {
-                        text.push_str(&report::diff(c));
-                    }
-                    destination.emit(&text)?;
+                    options.top,
+                );
+                if output.format == Format::Html {
+                    output.emit(&report::html(&bundle, &a, None))?;
+                } else {
+                    output.write(&a, || report::analysis(&a))?;
                 }
             }
         }
@@ -443,23 +271,22 @@ fn run(command: Option<Command>) -> Result<()> {
             base,
             head,
             domain,
-            warmup_frames,
+            options,
             output,
         } => {
             let base = insights_ingest::open(&base)?;
             let head = insights_ingest::open(&head)?;
+            let budget = options.budget()?;
             let c = compare(
                 &base.session,
                 &head.session,
-                warmup_frames,
-                DEFAULT_BUDGET_NS,
+                options.warmup_frames,
+                budget,
                 domain.optional(),
             );
             if output.format == Format::Html {
-                output.emit(&report::page(
-                    tr("Capture comparison"),
-                    &report::diff_html(&c),
-                ))?;
+                let a = analyze(&head.session, budget, options.warmup_frames, options.top);
+                output.emit(&report::html(&head, &a, Some(&c)))?;
             } else {
                 output.write(&c, || report::diff(&c))?;
             }
@@ -496,23 +323,7 @@ fn run(command: Option<Command>) -> Result<()> {
             };
             manifest::save_binding(&file, &asset, &bundle.session, &b)?;
         }
-        Command::Capture {
-            config,
-            output,
-            frame,
-        } => {
-            let path = capture::collect(&config, output.as_deref(), frame)?;
-            println!("{}", path.display());
-        }
         Command::Replay(args) => tools::replay(args)?,
-        Command::Export { path, output, gpu } => tools::export(&path, &output, gpu)?,
-        Command::Dev { command } => match command {
-            Dev::Summary { options, data } => {
-                report::summary(&generate(&data.config())?, &options)?
-            }
-            #[cfg(feature = "gui")]
-            Dev::Gui { slices, frames } => insights_ui::run_synthetic(slices, frames),
-        },
     }
     Ok(())
 }

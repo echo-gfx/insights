@@ -1,6 +1,6 @@
 //! The session picker is also the file menu. Build the expensive details only
 //! on open, so file names are the only capture data needed for the title bar.
-use insights_i18n::{tr, tr_format};
+use insights_i18n::{t, tf, tr};
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
@@ -55,7 +55,7 @@ fn slot_path(slot: &SessionSlot) -> String {
     slot.session_path
         .as_ref()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|| tr("Built-in synthetic trace").to_owned())
+        .unwrap_or_else(|| t!("ui.session_menu.built_in_synthetic_trace").to_owned())
 }
 
 fn recent_files(mut menu: PopupMenu, paths: &[PathBuf], ws: &WeakEntity<Workspace>) -> PopupMenu {
@@ -113,17 +113,26 @@ fn details(slot: &SessionSlot, unit: TimeUnit, side: &'static str) -> PopupMenuI
     let path = slot_path(slot);
     let values = [
         (
-            tr("Format"),
+            t!("ui.session_menu.format"),
             format_source(session.source_format).to_owned(),
         ),
-        (tr("Duration"), duration(slot, unit)),
-        (tr("Frames"), format_count(session.frames.len() as u64)),
-        (tr("Tracks"), format_count(session.tracks.len() as u64)),
+        (t!("common.duration"), duration(slot, unit)),
         (
-            tr("Slices"),
+            t!("ui.common.frames"),
+            format_count(session.frames.len() as u64),
+        ),
+        (
+            t!("ui.common.tracks"),
+            format_count(session.tracks.len() as u64),
+        ),
+        (
+            t!("ui.session_menu.slices"),
             format_count(session.total_slice_count() as u64),
         ),
-        (tr("Linked captures"), slot.linked_assets.len().to_string()),
+        (
+            t!("ui.session_menu.linked_captures"),
+            slot.linked_assets.len().to_string(),
+        ),
     ];
     PopupMenuItem::element(move |_, cx| {
         let colors = ChromeStyle::new(cx.theme());
@@ -187,10 +196,10 @@ fn file_menu(
     let mut menu = menu
         .min_w(px(266.))
         .max_w(px(310.))
-        .accessibility_label(tr("Session"))
+        .accessibility_label(t!("ui.session_menu.session"))
         .action_context(view.focus.clone());
     if let (Some(base), Some(head)) = (base, head) {
-        let rows = [(tr("Base"), base), (tr("Head"), head)]
+        let rows = [(t!("ui.common.base"), base), (t!("ui.common.head"), head)]
             .map(|(side, slot)| (side, slot.label(), duration(slot, unit)));
         menu = menu
             .item(
@@ -224,11 +233,11 @@ fn file_menu(
             )
             .separator();
     } else if let Some(slot) = base.or(head) {
-        let summary = tr_format!(
-            "{} · {} frames · {}",
-            format_source(slot.session.source_format),
-            format_count(slot.session.frames.len() as u64),
-            duration(slot, unit)
+        let summary = tf!(
+            "ui.session_menu.frames",
+            p0 = format_source(slot.session.source_format),
+            p1 = format_count(slot.session.frames.len() as u64),
+            p2 = duration(slot, unit)
         );
         let title = slot.label();
         menu = menu
@@ -258,30 +267,34 @@ fn file_menu(
     if base.is_some() && head.is_some() {
         menu = menu
             .menu_with_icon(
-                tr("Show comparison"),
+                t!("ui.session_menu.show_comparison"),
                 IconName::GitCompare,
                 Box::new(GoCompare),
             )
             .menu_with_icon(
-                tr("Replace Base…"),
+                t!("ui.session_menu.replace_base"),
                 IconName::FolderOpen,
                 Box::new(OpenTrace),
             )
             .menu_with_icon(
-                tr("Replace Head…"),
+                t!("ui.session_menu.replace_head"),
                 IconName::FolderOpen,
                 Box::new(OpenComparison),
             )
             .menu_with_icon(
-                tr("Swap Base and Head"),
+                t!("ui.common.swap_base_and_head"),
                 IconName::ArrowLeftRight,
                 Box::new(SwapComparison),
             );
     } else {
         menu = menu
-            .menu_with_icon(tr("Open trace…"), IconName::FolderOpen, Box::new(OpenTrace))
             .menu_with_icon(
-                tr("Compare with…"),
+                t!("ui.common.open_trace"),
+                IconName::FolderOpen,
+                Box::new(OpenTrace),
+            )
+            .menu_with_icon(
+                t!("ui.session_menu.compare_with"),
                 IconName::GitCompare,
                 Box::new(OpenComparison),
             );
@@ -294,7 +307,7 @@ fn file_menu(
         let ws = ws.clone();
         menu = menu.submenu_with_icon(
             Some(Icon::new(IconName::Clock)),
-            tr("Recent files"),
+            t!("ui.common.recent_files"),
             window,
             cx,
             move |menu, _, _| recent_files(menu, &recent, &ws),
@@ -310,11 +323,13 @@ fn file_menu(
                     menu.when(i > 0, |this| this.separator()).item(item)
                 })
         });
-        menu =
-            menu.item(PopupMenuItem::submenu(tr("Session details"), submenu).icon(IconName::Info));
+        menu = menu.item(
+            PopupMenuItem::submenu(t!("ui.session_menu.session_details"), submenu)
+                .icon(IconName::Info),
+        );
     }
     menu.menu_with_icon(
-        tr("External tools…"),
+        t!("ui.session_menu.external_tools"),
         IconName::Wrench,
         Box::new(WorkbenchCommand::ExternalToolsSettings),
     )
@@ -347,14 +362,18 @@ impl Workspace {
                 _ => IconName::FileChartLine,
             }
         };
-        let name = slot.map_or_else(|| tr("Open trace…").to_owned(), SessionSlot::label);
+        let name = slot.map_or_else(|| t!("ui.common.open_trace").to_owned(), SessionSlot::label);
         let second = head.filter(|_| pair).map(SessionSlot::label);
         let hint = match (slot, head) {
             (Some(base), Some(head)) if pair => {
-                tr_format!("Base · {}\nHead · {}", slot_path(base), slot_path(head))
+                tf!(
+                    "ui.session_menu.base_head",
+                    p0 = slot_path(base),
+                    p1 = slot_path(head)
+                )
             }
-            (Some(slot), _) => tr_format!("Session menu · {}", slot_path(slot)),
-            _ => tr("Open a trace or compare captures").to_owned(),
+            (Some(slot), _) => tf!("ui.session_menu.session_menu", v = slot_path(slot)),
+            _ => t!("ui.session_menu.open_a_trace_or_compare_captures").to_owned(),
         };
         let label = div()
             .flex()
@@ -366,7 +385,7 @@ impl Workspace {
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
             .child(file_caption(if pair && layout.compact {
-                tr("Base").into()
+                t!("ui.common.base").into()
             } else {
                 name
             }))
@@ -377,7 +396,7 @@ impl Workspace {
                         .text_color(colors.secondary),
                 )
                 .child(file_caption(if layout.compact {
-                    tr("Head").into()
+                    t!("ui.common.head").into()
                 } else {
                     other
                 }))

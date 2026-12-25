@@ -15,7 +15,7 @@ use gpui_kit::{
     App, Context, FocusHandle, Focusable, IntoElement, Render, WeakEntity, Window, div, prelude::*,
     px,
 };
-use insights_i18n::tr;
+use insights_i18n::{t, tr};
 use insights_query::comparison::Metric;
 
 pub(crate) struct ComparePage {
@@ -69,9 +69,9 @@ impl Render for ComparePage {
             let name = if loaded {
                 slot.label()
             } else {
-                tr("Open trace…").into()
+                t!("ui.common.open_trace").into()
             };
-            let title = [tr("Base"), tr("Head")][side];
+            let title = [t!("ui.common.base"), t!("ui.common.head")][side];
             div()
                 .id(("open-slot", side))
                 .flex()
@@ -123,11 +123,13 @@ impl Render for ComparePage {
                     div()
                         .text_size(px(16.))
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child(tr("Compare captures")),
+                        .child(t!("ui.common.compare_captures")),
                 )
-                .child(div().text_color(theme.muted_foreground).child(tr(
-                    "Choose two traces to compare markers by domain and full path.",
-                )))
+                .child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("ui.compare.choose_two_traces_to_compare_markers")),
+                )
                 .child(div().flex().gap_3().child(open(0)).child(open(1)))
                 .into_any_element();
         }
@@ -149,13 +151,13 @@ impl Render for ComparePage {
                 })
         };
         let reference = if pair.locating {
-            tr("Locating…")
+            t!("ui.compare.locating")
         } else if pair.locked {
-            tr("Manual · locked")
+            t!("ui.compare.manual_locked")
         } else if pair.anchors.is_some() {
-            tr("Marker start")
+            t!("ui.compare.marker_start")
         } else {
-            tr("Independent")
+            t!("ui.compare.independent")
         };
         let toolbar = div()
             .id("compare-controls")
@@ -173,7 +175,7 @@ impl Render for ComparePage {
             .child(control(
                 "swap",
                 "⇄",
-                tr("Swap Base and Head"),
+                t!("ui.common.swap_base_and_head"),
                 true,
                 Workspace::swap_comparison,
             ))
@@ -191,53 +193,53 @@ impl Render for ComparePage {
             .child(control(
                 "toggle-link",
                 if pair.linked {
-                    tr("Linked")
+                    t!("ui.compare.linked")
                 } else {
-                    tr("Link")
+                    t!("ui.compare.link")
                 },
-                tr("Link pan, zoom, cursor and measurements"),
+                t!("ui.compare.link_pan_zoom_cursor_and"),
                 pair.anchors.is_some(),
                 Workspace::toggle_link,
             ))
             .child(control(
                 "anchor-base",
                 if pair.pending[0].is_some() {
-                    tr("Base ✓")
+                    t!("ui.compare.base_checked")
                 } else {
-                    tr("Set Base")
+                    t!("ui.compare.set_base")
                 },
-                tr("Use the selected Base slice start as time zero"),
+                t!("ui.compare.use_the_selected_base_slice_start_as"),
                 pair.instances[0].is_some(),
                 |ws, cx| ws.set_anchor(0, cx),
             ))
             .child(control(
                 "anchor-head",
                 if pair.pending[1].is_some() {
-                    tr("Head ✓")
+                    t!("ui.compare.head_checked")
                 } else {
-                    tr("Set Head")
+                    t!("ui.compare.set_head")
                 },
-                tr("Use the selected Head slice start as time zero"),
+                t!("ui.compare.use_the_selected_head_slice_start_as"),
                 pair.instances[1].is_some(),
                 |ws, cx| ws.set_anchor(1, cx),
             ))
             .child(control(
                 "auto-align",
-                tr("Auto"),
-                tr("Return to alignment by representative marker"),
+                t!("ui.common.auto"),
+                t!("ui.compare.return_to_alignment_by"),
                 true,
                 Workspace::reset_alignment,
             ))
             .child(control(
                 "scope",
                 if pair.scope.is_some() {
-                    tr("Full captures")
+                    t!("ui.compare.full_captures")
                 } else if compact {
-                    tr("Use range")
+                    t!("ui.compare.use_range")
                 } else {
-                    tr("Compare selection")
+                    t!("ui.compare.compare_selection")
                 },
-                tr("Shift-drag to measure, then compare the shared part of that range"),
+                t!("ui.compare.shift_drag_to_measure_then_compare"),
                 pair.anchors.is_some() || pair.scope.is_some(),
                 Workspace::compare_selection,
             ));
@@ -297,11 +299,9 @@ impl Render for CompareInspector {
             let align = self.workspace.clone();
             let slowest = style::button("align-worst-frame")
                 .secondary()
-                .label(tr("Align slowest"))
+                .label(t!("ui.compare.align_slowest"))
                 .disabled(head.session.frames.is_empty() || ws.base.session.frames.is_empty())
-                .tooltip(tr(
-                    "Align each capture at the start of its own slowest frame after warm-up",
-                ))
+                .tooltip(t!("ui.compare.align_each_capture_at_the_start_of"))
                 .on_click(move |_, _, cx| {
                     let _ = align.update(cx, |ws, cx| ws.align_slowest_frame(cx));
                 });
@@ -310,7 +310,7 @@ impl Render for CompareInspector {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(panel_label(&theme, tr("Comparison")))
+                    .child(panel_label(&theme, t!("ui.common.comparison")))
                     .child(slowest)
                     .mb_1(),
             );
@@ -325,9 +325,12 @@ impl Render for CompareInspector {
             if pair.row().is_none() && pair.scope.is_none() {
                 let stats = [&ws.base.frame_stats, &head.frame_stats];
                 body = body
-                    .child(line(tr("Capture"), [tr("Base").into(), tr("Head").into()]))
                     .child(line(
-                        tr("Frames"),
+                        t!("ui.compare.capture"),
+                        [t!("ui.common.base").into(), t!("ui.common.head").into()],
+                    ))
+                    .child(line(
+                        t!("ui.common.frames"),
                         stats.map(|s| format_count(s.frame_count as u64)),
                     ))
                     .child(line(
@@ -350,7 +353,7 @@ impl Render for CompareInspector {
                             .text_color(theme.muted_foreground)
                             .child(format!(
                                 "{}  ·  {}",
-                                [tr("Base"), tr("Head")][i],
+                                [t!("ui.common.base"), t!("ui.common.head")][i],
                                 slot.label()
                             )),
                     )
@@ -364,7 +367,7 @@ impl Render for CompareInspector {
                     div()
                         .py_1()
                         .text_color(theme.muted_foreground)
-                        .child(tr("Select a marker to inspect both captures.")),
+                        .child(t!("ui.compare.select_a_marker_to_inspect_both")),
                 )
                 .child(evidence())
                 .into_any_element();
@@ -403,13 +406,12 @@ impl Render for CompareInspector {
                     ),
             )
             .child(evidence())
-            .child(
-                div()
-                    .pt_2()
-                    .child(line(tr("Timing"), [tr("Base").into(), tr("Head").into()])),
-            );
+            .child(div().pt_2().child(line(
+                t!("ui.compare.timing"),
+                [t!("ui.common.base").into(), t!("ui.common.head").into()],
+            )));
         for (label, metric) in [
-            (tr("Mean"), Metric::Mean),
+            (t!("ui.compare.mean"), Metric::Mean),
             ("P50", Metric::P50),
             ("P95", Metric::P95),
             ("P99", Metric::P99),
@@ -439,23 +441,21 @@ impl Render for CompareInspector {
             )
         });
         let note = if pair.scope.is_some() {
-            tr("Statistics use clipped durations. Instances show full durations.")
+            t!("ui.compare.statistics_use_clipped_durations")
         } else {
-            tr(
-                "Row selection finds the closest duration on each side. Frame numbers are local to each capture.",
-            )
+            t!("ui.compare.row_selection_finds_the_closest")
         };
         body = body
-            .child(line(tr("Calls"), calls))
+            .child(line(t!("ui.common.calls"), calls))
             .child(
                 div()
                     .pt_3()
                     .pb_1()
-                    .child(panel_label(&theme, tr("Instances"))),
+                    .child(panel_label(&theme, t!("ui.compare.instances"))),
             )
-            .child(line(tr("Duration"), durations))
-            .child(line(tr("Frame"), frame_ids))
-            .child(line(tr("Offset"), offsets))
+            .child(line(t!("common.duration"), durations))
+            .child(line(t!("common.frame"), frame_ids))
+            .child(line(t!("ui.compare.offset"), offsets))
             .child(
                 div()
                     .mt_2()

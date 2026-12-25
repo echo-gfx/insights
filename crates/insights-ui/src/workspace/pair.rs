@@ -1,7 +1,7 @@
 //! Two independent captures, coordinated through an explicitly chosen relative time axis.
 use super::*;
 use crate::panels::ViewportChanged;
-use insights_i18n::{tr, tr_format};
+use insights_i18n::{t, tf};
 use insights_query::{
     MarkerDiff,
     comparison::{Metric, Status},
@@ -423,9 +423,9 @@ impl Workspace {
     }
     pub(crate) fn set_anchor(&mut self, side: usize, cx: &mut Context<Self>) {
         let Some(slice) = self.pair.instances[side].as_ref() else {
-            self.status_message = Some(tr_format!(
-                "Select a slice on {} to set its reference point",
-                [tr("Base"), tr("Head")][side]
+            self.status_message = Some(tf!(
+                "ui.pair.select_a_slice_on_to_set_its",
+                v = [t!("ui.common.base"), t!("ui.common.head")][side]
             ));
             cx.notify();
             return;
@@ -487,9 +487,7 @@ impl Workspace {
             .zip(self.pair.anchors)
             .and_then(|(r, t)| common_window(bounds, t, source, r));
         if scope.is_none() {
-            self.status_message = Some(
-                tr("Align two slices and Shift-drag a range that overlaps both captures").into(),
-            );
+            self.status_message = Some(t!("ui.pair.align_two_slices_and_shift_drag_a").into());
             cx.notify();
             return;
         }
@@ -530,7 +528,7 @@ impl Workspace {
         };
         let (Some(base), Some(worst)) = (slowest(&self.base.session), slowest(&head.session))
         else {
-            self.status_message = Some(tr("Both captures need a frame after warm-up").into());
+            self.status_message = Some(t!("ui.pair.both_captures_need_a_frame_after").into());
             cx.notify();
             return;
         };
@@ -552,10 +550,10 @@ impl Workspace {
                 cx.notify();
             });
         }
-        self.status_message = Some(tr_format!(
-            "Aligned independent slowest frames · Base #{} / Head #{}",
-            base.frame_number,
-            worst.frame_number
+        self.status_message = Some(tf!(
+            "ui.pair.aligned_independent_slowest_frames",
+            p0 = base.frame_number,
+            p1 = worst.frame_number
         ));
         if self.pair.scope.is_some() {
             self.compute_diff(None, false, cx);

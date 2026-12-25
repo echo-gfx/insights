@@ -13,15 +13,10 @@ default = ["gui"]
 gui = ["dep:insights-ui"]
 ui-perf = ["gui", "insights-ui/ui-perf"]
 ui-inspector = ["gui", "insights-ui/ui-inspector"]
-tracy = ["insights-ingest/tracy"]
-rgp = ["insights-ingest/rgp"]
-sqlite = ["insights-ingest/sqlite"]
 
 [dependencies]
 insights-i18n.workspace = true
-tempfile = "3"
 insights-bridge = { path = "../insights-bridge" }
-toml.workspace = true
 base64 = "0.22"
 anyhow.workspace = true
 clap.workspace = true
@@ -33,7 +28,4 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-insights-sdk = { path = "../insights-sdk" }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
+tempfile = "3"

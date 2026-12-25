@@ -1,10 +1,11 @@
 //! Trace session loading, frame stats, and display formatting shared by views and panels.
 
-use insights_i18n::tr;
+use insights_i18n::{t, tr};
 use std::path::Path;
 use std::sync::Arc;
 
 use insights_ingest::manifest::LinkedAsset;
+#[cfg(test)]
 use insights_ingest::synthetic::{SyntheticConfig, generate};
 use insights_ir::TraceSession;
 use insights_query::percentile;
@@ -118,7 +119,7 @@ pub(crate) fn load_session(source: Option<&Path>) -> anyhow::Result<LoadedSessio
     match source {
         None => Ok(LoadedSession::from_session(TraceSession::empty())),
         Some(path) => {
-            let bundle = insights_ingest::open_for_desktop(path)?;
+            let bundle = insights_ingest::open(path)?;
             Ok(LoadedSession {
                 session: Arc::new(bundle.session),
                 primary: Some(bundle.primary),
@@ -129,6 +130,7 @@ pub(crate) fn load_session(source: Option<&Path>) -> anyhow::Result<LoadedSessio
     }
 }
 
+#[cfg(test)]
 pub(crate) fn load_synthetic_demo(slices: usize, frames: usize) -> anyhow::Result<LoadedSession> {
     let session = generate(&SyntheticConfig {
         slice_count: slices,
@@ -140,16 +142,16 @@ pub(crate) fn load_synthetic_demo(slices: usize, frames: usize) -> anyhow::Resul
 
 pub(crate) fn format_source(source: insights_ir::SourceFormat) -> &'static str {
     match source {
-        insights_ir::SourceFormat::Synthetic => tr("Synthetic trace"),
-        insights_ir::SourceFormat::Perfetto => tr("Perfetto trace"),
-        insights_ir::SourceFormat::Tracy => tr("Tracy trace"),
-        insights_ir::SourceFormat::RadeonGpuProfiler => tr("RGP trace"),
-        insights_ir::SourceFormat::RenderDoc => tr("RenderDoc capture"),
-        insights_ir::SourceFormat::Manifest => tr("Insights manifest"),
+        insights_ir::SourceFormat::Synthetic => t!("ui.session.synthetic_trace"),
+        insights_ir::SourceFormat::Perfetto => t!("ui.session.perfetto_trace"),
+        insights_ir::SourceFormat::Tracy => t!("ui.session.tracy_trace"),
+        insights_ir::SourceFormat::RadeonGpuProfiler => t!("ui.session.rgp_trace"),
+        insights_ir::SourceFormat::RenderDoc => t!("ui.session.renderdoc_capture"),
+        insights_ir::SourceFormat::Manifest => t!("ui.session.insights_manifest"),
         insights_ir::SourceFormat::ChromeTrace => "Chrome Trace",
         insights_ir::SourceFormat::PresentMon => "PresentMon",
         insights_ir::SourceFormat::MangoHud => "MangoHud",
-        insights_ir::SourceFormat::FrameLog => tr("Frame log"),
+        insights_ir::SourceFormat::FrameLog => t!("ui.session.frame_log"),
         insights_ir::SourceFormat::TracyCsv => "Tracy CSV",
         insights_ir::SourceFormat::Unreal => "Unreal",
         insights_ir::SourceFormat::NsightGraphics => "Nsight Graphics",

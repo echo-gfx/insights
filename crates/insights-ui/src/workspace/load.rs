@@ -1,11 +1,13 @@
 //! A capture and all its derived data always change sides as one unit.
-use insights_i18n::{tr, tr_format};
+use insights_i18n::{t, tf};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::{AppPage, GPU_BUBBLE_THRESHOLD_NS, Workspace};
-use crate::session::{FrameSummaryStats, LoadedSession, load_session, load_synthetic_demo};
+#[cfg(test)]
+use crate::session::load_synthetic_demo;
+use crate::session::{FrameSummaryStats, LoadedSession, load_session};
 use gpui_kit::{App, Context, Window};
 use insights_ingest::manifest::LinkedAsset;
 use insights_ir::{TraceSession, TrackId};
@@ -18,6 +20,7 @@ enum LoadTarget {
     Primary,
     Comparison,
     CompareBase,
+    #[cfg(test)]
     Demo(usize, usize),
 }
 
@@ -158,6 +161,7 @@ impl Workspace {
         };
         self.start_load(target, Some(path), cx);
     }
+    #[cfg(test)]
     pub(super) fn load_demo(&mut self, slices: usize, frames: usize, cx: &mut Context<Self>) {
         self.start_load(LoadTarget::Demo(slices, frames), None, cx);
     }
@@ -165,7 +169,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let picked = rfd::AsyncFileDialog::new()
                 .add_filter(
-                    tr("Trace or manifest"),
+                    t!("ui.load.trace_or_manifest"),
                     &[
                         "pftrace",
                         "perfetto-trace",
@@ -203,12 +207,13 @@ impl Workspace {
         let ticket = self.load_generation[side];
         self.status_message = None;
         self.pending_loads[side] = Some(path.as_ref().map_or_else(
-            || tr("Generating demo…").to_owned(),
-            |p| tr_format!("Loading {}…", p.display()),
+            || t!("ui.load.generating_demo").to_owned(),
+            |p| tf!("ui.load.loading", v = p.display()),
         ));
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             let loaded = match target {
+                #[cfg(test)]
                 LoadTarget::Demo(slices, frames) => load_synthetic_demo(slices, frames)?,
                 _ => load_session(path.as_deref())?,
             };
@@ -224,8 +229,10 @@ impl Workspace {
                 let slot = match result {
                     Ok(slot) => slot,
                     Err(err) => {
-                        ws.status_message =
-                            Some(tr_format!("Could not load trace · {err:#}", err = err));
+                        ws.status_message = Some(tf!(
+                            "ui.load.could_not_load_trace",
+                            err = format!("{:#}", err)
+                        ));
                         cx.notify();
                         return;
                     }
@@ -243,9 +250,13 @@ impl Workspace {
                     ws.has_loaded_session = true;
                     ws.reset_primary(cx);
                 }
-                ws.page = if matches!(target, LoadTarget::Primary | LoadTarget::Demo(..))
-                    && ws.comparison.is_none()
-                    && ws.pending_loads[1].is_none()
+                let open_single = match target {
+                    LoadTarget::Primary => true,
+                    #[cfg(test)]
+                    LoadTarget::Demo(..) => true,
+                    _ => false,
+                };
+                ws.page = if open_single && ws.comparison.is_none() && ws.pending_loads[1].is_none()
                 {
                     AppPage::Workspace
                 } else {
@@ -282,15 +293,15 @@ impl Workspace {
         self.pending_loads = [None, None];
         self.reset_primary(cx);
         self.swap_pair(cx);
-        self.status_message = Some(tr("Swapped Base and Head").into());
+        self.status_message = Some(t!("ui.load.swapped_base_and_head").into());
     }
 }
 
 impl Workspace {
     pub(crate) fn save_capture_directory(&mut self, dir: &std::path::Path, cx: &mut Context<Self>) {
         self.status_message = Some(match insights_ingest::manifest::save_directory(dir, None) {
-            Ok(file) => tr_format!("Saved {}", file.display()),
-            Err(e) => tr_format!("Could not save manifest · {e}", e = e),
+            Ok(file) => tf!("ui.load.saved", v = file.display()),
+            Err(e) => tf!("ui.load.could_not_save_manifest", e = e),
         });
         self.panels.notify_all(cx);
         self.notify_compare(cx);

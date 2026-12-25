@@ -116,12 +116,12 @@ insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --domai
 ## 5. 导出可离线阅读的报告
 
 ```sh
-insights report fixtures/pacing.manifest.json --lang zh-CN -o target/pacing.html
-insights report fixtures/tutorial/head.json --base fixtures/tutorial/base.json --lang zh-CN -o target/comparison.html
+insights analyze fixtures/pacing.manifest.json --format html --lang zh-CN -o target/pacing.html
+insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --format html --lang zh-CN -o target/comparison.html
 ```
 
 用浏览器打开 `target/pacing.html`。这里的图已经排除了预热帧。点击最右侧的橙色柱，会展开第 112 帧的对照数据。打开 `target/comparison.html` 可以复查 GBuffer 的差异。分享前检查元数据、标记路径和可能嵌入的抓包缩略图。
 
 ![浏览器中的独立 HTML 报告，显示 13 帧中的 3 个峰值和第 112 帧的计数器变化](images/report.zh-CN.png)
 
-接下来可以按[工具支持表](tools.zh-CN.md)选择自己的输入格式，或跟着[采集与引擎接入](capture.zh-CN.md)录制一次会话。
+接下来可以按[工具支持表](tools.zh-CN.md)选择自己的输入格式，或阅读[引擎接入与事件查询](capture.zh-CN.md)了解自定义引擎 JSON 字段约定。

@@ -11,7 +11,7 @@ use gpui_kit::{
     App, Context, FocusHandle, Focusable, FontWeight, IntoElement, Render, WeakEntity, Window, div,
     prelude::*, px,
 };
-use insights_i18n::{tr, tr_format};
+use insights_i18n::{t, tf, tr};
 use insights_ir::{AnnotationValue, FlowKind, TraceSession};
 use insights_query::{GpuBubbleReport, MarkerSummary, flows_for_slice};
 
@@ -92,7 +92,7 @@ impl Render for InspectorPanel {
             (Some(b), Some(v)) => format!("{b} · {v}"),
             (Some(b), None) => b.to_owned(),
             (None, Some(v)) => v.to_owned(),
-            (None, None) => tr("Unknown").to_owned(),
+            (None, None) => t!("ui.inspector.unknown").to_owned(),
         };
         let device_details = kv_group(
             &theme,
@@ -103,12 +103,13 @@ impl Render for InspectorPanel {
                     device
                         .name
                         .clone()
-                        .unwrap_or_else(|| tr("Unknown").to_owned()),
+                        .unwrap_or_else(|| t!("ui.inspector.unknown").to_owned()),
                     None,
                     false,
                 )
                 .into_any_element(),
-                kv_row(&theme, tr("Backend"), device_sub, None, true).into_any_element(),
+                kv_row(&theme, t!("ui.inspector.backend"), device_sub, None, true)
+                    .into_any_element(),
             ],
         );
 
@@ -123,14 +124,14 @@ impl Render for InspectorPanel {
             .bg(theme.sidebar)
             .border_b_1()
             .border_color(theme.border)
-            .child(panel_label(&theme, tr("Selected marker")))
+            .child(panel_label(&theme, t!("ui.inspector.selected_marker")))
             .when(has_selection, |this| {
                 this.child(
                     Button::new("inspector-clear-selection")
                         .ghost()
                         .xsmall()
                         .icon(IconName::X)
-                        .tooltip(tr("Clear selection (Esc)"))
+                        .tooltip(t!("ui.inspector.clear_selection_esc"))
                         .on_click(move |_, _, cx| {
                             let _ = ws_clear.update(cx, |ws, cx| ws.clear_selection(cx));
                         }),
@@ -187,9 +188,9 @@ impl Render for InspectorPanel {
                         )
                         .when_some(focus_path, |this, path| {
                             let label = if focus_slice.is_some() {
-                                tr("Focus instance")
+                                t!("ui.inspector.focus_instance")
                             } else {
-                                tr("Focus slowest")
+                                t!("ui.inspector.focus_slowest")
                             };
                             this.child(
                                 div().child(
@@ -231,7 +232,7 @@ impl Render for InspectorPanel {
                         time_unit,
                     ))
                 })
-                .child(section(&theme, tr("Debug context")).child(linked_section))
+                .child(section(&theme, t!("ui.inspector.debug_context")).child(linked_section))
                 .when_some(annotations_card, |this, card| this.child(card))
                 .when_some(flows_card, |this, card| this.child(card))
                 .when_some(selected_marker, |this, marker| {
@@ -246,17 +247,17 @@ impl Render for InspectorPanel {
         } else {
             let over_budget = frame_stats.over_budget_count(budget_ns);
             let budget_status = if frame_stats.frame_count == 0 {
-                badge(&theme, tr("No frames"), theme.muted_foreground)
+                badge(&theme, t!("ui.inspector.no_frames"), theme.muted_foreground)
             } else if over_budget == 0 {
-                badge(&theme, tr("On budget"), theme.success)
+                badge(&theme, t!("ui.inspector.on_budget"), theme.success)
             } else {
                 badge(
                     &theme,
-                    tr_format!("{over_budget} over budget", over_budget = over_budget),
+                    tf!("ui.inspector.over_budget", over_budget = over_budget),
                     theme.warning,
                 )
             };
-            let frame_budget = section(&theme, tr("Frame budget"))
+            let frame_budget = section(&theme, t!("ui.inspector.frame_budget"))
                 .child(
                     div()
                         .flex()
@@ -285,14 +286,14 @@ impl Render for InspectorPanel {
                                     div()
                                         .text_size(style::DETAIL)
                                         .text_color(theme.muted_foreground)
-                                        .child(tr("avg FPS")),
+                                        .child(t!("ui.inspector.avg_fps")),
                                 ),
                         )
                         .child(budget_status),
                 )
                 .child(kv_row(
                     &theme,
-                    tr_format!("Target {target_fps} fps", target_fps = target_fps),
+                    tf!("ui.inspector.target_fps", target_fps = target_fps),
                     format!("{:.2} ms", budget_ns as f64 / 1e6),
                     None,
                     true,
@@ -300,7 +301,7 @@ impl Render for InspectorPanel {
                 .when(frame_stats.frame_count > 0, |el| {
                     let pairs = [
                         [
-                            (tr("Avg"), frame_stats.avg_ns),
+                            (t!("ui.inspector.avg"), frame_stats.avg_ns),
                             ("P50", frame_stats.p50_ns as f64),
                         ],
                         [
@@ -308,8 +309,8 @@ impl Render for InspectorPanel {
                             ("P99", frame_stats.p99_ns as f64),
                         ],
                         [
-                            (tr("Min"), frame_stats.min_ns as f64),
-                            (tr("Max"), frame_stats.max_ns as f64),
+                            (t!("ui.inspector.min"), frame_stats.min_ns as f64),
+                            (t!("ui.inspector.max"), frame_stats.max_ns as f64),
                         ],
                     ];
                     el.child(style::rule(&theme))
@@ -367,7 +368,7 @@ impl Render for InspectorPanel {
                                     .font_family(theme.mono_font_family.clone())
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(tr_format!("Frame #{}", frame.frame_number)),
+                                    .child(tf!("ui.inspector.frame_num", v = frame.frame_number)),
                             )
                             .child(
                                 div()
@@ -393,14 +394,14 @@ impl Render for InspectorPanel {
                 .flex()
                 .flex_col()
                 .gap(style::GROUP_GAP)
-                .child(section(&theme, tr("Debug context")).child(linked_section))
+                .child(section(&theme, t!("ui.inspector.debug_context")).child(linked_section))
                 .child(frame_budget)
                 .child(self.frame_evidence(&session, budget_ns, time_unit, cx))
                 .when_some(gpu_bubbles_card, |this, card| this.child(card))
                 .when_some(slowest_section, |this, card| {
-                    this.child(section(&theme, tr("Slowest frames")).child(card))
+                    this.child(section(&theme, t!("ui.inspector.slowest_frames")).child(card))
                 })
-                .child(section(&theme, tr("Device")).child(device_details))
+                .child(section(&theme, t!("ui.inspector.device")).child(device_details))
                 .into_any_element()
         };
 
@@ -445,11 +446,25 @@ fn instance_section(
         Some((format!("{pct:+.1}%"), color))
     });
     let mut rows = vec![
-        kv_row(theme, tr("Track"), slice.track_name.clone(), None, false).into_any_element(),
-        kv_row(theme, tr("Depth"), slice.depth.to_string(), None, false).into_any_element(),
         kv_row(
             theme,
-            tr("Start"),
+            t!("ui.common.track"),
+            slice.track_name.clone(),
+            None,
+            false,
+        )
+        .into_any_element(),
+        kv_row(
+            theme,
+            t!("ui.inspector.depth"),
+            slice.depth.to_string(),
+            None,
+            false,
+        )
+        .into_any_element(),
+        kv_row(
+            theme,
+            t!("ui.inspector.start"),
             format_duration(slice.start_ns.saturating_sub(world_start) as f64, time_unit),
             None,
             false,
@@ -457,7 +472,7 @@ fn instance_section(
         .into_any_element(),
         kv_row(
             theme,
-            tr("End"),
+            t!("ui.inspector.end"),
             format_duration(slice.end_ns().saturating_sub(world_start) as f64, time_unit),
             None,
             false,
@@ -465,7 +480,7 @@ fn instance_section(
         .into_any_element(),
         kv_row(
             theme,
-            tr("Duration"),
+            t!("common.duration"),
             format_duration(slice.dur_ns as f64, time_unit),
             Some(theme.cyan),
             vs_mean.is_none(),
@@ -473,9 +488,11 @@ fn instance_section(
         .into_any_element(),
     ];
     if let Some((text, color)) = vs_mean {
-        rows.push(kv_row(theme, tr("vs Mean"), text, Some(color), true).into_any_element());
+        rows.push(
+            kv_row(theme, t!("ui.inspector.vs_mean"), text, Some(color), true).into_any_element(),
+        );
     }
-    section(theme, tr("This instance")).child(kv_group(theme, rows))
+    section(theme, t!("ui.inspector.this_instance")).child(kv_group(theme, rows))
 }
 
 fn marker_summary_section(
@@ -492,7 +509,7 @@ fn marker_summary_section(
     let mut rows = vec![
         kv_row(
             theme,
-            tr("Domain"),
+            t!("ui.inspector.domain"),
             tr(marker.domain.label()),
             Some(match marker.domain {
                 insights_ir::TrackDomain::Gpu => theme.cyan,
@@ -504,7 +521,7 @@ fn marker_summary_section(
         .into_any_element(),
         kv_row(
             theme,
-            tr("Calls"),
+            t!("ui.common.calls"),
             format_count(stats.call_count),
             None,
             false,
@@ -515,7 +532,7 @@ fn marker_summary_section(
         rows.push(
             kv_row(
                 theme,
-                tr("Avg / Frame"),
+                t!("ui.inspector.avg_frame"),
                 format_duration(
                     marker.inclusive_time_ns as f64 / frame_count as f64,
                     time_unit,
@@ -529,7 +546,7 @@ fn marker_summary_section(
     rows.extend([
         kv_row(
             theme,
-            tr("Self Mean"),
+            t!("ui.common.self_mean"),
             format_duration(self_mean, time_unit),
             None,
             false,
@@ -537,7 +554,7 @@ fn marker_summary_section(
         .into_any_element(),
         kv_row(
             theme,
-            tr("Incl. Mean"),
+            t!("ui.common.incl_mean"),
             format_duration(stats.mean_ns, time_unit),
             Some(theme.foreground),
             false,
@@ -545,7 +562,7 @@ fn marker_summary_section(
         .into_any_element(),
         kv_row(
             theme,
-            tr("Min"),
+            t!("ui.inspector.min"),
             format_duration(stats.min_ns as f64, time_unit),
             None,
             false,
@@ -553,7 +570,7 @@ fn marker_summary_section(
         .into_any_element(),
         kv_row(
             theme,
-            tr("Max"),
+            t!("ui.inspector.max"),
             format_duration(stats.max_ns as f64, time_unit),
             None,
             false,
@@ -585,7 +602,7 @@ fn marker_summary_section(
         .into_any_element(),
         kv_row(
             theme,
-            tr("Self Total"),
+            t!("ui.common.self_total"),
             format_duration(marker.self_time_ns as f64, time_unit),
             None,
             false,
@@ -593,7 +610,7 @@ fn marker_summary_section(
         .into_any_element(),
         kv_row(
             theme,
-            tr("Incl. Total"),
+            t!("ui.common.incl_total"),
             format_duration(marker.inclusive_time_ns as f64, time_unit),
             None,
             true,
@@ -601,7 +618,7 @@ fn marker_summary_section(
         .into_any_element(),
     ]);
 
-    section(theme, tr("Marker summary"))
+    section(theme, t!("ui.inspector.marker_summary"))
         .child(
             div()
                 .py_1()
@@ -615,16 +632,14 @@ fn marker_summary_section(
                         .flex()
                         .justify_between()
                         .text_xs()
-                        .child(
-                            div()
-                                .text_color(theme.cyan)
-                                .child(tr_format!("Self {self_pct:.0}%", self_pct = self_pct)),
-                        )
-                        .child(
-                            div()
-                                .text_color(theme.muted_foreground)
-                                .child(tr_format!("Children {:.0}%", 100.0 - self_pct)),
-                        ),
+                        .child(div().text_color(theme.cyan).child(tf!(
+                            "ui.inspector.self_pct",
+                            self_pct = format!("{:.0}", self_pct)
+                        )))
+                        .child(div().text_color(theme.muted_foreground).child(tf!(
+                            "ui.inspector.children_pct",
+                            v = format!("{:.0}", 100.0 - self_pct)
+                        ))),
                 )
                 .child(
                     div()
@@ -681,7 +696,7 @@ fn annotations_section(
         })
         .collect::<Vec<_>>();
     Some(
-        section(theme, tr("Debug annotations"))
+        section(theme, t!("ui.inspector.debug_annotations"))
             .child(kv_group(theme, rows))
             .into_any_element(),
     )
@@ -714,11 +729,11 @@ fn flows_section(
             let peer_track = session.tracks.iter().find(|t| t.id == peer_track_id);
             let peer_track_name = peer_track
                 .and_then(|t| session.strings.get(t.name_id))
-                .unwrap_or(tr("Track"));
+                .unwrap_or(t!("ui.common.track"));
             let peer_slice_name = peer_track
                 .and_then(|t| t.slice(peer_depth, peer_slice_index as usize))
                 .and_then(|s| session.strings.get(s.name_id))
-                .unwrap_or(tr("Slice"));
+                .unwrap_or(t!("ui.common.slice"));
             let dir = if is_outgoing { "→" } else { "←" };
             let latency_ns = edge.dst_ts_ns.saturating_sub(edge.src_ts_ns);
             let accent = match edge.kind {
@@ -789,7 +804,7 @@ fn flows_section(
         })
         .collect::<Vec<_>>();
     Some(
-        section(theme, tr("Flow links"))
+        section(theme, t!("ui.inspector.flow_links"))
             .child(kv_group(theme, rows))
             .into_any_element(),
     )
@@ -878,7 +893,7 @@ fn gpu_bubbles_overview_section(
         .collect::<Vec<_>>();
 
     Some(
-        section(theme, tr("Observed GPU work"))
+        section(theme, t!("ui.inspector.observed_gpu_work"))
             .child(
                 div()
                     .flex()
@@ -908,15 +923,15 @@ fn gpu_bubbles_overview_section(
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(tr("active")),
+                                            .child(t!("ui.inspector.active")),
                                     ),
                             )
                             .child(if report.bubbles.is_empty() {
-                                badge(theme, tr("0 track gaps"), theme.success)
+                                badge(theme, t!("ui.inspector.n_0_track_gaps"), theme.success)
                             } else {
                                 badge(
                                     theme,
-                                    tr_format!("{} track gaps", report.bubbles.len()),
+                                    tf!("ui.inspector.track_gaps", v = report.bubbles.len()),
                                     theme.warning,
                                 )
                             }),
@@ -929,13 +944,13 @@ fn gpu_bubbles_overview_section(
                             .font_family(theme.mono_font_family.clone())
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(tr_format!(
-                                "Covered {}",
-                                format_duration(report.total_active_ns as f64, time_unit)
+                            .child(tf!(
+                                "ui.inspector.covered",
+                                v = format_duration(report.total_active_ns as f64, time_unit)
                             ))
-                            .child(div().text_color(theme.warning).child(tr_format!(
-                                "Gaps {}",
-                                format_duration(report.total_bubble_ns as f64, time_unit)
+                            .child(div().text_color(theme.warning).child(tf!(
+                                "ui.inspector.gaps",
+                                v = format_duration(report.total_bubble_ns as f64, time_unit)
                             ))),
                     ),
             )
@@ -975,9 +990,9 @@ impl InspectorPanel {
                     style::button("inspect-frame-evidence")
                         .secondary()
                         .label(if self.analyzing {
-                            tr("Analyzing…")
+                            t!("ui.inspector.analyzing")
                         } else {
-                            tr("Analyze frame pacing and queues")
+                            t!("ui.inspector.analyze_frame_pacing_and_queues")
                         })
                         .disabled(self.analyzing)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1004,16 +1019,16 @@ impl InspectorPanel {
         };
         if let Some(f) = &a.frames {
             body = body
-                .child(panel_label(&theme, tr("Frame pacing")))
-                .child(tr_format!(
-                    "1% low {:.1} FPS · P99.9 {}",
-                    f.one_percent_low_fps,
-                    format_duration(f.p999_ns as f64, unit)
+                .child(panel_label(&theme, t!("ui.inspector.frame_pacing")))
+                .child(tf!(
+                    "ui.inspector.n_1_pct_low_fps_p99_9",
+                    p0 = format!("{:.1}", f.one_percent_low_fps),
+                    p1 = format_duration(f.p999_ns as f64, unit)
                 ))
-                .child(div().text_color(theme.muted_foreground).child(tr_format!(
-                    "{} episodes · {} warm-up frames skipped",
-                    a.episode_count,
-                    a.skipped_warmup
+                .child(div().text_color(theme.muted_foreground).child(tf!(
+                    "ui.inspector.episodes_warm_up_frames_skipped",
+                    p0 = a.episode_count,
+                    p1 = a.skipped_warmup
                 )));
         }
         for (i, e) in a.episodes.iter().enumerate() {
@@ -1046,15 +1061,15 @@ impl InspectorPanel {
                 card = card.child(
                     div()
                         .text_color(theme.muted_foreground)
-                        .child(tr_format!("Compared with #{id}", id = id)),
+                        .child(tf!("ui.inspector.compared_with_num", id = id)),
                 );
                 for v in e.evidence.contributors.iter().take(3) {
-                    card = card.child(tr_format!(
-                        "{} {}  {:+.2} ms self · {:+} calls",
-                        tr(v.domain.label()),
-                        v.path.last().map_or("", String::as_str),
-                        v.self_delta_ns as f64 / 1e6,
-                        v.calls_delta
+                    card = card.child(tf!(
+                        "ui.inspector.ms_self_calls",
+                        p0 = tr(v.domain.label()),
+                        p1 = v.path.last().map_or("", String::as_str),
+                        p2 = format!("{:+.2}", v.self_delta_ns as f64 / 1e6),
+                        p3 = format!("{:+}", v.calls_delta)
                     ));
                 }
                 for v in e.evidence.counters.iter().take(3) {
@@ -1073,16 +1088,16 @@ impl InspectorPanel {
                     );
                 }
             } else {
-                card = card.child(tr("No nearby unaffected reference frame"));
+                card = card.child(t!("ui.inspector.no_nearby_unaffected_reference_frame"));
             }
             body = body.child(card);
         }
         let q = &a.scheduling;
         if let Some(ns) = q.submit_to_gpu_p95_ns {
-            body = body.child(tr_format!(
-                "Submit → GPU P95 {} · {} links",
-                format_duration(ns as f64, unit),
-                q.submit_count
+            body = body.child(tf!(
+                "ui.inspector.submit_to_gpu_p95_links",
+                p0 = format_duration(ns as f64, unit),
+                p1 = q.submit_count
             ));
         }
         for (key, ns) in q.waits_ns.iter().chain(&q.queue_overlap_ns) {

@@ -5,7 +5,7 @@ use gpui_kit::{
     component::{WindowExt, input::Input},
 };
 use insights_bridge::{ToolAction, launch};
-use insights_i18n::{tr, tr_format};
+use insights_i18n::{t, tf, tr};
 use insights_ingest::{
     binding::{Candidate, DebugContext, Resolution, resolve},
     manifest::{LinkedAsset, ManifestAssetKind, save_binding},
@@ -23,7 +23,7 @@ impl EvidenceState {
     pub(super) fn refresh_language(&self, window: &mut Window, cx: &mut App) {
         if let Some(edit) = &self.edit {
             edit.event.update(cx, |input, cx| {
-                input.set_placeholder(tr("Optional RenderDoc EID"), window, cx)
+                input.set_placeholder(t!("ui.evidence.optional_renderdoc_eid"), window, cx)
             });
         }
     }
@@ -209,16 +209,17 @@ impl Workspace {
                 return;
             }
             Err(ViewerChoiceError::NoViewer) => {
-                self.status_message = Some(tr("Open a capture folder to link files.").into());
+                self.status_message =
+                    Some(t!("ui.evidence.open_a_capture_folder_to_link_files").into());
                 cx.notify();
                 return;
             }
             Err(ViewerChoiceError::NeedsBinding) => {
                 self.evidence.expanded[side.unwrap_or(2)] = true;
-                tr("Choose a capture in the inspector or bind it to a frame or pass")
+                t!("ui.evidence.choose_a_capture_in_the_inspector_or")
             }
             Err(ViewerChoiceError::Multiple) => {
-                tr("Several matching captures · choose one in the inspector")
+                t!("ui.evidence.several_matching_captures_choose_one")
             }
         };
         self.status_message = Some(message.into());
@@ -240,7 +241,7 @@ impl Workspace {
         let index = self.unique_link(side, &ctx).ok().flatten();
         let text = self.slot(side).handoff(&ctx, index);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.status_message = Some(tr("Debug context copied").into());
+        self.status_message = Some(t!("ui.evidence.debug_context_copied").into());
         cx.notify();
     }
 
@@ -278,16 +279,16 @@ impl Workspace {
         let ticket = self.evidence.launch_id;
         match result {
             Err(e) => {
-                self.status_message = Some(tr_format!(
-                    "Could not start {} · {e}",
-                    kind.display_name(),
+                self.status_message = Some(tf!(
+                    "ui.evidence.could_not_start",
+                    v = kind.display_name(),
                     e = tr(&e.to_string())
                 ))
             }
             Ok(mut child) if event.is_some() => {
-                self.status_message = Some(tr_format!(
-                    "RenderDoc started · verifying EID {}",
-                    event.unwrap()
+                self.status_message = Some(tf!(
+                    "ui.evidence.renderdoc_started_verifying_eid",
+                    v = event.unwrap()
                 ));
                 let task = cx
                     .background_executor()
@@ -299,10 +300,10 @@ impl Workspace {
                             return;
                         }
                         ws.status_message = Some(match result {
-                            Ok(Some(id)) => tr_format!("RenderDoc selected EID {id}", id = id),
-                            Ok(None) => tr("RenderDoc started · selection unconfirmed").into(),
-                            Err(e) => tr_format!(
-                                "{e} · use Open & copy for manual navigation",
+                            Ok(Some(id)) => tf!("ui.evidence.renderdoc_selected_eid", id = id),
+                            Ok(None) => t!("ui.evidence.renderdoc_started_selection").into(),
+                            Err(e) => tf!(
+                                "ui.evidence.use_open_copy_for_manual_navigation",
                                 e = tr(&e.to_string())
                             ),
                         });
@@ -312,9 +313,9 @@ impl Workspace {
                 .detach();
             }
             Ok(_) => {
-                self.status_message = Some(tr_format!(
-                    "{} started · context copied",
-                    kind.display_name()
+                self.status_message = Some(tf!(
+                    "ui.evidence.started_context_copied",
+                    v = kind.display_name()
                 ))
             }
         }
@@ -335,7 +336,8 @@ impl Workspace {
         };
         let event = slot.event(Some(i), &context);
         let input = cx.new(|cx| {
-            let mut field = InputState::new(window, cx).placeholder(tr("Optional RenderDoc EID"));
+            let mut field =
+                InputState::new(window, cx).placeholder(t!("ui.evidence.optional_renderdoc_eid"));
             if let Some(id) = event {
                 field.set_value(id.to_string(), window, cx);
             }
@@ -361,30 +363,33 @@ impl Workspace {
             .evidence
             .edit
             .as_ref()
-            .context(tr("Choose a capture first"))?;
+            .context(t!("ui.evidence.choose_a_capture_first"))?;
         let slot = self.slot(side);
         let file = slot
             .manifest
             .as_ref()
-            .context(tr("Save the manifest first"))?;
-        let asset = slot.linked_assets.get(i).context(tr("Capture changed"))?;
+            .context(t!("ui.evidence.save_the_manifest_first"))?;
+        let asset = slot
+            .linked_assets
+            .get(i)
+            .context(t!("ui.evidence.capture_changed"))?;
         ensure!(
             edit.side == side
                 && edit.path == asset.path
                 && edit.selection == self.debug_context(side, cx),
-            tr("Selection changed. Choose the target again.")
+            t!("ui.evidence.selection_changed_choose_the_target")
         );
         let mut binding = edit
             .selection
             .manual_binding(&slot.session)
-            .context(tr("Select a unique frame or pass"))?;
+            .context(t!("ui.evidence.select_a_unique_frame_or_pass"))?;
         let text = edit.event.read(cx).value();
         if !text.trim().is_empty() {
             let n = text
                 .trim()
                 .parse::<u32>()
-                .context(tr("Expected a positive RenderDoc event number"))?;
-            ensure!(n > 0, tr("Expected a positive RenderDoc event number"));
+                .context(t!("ui.evidence.expected_a_positive_renderdoc_event"))?;
+            ensure!(n > 0, t!("ui.evidence.expected_a_positive_renderdoc_event"));
             binding.event_id = Some(n as u64);
         }
         let binding = save_binding(file, &asset.path, &slot.session, &binding)?;
@@ -425,7 +430,7 @@ impl Workspace {
                         )),
                     ));
                 } else {
-                    ws.status_message = Some(tr("Capture preview unavailable").into());
+                    ws.status_message = Some(t!("ui.evidence.capture_preview_unavailable").into());
                 }
                 ws.refresh_evidence(cx);
             });
@@ -447,13 +452,13 @@ impl Workspace {
         let mut panel = div().flex().flex_col().gap_1().text_xs();
         let mut summary = vec![];
         if let Some(id) = context.location.frame_id {
-            summary.push(tr_format!("Frame #{id}", id = id));
+            summary.push(tf!("ui.evidence.frame_num", id = id));
         }
         if let Some(queue) = &context.location.queue {
             summary.push(queue.clone());
         }
         if let Some(pass) = context.location.pass_id {
-            summary.push(tr_format!("Pass ID {pass}", pass = pass));
+            summary.push(tf!("ui.evidence.pass_id", pass = pass));
         }
         if !summary.is_empty() {
             panel = panel.child(
@@ -465,7 +470,7 @@ impl Workspace {
         panel = panel.child(
             style::button(("copy-context", key))
                 .ghost()
-                .label(tr("Copy context"))
+                .label(t!("ui.evidence.copy_context"))
                 .on_click(move |_, _, cx| {
                     let _ = ws.update(cx, |ws, cx| ws.copy_context(side, cx));
                 }),
@@ -491,9 +496,9 @@ impl Workspace {
             let expanded = self.evidence.expanded[key];
             let toggle = workspace.clone();
             let label = if expanded {
-                tr("Hide other captures").into()
+                t!("ui.evidence.hide_other_captures").into()
             } else {
-                tr_format!("Other captures ({})", others.len())
+                tf!("ui.evidence.other_captures", v = others.len())
             };
             panel = panel.child(
                 style::button(("more-captures", key))
@@ -520,7 +525,7 @@ impl Workspace {
             panel = panel.child(
                 style::button(("save-folder", key))
                     .secondary()
-                    .label(tr("Save manifest"))
+                    .label(t!("ui.evidence.save_manifest"))
                     .on_click(move |_, _, cx| {
                         let _ = save.update(cx, |ws, cx| ws.save_capture_directory(&dir, cx));
                     }),
@@ -537,7 +542,7 @@ impl Workspace {
             panel = panel.child(
                 div()
                     .text_color(theme.muted_foreground)
-                    .child(tr("Open a capture folder to link files.")),
+                    .child(t!("ui.evidence.open_a_capture_folder_to_link_files")),
             );
         }
         for index in visible {
@@ -570,7 +575,7 @@ impl Workspace {
         );
         let title = asset.path.file_name().unwrap_or_default().to_string_lossy();
         let role = if index.is_none() {
-            tr("Original")
+            t!("ui.evidence.original")
         } else {
             asset
                 .label
@@ -599,7 +604,7 @@ impl Workspace {
                     buttons = buttons.child(
                         style::button(format!("{id}-locate"))
                             .primary()
-                            .label(tr_format!("RenderDoc · EID {}", eid))
+                            .label(tf!("ui.evidence.renderdoc_eid", v = eid))
                             .tooltip(tr(if shortcut {
                                 "Verify this event in RenderDoc (Ctrl+Enter)"
                             } else {
@@ -617,8 +622,8 @@ impl Workspace {
                         .map(|button| match action {
                             ToolAction::Open(kind) => button
                                 .primary()
-                                .label(tr_format!("Open in {}", kind.display_name())),
-                            _ => button.secondary().label(tr("Open & copy")),
+                                .label(tf!("ui.evidence.open_in", v = kind.display_name())),
+                            _ => button.secondary().label(t!("ui.evidence.open_copy")),
                         })
                         .tooltip(tr(if shortcut && event.is_none() {
                             "Open the matched file and copy context (Ctrl+Enter)"
@@ -637,7 +642,7 @@ impl Workspace {
                 buttons = buttons.child(
                     style::button(format!("{id}-compare"))
                         .secondary()
-                        .label(tr("Compare in Echo"))
+                        .label(t!("ui.evidence.compare_in_echo"))
                         .on_click(move |_, _, cx| {
                             let _ = open.update(cx, |ws, cx| ws.load_path(path.clone(), true, cx));
                         }),
@@ -654,7 +659,7 @@ impl Workspace {
                     buttons = buttons.child(
                         style::button(format!("{id}-settings"))
                             .ghost()
-                            .label(tr("Configure viewer…"))
+                            .label(t!("ui.evidence.configure_viewer"))
                             .on_click(move |_, window, cx| {
                                 let _ = settings.update(cx, |ws, cx| {
                                     ws.open_settings(SettingsSection::ExternalTools, window, cx)
@@ -678,9 +683,9 @@ impl Workspace {
                     style::button(format!("{id}-preview"))
                         .ghost()
                         .label(if image.is_some() {
-                            tr("Hide preview")
+                            t!("ui.evidence.hide_preview")
                         } else {
-                            tr("Preview")
+                            t!("ui.evidence.preview")
                         })
                         .on_click(move |_, _, cx| {
                             let _ =
@@ -701,10 +706,10 @@ impl Workspace {
             if let Some(r) = slot.mapping(i) {
                 row = row.child(div().text_color(theme.muted_foreground).child(tr(r.reason)));
                 if r.total > r.candidates.len() {
-                    row = row.child(tr_format!(
-                        "Showing {} of {} · refine the binding",
-                        r.candidates.len(),
-                        r.total
+                    row = row.child(tf!(
+                        "ui.evidence.showing_of_refine_the_binding",
+                        p0 = r.candidates.len(),
+                        p1 = r.total
                     ));
                 }
                 for (n, hit) in r.candidates.iter().enumerate() {
@@ -738,19 +743,19 @@ impl Workspace {
                     row = row.child(Input::new(&edit.event).small().h(px(24.)));
                 }
                 if asset.binding.is_some() {
-                    row = row.child(tr("Replace existing association with this selection?"));
+                    row = row.child(t!("ui.evidence.replace_existing_association_with"));
                 }
                 buttons = buttons
                     .child(
                         style::button(format!("{id}-save"))
                             .secondary()
-                            .label(tr("Save binding"))
+                            .label(t!("ui.evidence.save_binding"))
                             .on_click(move |_, _, cx| {
                                 let _ = save.update(cx, |ws, cx| {
                                     ws.status_message = Some(match ws.save_link(side, i, cx) {
-                                        Ok(()) => tr("Association saved").to_owned(),
-                                        Err(e) => tr_format!(
-                                            "Could not bind · {e}",
+                                        Ok(()) => t!("ui.evidence.association_saved").to_owned(),
+                                        Err(e) => tf!(
+                                            "ui.evidence.could_not_bind",
                                             e = tr(&e.to_string())
                                         ),
                                     });
@@ -761,7 +766,7 @@ impl Workspace {
                     .child(
                         style::button(format!("{id}-cancel"))
                             .ghost()
-                            .label(tr("Cancel"))
+                            .label(t!("ui.evidence.cancel"))
                             .on_click(move |_, _, cx| {
                                 let _ = cancel.update(cx, |ws, cx| {
                                     ws.evidence.edit = None;
@@ -779,9 +784,9 @@ impl Workspace {
                     style::button(format!("{id}-bind"))
                         .ghost()
                         .label(if context.location.marker_path.is_empty() {
-                            tr("Bind frame…")
+                            t!("ui.evidence.bind_frame")
                         } else {
-                            tr("Bind pass…")
+                            t!("ui.evidence.bind_pass")
                         })
                         .on_click(move |_, window, cx| {
                             let _ = bind.update(cx, |ws, cx| ws.edit_link(side, i, window, cx));
@@ -795,15 +800,18 @@ impl Workspace {
 
 fn action_label(action: ToolAction) -> String {
     match action {
-        ToolAction::MissingFile => tr("File missing").into(),
-        ToolAction::MissingTool(kind) => tr_format!("{} not detected", kind.display_name()),
+        ToolAction::MissingFile => t!("ui.evidence.file_missing").into(),
+        ToolAction::MissingTool(kind) => tf!("ui.evidence.not_detected", v = kind.display_name()),
         ToolAction::Unsupported(kind) => {
-            tr_format!("{} unavailable on this platform", kind.display_name())
+            tf!(
+                "ui.evidence.unavailable_on_this_platform",
+                v = kind.display_name()
+            )
         }
-        ToolAction::InEcho => tr("Timing data · view in Echo").into(),
-        ToolAction::Attachment => tr("Attachment · no viewer").into(),
-        ToolAction::Open(kind) => tr_format!("Open {}", kind.display_name()),
-        ToolAction::Locate(id) => tr_format!("Locate EID {id}", id = id),
+        ToolAction::InEcho => t!("ui.evidence.timing_data_view_in_echo").into(),
+        ToolAction::Attachment => t!("ui.evidence.attachment_no_viewer").into(),
+        ToolAction::Open(kind) => tf!("ui.evidence.open", v = kind.display_name()),
+        ToolAction::Locate(id) => tf!("ui.evidence.locate_eid", id = id),
     }
 }
 

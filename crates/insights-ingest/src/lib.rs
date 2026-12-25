@@ -19,7 +19,6 @@ pub trait Ingestor {
     fn ingest(&self, path: &Path) -> anyhow::Result<TraceSession>;
 }
 
-#[cfg(feature = "sqlite")]
 mod sqlite;
 
 use anyhow::{Context, bail};
@@ -29,37 +28,9 @@ use tabular::Columns;
 
 type Reader = fn(&Path, Kind, &Columns) -> anyhow::Result<TraceSession>;
 
-/// Analysis requires the appropriate optional reader for native timelines.
+/// Open a trace file, manifest, or capture directory into a session bundle.
 pub fn open(path: &Path) -> anyhow::Result<SessionBundle> {
     open_with(path, read_asset)
-}
-
-/// A desktop user can still hand the original to its viewer without a native reader.
-pub fn open_for_desktop(path: &Path) -> anyhow::Result<SessionBundle> {
-    open_with(path, |path, kind, columns| {
-        let ext = path.extension().unwrap_or_default();
-        if columns.track_prefix.is_none() {
-            if kind == Kind::Tracy && !cfg!(feature = "tracy") && ext.eq_ignore_ascii_case("tracy")
-            {
-                return viewer_only(
-                    path,
-                    SourceFormat::Tracy,
-                    "Open in Tracy. Import a Tracy CSV export or enable the tracy reader for the timeline.",
-                );
-            }
-            if kind == Kind::RadeonGpuProfiler
-                && !cfg!(feature = "rgp")
-                && ext.eq_ignore_ascii_case("rgp")
-            {
-                return viewer_only(
-                    path,
-                    SourceFormat::RadeonGpuProfiler,
-                    "Open in Radeon GPU Profiler. Enable the experimental rgp reader for queue timing.",
-                );
-            }
-        }
-        read_asset(path, kind, columns)
-    })
 }
 
 fn open_with(path: &Path, reader: Reader) -> anyhow::Result<SessionBundle> {
@@ -156,10 +127,9 @@ pub fn read_asset(path: &Path, kind: Kind, columns: &Columns) -> anyhow::Result<
             Some(SourceFormat::NsightGraphics)
         }
         (Kind::Pix, "wpix" | "pix3")
-            if !cfg!(feature = "sqlite")
-                || !std::io::BufReader::new(std::fs::File::open(path)?)
-                    .fill_buf()?
-                    .starts_with(b"SQLite format 3\0") =>
+            if !std::io::BufReader::new(std::fs::File::open(path)?)
+                .fill_buf()?
+                .starts_with(b"SQLite format 3\0") =>
         {
             Some(SourceFormat::Pix)
         }
@@ -188,29 +158,15 @@ pub fn read_asset(path: &Path, kind: Kind, columns: &Columns) -> anyhow::Result<
         }
         Kind::Perfetto => perfetto::PerfettoIngestor.ingest(path),
         Kind::Tracy => {
-            #[cfg(feature = "tracy")]
-            {
-                let mut s=insights_tracy::parse_file(path).context("native Tracy reader supports 0.9.0–0.11.1. For newer files import tracy-csvexport -u or -g CSV from the matching version")?;
-                if s.frames.is_empty() {
-                    perfetto::detect_frames(&mut s);
-                } else {
-                    s.metadata.frame_source = Some("tracy_frame_set".into());
-                }
-                Ok(s)
+            let mut s = insights_tracy::parse_file(path).context("native Tracy reader supports 0.9.0–0.11.1. For newer files import tracy-csvexport -u or -g CSV from the matching version")?;
+            if s.frames.is_empty() {
+                perfetto::detect_frames(&mut s);
+            } else {
+                s.metadata.frame_source = Some("tracy_frame_set".into());
             }
-            #[cfg(not(feature = "tracy"))]
-            bail!(
-                "enable the tracy feature for native captures, or import tracy-csvexport -u / -g CSV"
-            )
+            Ok(s)
         }
-        Kind::RadeonGpuProfiler => {
-            #[cfg(feature = "rgp")]
-            {
-                Ok(insights_rgp::parse_file(path)?)
-            }
-            #[cfg(not(feature = "rgp"))]
-            bail!("link RGP as a secondary asset or enable the experimental rgp feature")
-        }
+        Kind::RadeonGpuProfiler => Ok(insights_rgp::parse_file(path)?),
         Kind::ChromeTrace | Kind::FrameLog => {
             let mut r = input(path)?;
             let prefix = String::from_utf8_lossy(r.fill_buf()?);
@@ -230,48 +186,10 @@ pub fn read_asset(path: &Path, kind: Kind, columns: &Columns) -> anyhow::Result<
         Kind::Csv | Kind::PresentMon | Kind::MangoHud | Kind::Unreal => {
             tabular::csv(input(path)?, columns)
         }
-        Kind::Pix | Kind::NsightSystems => {
-            #[cfg(feature = "sqlite")]
-            {
-                sqlite::read(path, kind)
-            }
-            #[cfg(not(feature = "sqlite"))]
-            bail!(
-                "enable the sqlite feature to import PIX Timing Captures and Nsight Systems SQLite exports"
-            )
-        }
+        Kind::Pix | Kind::NsightSystems => sqlite::read(path, kind),
         _ => bail!(
             "{} is not a timeline source. Use a supported trace or frame log, and link additional captures in a manifest",
             kind.label()
         ),
-    }
-}
-
-#[cfg(all(test, any(not(feature = "tracy"), not(feature = "rgp"))))]
-mod desktop_tests {
-    use super::*;
-    #[test]
-    fn disabled_readers_leave_native_files_available_to_the_viewer() {
-        for (name, format) in [
-            #[cfg(not(feature = "tracy"))]
-            ("sample.tracy", SourceFormat::Tracy),
-            #[cfg(not(feature = "rgp"))]
-            ("sample.rgp", SourceFormat::RadeonGpuProfiler),
-        ] {
-            let root = tempfile::tempdir().unwrap();
-            let path = root.path().join(name);
-            std::fs::write(&path, "native fixture").unwrap();
-            let file = manifest::save_directory(root.path(), None).unwrap();
-            for source in [path.as_path(), file.as_path(), root.path()] {
-                assert!(open(source).is_err());
-                let bundle = open_for_desktop(source).unwrap();
-                assert_eq!(bundle.primary.path, path);
-                assert_eq!(bundle.session.source_format, format);
-                assert!(bundle.session.tracks.is_empty());
-                assert!(!bundle.session.warnings.is_empty());
-            }
-            std::fs::write(&path, []).unwrap();
-            assert!(open_for_desktop(&path).is_err());
-        }
     }
 }

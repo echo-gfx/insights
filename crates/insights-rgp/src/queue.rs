@@ -44,7 +44,7 @@ impl Timings {
         s.device.vendor = Some("AMD".into());
         s.metadata.gpu = s.device.name.clone();
         s.metadata.capture_mode = Some("profile".into());
-        s.warnings.push("Experimental RGP queue timings. Command buffers are not individual passes. Untimed semaphore events and SQTT are excluded.".into());
+        s.warnings.push("RGP queue timings reflect command buffers rather than individual passes. Untimed semaphore events and SQTT are excluded.".into());
         let origin = self
             .events
             .iter()

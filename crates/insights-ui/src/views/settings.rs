@@ -12,7 +12,7 @@ use gpui_kit::{
     SharedString, WeakEntity, Window, div, prelude::*, px,
 };
 use insights_bridge::{Role, ToolKind};
-use insights_i18n::{Language, tr, tr_format};
+use insights_i18n::{Language, t, tf, tr};
 
 use crate::{
     style::{self, ChromeStyle, DETAIL, GROUP_GAP, INSET, ROW, TEXT},
@@ -155,9 +155,9 @@ impl SettingsPage {
             .checked(checked)
             .accessibility_label(label)
             .label(if checked {
-                tr("Enabled")
+                t!("ui.settings.enabled")
             } else {
-                tr("Disabled")
+                t!("ui.settings.disabled")
             })
             .on_change(move |&value, _, cx| {
                 let _ = workspace.update(cx, |ws, cx| {
@@ -184,21 +184,24 @@ impl SettingsPage {
         let theme_choice = self.choices(
             colors,
             "pref-theme",
-            [(false, tr("Dark")), (true, tr("Light"))],
+            [
+                (false, t!("ui.settings.dark")),
+                (true, t!("ui.settings.light")),
+            ],
             !theme.is_dark(),
-            tr("Apply this theme immediately and on the next launch."),
+            t!("ui.settings.apply_this_theme_immediately_and_on"),
             UserPreferences::set_light,
         );
         let language = self.choices(
             colors,
             "pref-language",
             [
-                (Language::System, tr("System")),
+                (Language::System, t!("ui.settings.system")),
                 (Language::English, "English"),
                 (Language::SimplifiedChinese, "简体中文"),
             ],
             prefs.language,
-            tr("Change the interface language without closing any recordings."),
+            t!("ui.settings.change_the_interface_language"),
             |prefs, language| prefs.language = language,
         );
         let fps = self.choices(
@@ -206,7 +209,7 @@ impl SettingsPage {
             "pref-fps",
             ALLOWED_TARGET_FPS.map(|fps| (fps, fps.to_string())),
             prefs.target_fps,
-            tr("Sets the frame budget for the reference line and over-budget warnings."),
+            t!("ui.settings.sets_the_frame_budget_for_the"),
             |prefs, fps| prefs.target_fps = fps,
         );
         let unit = self.choices(
@@ -214,26 +217,29 @@ impl SettingsPage {
             "pref-unit",
             [TimeUnit::Auto, TimeUnit::Ms, TimeUnit::Us].map(|unit| (unit, unit.label())),
             prefs.time_unit,
-            tr("Display durations in the timeline, tables and inspector."),
+            t!("ui.settings.display_durations_in_the_timeline"),
             |prefs, unit| prefs.time_unit = unit,
         );
         let wheel = self.choices(
             colors,
             "pref-wheel",
-            [(true, tr("Zoom")), (false, tr("Scroll Tracks"))],
+            [
+                (true, t!("ui.settings.zoom")),
+                (false, t!("ui.settings.scroll_tracks")),
+            ],
             prefs.wheel_zoom,
-            tr("Ctrl+scroll always zooms at the cursor."),
+            t!("ui.settings.ctrl_scroll_always_zooms_at_the"),
             |prefs, zoom| prefs.wheel_zoom = zoom,
         );
         let inspector = self.toggle(
             "pref-default-inspector",
-            tr("Show Inspector on launch"),
+            t!("ui.settings.show_inspector_on_launch"),
             prefs.default_inspector_open,
             |prefs, open| prefs.default_inspector_open = open,
         );
         let analysis = self.toggle(
             "pref-default-bottom",
-            tr("Show analysis panels on launch"),
+            t!("ui.settings.show_analysis_panels_on_launch"),
             prefs.default_bottom_open,
             |prefs, open| prefs.default_bottom_open = open,
         );
@@ -249,30 +255,30 @@ impl SettingsPage {
                     .text_size(px(16.))
                     .line_height(px(22.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("Settings")),
+                    .child(t!("ui.common.settings")),
             )
             .child(
-                section(IconName::Palette, tr("Appearance"))
-                    .child(row(tr("Theme")).child(theme_choice))
-                    .child(row(tr("Language")).child(language)),
+                section(IconName::Palette, t!("ui.settings.appearance"))
+                    .child(row(t!("ui.settings.theme")).child(theme_choice))
+                    .child(row(t!("ui.settings.language")).child(language)),
             )
             .child(
-                section(IconName::Activity, tr("Timeline"))
+                section(IconName::Activity, t!("ui.common.timeline"))
                     .child(
-                        row(tr("Target FPS")).child(fps).child(
+                        row(t!("ui.settings.target_fps")).child(fps).child(
                             div()
                                 .font_family(theme.mono_font_family.clone())
                                 .text_color(theme.muted_foreground)
                                 .child(format!("{:.2} ms", prefs.frame_budget_ns() as f64 / 1e6)),
                         ),
                     )
-                    .child(row(tr("Time unit")).child(unit))
-                    .child(row(tr("Mouse wheel")).child(wheel)),
+                    .child(row(t!("ui.settings.time_unit")).child(unit))
+                    .child(row(t!("ui.settings.mouse_wheel")).child(wheel)),
             )
             .child(
-                section(IconName::PanelsTopLeft, tr("Workbench"))
-                    .child(row(tr("Inspector on launch")).child(inspector))
-                    .child(row(tr("Analysis on launch")).child(analysis)),
+                section(IconName::PanelsTopLeft, t!("ui.settings.workbench"))
+                    .child(row(t!("ui.settings.inspector_on_launch")).child(inspector))
+                    .child(row(t!("ui.settings.analysis_on_launch")).child(analysis)),
             )
     }
 
@@ -333,7 +339,7 @@ impl SettingsPage {
                     div()
                         .text_color(theme.muted_foreground)
                         .text_size(DETAIL)
-                        .child(tr("Other platform"))
+                        .child(t!("ui.settings.other_platform"))
                         .into_any_element(),
                     env_var.to_string(),
                     tr(kind.role()).into(),
@@ -341,7 +347,8 @@ impl SettingsPage {
                 Some(tool) => {
                     let path = tool.executable.display().to_string();
                     (
-                        style::badge(theme, tr("Detected"), theme.success).into_any_element(),
+                        style::badge(theme, t!("ui.settings.detected"), theme.success)
+                            .into_any_element(),
                         path.clone(),
                         path,
                     )
@@ -350,11 +357,11 @@ impl SettingsPage {
                     div()
                         .text_color(theme.muted_foreground)
                         .text_size(DETAIL)
-                        .child(tr("Not detected"))
+                        .child(t!("ui.settings.not_detected"))
                         .into_any_element(),
                     env_var.to_string(),
-                    tr_format!(
-                        "Set {env_var}, choose an executable or add it to PATH.",
+                    tf!(
+                        "ui.settings.set_choose_an_executable_or_add_it",
                         env_var = env_var
                     ),
                 ),
@@ -362,9 +369,9 @@ impl SettingsPage {
             let choose = self.workspace.clone();
             let reset = self.workspace.clone();
             let group = match kind.group() {
-                Role::Viewer => tr("Viewers"),
-                Role::Collector => tr("Capture tools"),
-                Role::Exporter => tr("Exporters"),
+                Role::Viewer => t!("ui.settings.viewers"),
+                Role::Collector => t!("ui.settings.capture_tools"),
+                Role::Exporter => t!("ui.settings.exporters"),
             };
             div()
                 .flex_shrink_0()
@@ -401,10 +408,10 @@ impl SettingsPage {
                                     style::button(("tool-choose", idx))
                                         .ghost()
                                         .text_color(ChromeStyle::new(theme).accent)
-                                        .label(tr("Choose…"))
-                                        .accessibility_label(tr_format!(
-                                            "Choose {} executable",
-                                            kind.display_name()
+                                        .label(t!("ui.settings.choose"))
+                                        .accessibility_label(tf!(
+                                            "ui.settings.choose_executable",
+                                            v = kind.display_name()
                                         ))
                                         .on_click(move |_, _, cx| {
                                             let _ = choose
@@ -415,10 +422,10 @@ impl SettingsPage {
                                     style::button(("tool-reset", idx))
                                         .ghost()
                                         .text_color(theme.muted_foreground)
-                                        .label(tr("Reset"))
-                                        .accessibility_label(tr_format!(
-                                            "Reset {} executable",
-                                            kind.display_name()
+                                        .label(t!("ui.settings.reset"))
+                                        .accessibility_label(tf!(
+                                            "ui.settings.reset_executable",
+                                            v = kind.display_name()
                                         ))
                                         .on_click(move |_, _, cx| {
                                             let _ = reset.update(cx, |ws, cx| {
@@ -442,23 +449,21 @@ impl SettingsPage {
                     .child(section_heading(
                         theme,
                         IconName::Wrench,
-                        tr("External tools"),
+                        t!("ui.settings.external_tools"),
                     ))
                     .child(
                         div()
                             .flex_1()
                             .text_size(DETAIL)
                             .text_color(theme.muted_foreground)
-                            .child(tr(
-                                "Environment variables take priority over chosen paths and PATH.",
-                            )),
+                            .child(t!("ui.settings.environment_variables_take_priority")),
                     )
                     .child(
                         style::button("settings-rescan-tools")
                             .track_focus(&self.tools_focus)
                             .secondary()
                             .icon(IconName::RefreshCw)
-                            .label(tr("Re-scan"))
+                            .label(t!("ui.settings.re_scan"))
                             .on_click(move |_, _, cx| {
                                 let _ = rescan.update(cx, |ws, cx| ws.rescan_bridge_tools(cx));
                             }),
@@ -471,14 +476,14 @@ impl SettingsPage {
                     .text_size(DETAIL)
                     .bg(theme.table_head)
                     .font_weight(FontWeight::MEDIUM)
-                    .child(name_cell().child(tr("Tool")))
-                    .child(status_cell().child(tr("Status")))
+                    .child(name_cell().child(t!("ui.settings.tool")))
+                    .child(status_cell().child(t!("ui.settings.status")))
                     .child(path_cell().child(if compact {
-                        tr("Executable / variable")
+                        t!("ui.settings.executable_variable")
                     } else {
-                        tr("Executable / environment variable")
+                        t!("ui.settings.executable_environment_variable")
                     }))
-                    .child(actions_cell().pr_2().child(tr("Actions"))),
+                    .child(actions_cell().pr_2().child(t!("ui.settings.actions"))),
             )
             .children(rows)
     }

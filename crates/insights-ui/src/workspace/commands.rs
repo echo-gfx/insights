@@ -2,13 +2,19 @@
 use super::{docking::Preset, *};
 use WorkbenchCommand::*;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem};
-use insights_i18n::tr;
+use insights_i18n::{t, t_en};
 
-fn item(label: &'static str, action: impl gpui_kit::Action) -> CommandItem {
+fn item(label: &'static str, keyword: &'static str, action: impl gpui_kit::Action) -> CommandItem {
     CommandItem::new()
-        .label(tr(label))
-        .keywords([label])
+        .label(label)
+        .keywords([keyword])
         .action(Box::new(action))
+}
+
+macro_rules! cmd_item {
+    ($key:tt, $action:expr) => {
+        item(t!($key), t_en!($key), $action)
+    };
 }
 
 impl Workspace {
@@ -81,67 +87,76 @@ impl Workspace {
         let command = Command::new(&self.command)
             .searchable(true)
             .highlight_matches(true)
-            .placeholder(tr("Search commands…"))
+            .placeholder(t!("ui.common.search_commands"))
             .max_h(px(344.))
             .bordered(false)
             .line_height(px(16.))
             .small()
-            .group(CommandGroup::new().label(tr("Workspace")).items([
-                item("Open trace…", OpenTrace),
-                item("Open comparison…", OpenComparison),
-                item("Go to workspace", GoWorkspace),
-                item("Compare captures", GoCompare),
-                item("Toggle sidebar", ToggleSidebar),
-                item("Toggle light / dark theme", ToggleTheme),
-                item("Open settings", GoSettings),
-                item("Open external tools settings", ExternalToolsSettings),
+            .group(CommandGroup::new().label(t!("ui.common.workspace")).items([
+                cmd_item!("ui.common.open_trace", OpenTrace),
+                cmd_item!("ui.command.open_comparison", OpenComparison),
+                cmd_item!("ui.command.go_to_workspace", GoWorkspace),
+                cmd_item!("ui.common.compare_captures", GoCompare),
+                cmd_item!("ui.command.toggle_sidebar", ToggleSidebar),
+                cmd_item!("ui.command.toggle_light_dark_theme", ToggleTheme),
+                cmd_item!("ui.command.open_settings", GoSettings),
+                cmd_item!(
+                    "ui.command.open_external_tools_settings",
+                    ExternalToolsSettings
+                ),
             ]))
             .when(analysis, |cmd| {
-                cmd.group(CommandGroup::new().label(tr("Layout")).items([
-                    item("Toggle inspector", ToggleInspector),
-                    item("Toggle analysis panels", ToggleBottomDrawer),
-                    item("Reset layout to default", DefaultLayout),
-                    item("Focus layout", FocusLayout),
-                    item("Analysis layout", AnalysisLayout),
-                    item("Compare layout", CompareLayout),
-                    item("Lock / unlock layout", LockLayout),
-                    item("Show timeline", Timeline),
-                    item(
-                        if compare {
-                            "Show regressions"
-                        } else {
-                            "Show summary"
-                        },
-                        Summary,
-                    ),
-                    item("Show call tree", CallTree),
-                    item("Show bottom-up", BottomUp),
+                cmd.group(CommandGroup::new().label(t!("ui.command.layout")).items([
+                    cmd_item!("ui.command.toggle_inspector", ToggleInspector),
+                    cmd_item!("ui.command.toggle_analysis_panels", ToggleBottomDrawer),
+                    cmd_item!("ui.command.reset_layout_to_default", DefaultLayout),
+                    cmd_item!("ui.command.focus_layout", FocusLayout),
+                    cmd_item!("ui.command.analysis_layout", AnalysisLayout),
+                    cmd_item!("ui.command.compare_layout", CompareLayout),
+                    cmd_item!("ui.command.lock_unlock_layout", LockLayout),
+                    cmd_item!("ui.command.show_timeline", Timeline),
+                    if compare {
+                        cmd_item!("ui.command.show_regressions", Summary)
+                    } else {
+                        cmd_item!("ui.command.show_summary", Summary)
+                    },
+                    cmd_item!("ui.command.show_call_tree", CallTree),
+                    cmd_item!("ui.command.show_bottom_up", BottomUp),
                 ]))
-                .group(CommandGroup::new().label(tr("Timeline")).items([
-                    item("Find slices", FocusSearch),
-                    item("Copy debug context", CopyDebugContext),
-                    item("Open associated capture", OpenLinkedCapture),
-                    item("Focus slowest frame", Slowest),
-                    item("Fit all", TimelineReset),
-                    item("Cycle flows · direct, all, off", Flows),
-                    item("Toggle GPU track gaps", Gaps),
-                    item("Restore hidden tracks", RestoreTracks),
-                ]))
+                .group(
+                    CommandGroup::new().label(t!("ui.common.timeline")).items([
+                        cmd_item!("ui.command.find_slices", FocusSearch),
+                        cmd_item!("ui.common.copy_debug_context", CopyDebugContext),
+                        cmd_item!("ui.common.open_associated_capture", OpenLinkedCapture),
+                        cmd_item!("ui.command.focus_slowest_frame", Slowest),
+                        cmd_item!("ui.command.fit_all", TimelineReset),
+                        cmd_item!("ui.command.cycle_flows_direct_all_off", Flows),
+                        cmd_item!("ui.command.toggle_gpu_track_gaps", Gaps),
+                        cmd_item!("ui.command.restore_hidden_tracks", RestoreTracks),
+                    ]),
+                )
             })
             .when(compare, |cmd| {
-                cmd.group(CommandGroup::new().label(tr("Comparison")).items([
-                    item("Swap Base and Head", SwapComparison),
-                    item("Link / unlink timelines", Link),
-                    item("Set Base anchor", AnchorBase),
-                    item("Set Head anchor", AnchorHead),
-                    item("Align by representative marker", AutoAlign),
-                    item("Compare selection / full captures", CompareRange),
-                ]))
+                cmd.group(
+                    CommandGroup::new()
+                        .label(t!("ui.common.comparison"))
+                        .items([
+                            cmd_item!("ui.common.swap_base_and_head", SwapComparison),
+                            cmd_item!("ui.command.link_unlink_timelines", Link),
+                            cmd_item!("ui.command.set_base_anchor", AnchorBase),
+                            cmd_item!("ui.command.set_head_anchor", AnchorHead),
+                            cmd_item!("ui.command.align_by_representative_marker", AutoAlign),
+                            cmd_item!("ui.command.compare_selection_full_captures", CompareRange),
+                        ]),
+                )
             });
         #[cfg(feature = "ui-perf")]
-        let command = command.item(item("Toggle FPS monitor", Performance));
+        let command = command.item(cmd_item!("ui.command.toggle_fps_monitor", Performance));
         #[cfg(feature = "ui-inspector")]
-        let command = command.item(item("Toggle GPUI element inspector", InspectUi));
+        let command = command.item(cmd_item!(
+            "ui.command.toggle_gpui_element_inspector",
+            InspectUi
+        ));
         let command = command
             .on_confirm(move |_, window, cx| {
                 let _ = ws.update(cx, |ws, cx| ws.close_commands(window, cx));

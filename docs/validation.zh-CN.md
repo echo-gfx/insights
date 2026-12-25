@@ -13,8 +13,8 @@ cargo test --locked -p insights-ui --all-features
 ```
 
 - [命令行测试](../crates/insights-cli/tests/cli.rs)核对两种语言下的 JSON、中文统计、HTML 语言标记和教程数值。帧表排除预热后为 13 帧，3 帧超预算。对比示例中，GBuffer 的每次平均耗时从 9 ms 降至 5 ms。
-- [桌面测试](../crates/insights-ui/src/workspace/docking.rs)检查切换语言后能返回已加载的录制、英文命令仍可搜索，未绑定和多目标时打开检查器。翻译维护在[简体中文词条](../crates/insights-i18n/src/zh_cn.rs)和[离线报告界面](../crates/insights-cli/src/report.js)中。新增文案时只翻译展示文本，保留文件路径、用户标记和 JSON 字段。
-- 教程截图来自 Xvfb、Mesa llvmpipe 下运行的桌面程序和 Chromium 打开的离线 HTML。用 `insights dev gui --slices 100000 --frames 120` 可另行检查密集时间线，查询基准可执行 `cargo bench --locked -p insights-query --bench timeline`。
+- [桌面测试](../crates/insights-ui/src/workspace/docking.rs)检查切换语言后能返回已加载的录制、英文命令仍可搜索，未绑定和多目标时打开检查器。翻译统一由 `rust-i18n` 加载外部资源文件 [en.json](../crates/insights-i18n/locales/en.json) 和 [zh-CN.json](../crates/insights-i18n/locales/zh-CN.json)，由 `insights-i18n` 单测校验双语键、占位符和全库调用点一致性，离线 HTML 报告也从同一翻译源注入。新增文案时只翻译展示文本，保留文件路径、用户标记和 JSON 字段。
+- 教程截图来自 Xvfb、Mesa llvmpipe 下运行的桌面程序和 Chromium 打开的离线 HTML。查询基准可执行 `cargo bench --locked -p insights-query --bench timeline`。
 
 ## 公开抓包
 
@@ -23,8 +23,8 @@ nix develop --no-write-lock-file
 cargo build --locked -p insights-cli --no-default-features
 export PATH="$PWD/target/debug:$PATH"
 scripts/check-captures.sh
-insights summary fixtures/presentmon.manifest.json --format json
-insights summary fixtures/vkcube.manifest.json --format json
+insights analyze fixtures/presentmon.manifest.json --format json
+insights analyze fixtures/vkcube.manifest.json --format json
 ```
 
 [验证脚本](../scripts/check-captures.sh) 将 6 份文件下载到 `target/real-traces`，每次检查 SHA-256。普通测试跳过该网络依赖。[外部样本测试](../crates/insights-query/tests/public_traces.rs) 校验以下数值。
@@ -51,17 +51,6 @@ SELECT COUNT(*), SUM(dur),
 FROM frames;
 ```
 
-## 真实生产端
-
-[check-live.sh](../scripts/check-live.sh) 使用本地工具，不负责下载或安装。两个模式会分别重建 CLI，执行 Tracy 复测时保持 `tracy` 功能启用。
-
-| 命令 | 前置条件 | 实测结果 |
-| --- | --- | --- |
-| `scripts/check-live.sh tracy` | TRACY_SRC 指向 [Tracy v0.11.1](https://github.com/wolfpld/tracy/tree/v0.11.1) 源码，PATH 中有同版 tracy-capture 和 tracy-csvexport。需要 C++20 编译器，使用本机端口 42723 | 真实客户端写入 120 个 FrameMark 和 120 个 Draw units 区域。原生读取器与官方逐次导出 CSV 的标记统计完全一致。帧边界排除初始化、按需采集的空缺和没有结束边界的连续尾帧 |
-| `scripts/check-live.sh mangohud` | Linux、X11、Vulkan 驱动、支持示例参数的 vkcube 和 MangoHud，输出路径不含逗号 | Xvfb、Mesa llvmpipe 和 [MangoHud 0.8.4](https://github.com/flightlessmango/MangoHud/blob/v0.8.4/src/overlay.cpp) 环境中，最近一次日志有 4,390 帧。独立读取 CSV 复算帧数和 P95 一致 |
-
-MangoHud 在该版本启用 `no_display` 会阻止自动日志开始。配方使用透明叠加层和逐帧日志，启动前的帧不进入文件，行数随运行速度变化。软件渲染只验证采集、导入和计算，不能推断真实显卡的速度、温度或功耗。
-
 ## 事件定位和关联
 
 - 在 Linux、Xvfb 和 Mesa llvmpipe 上，用 RenderDoc 1.47 的 `renderdoccmd` 抓取运行中的 `vkcube`。在 qrenderdoc 中加载该 RDC，脚本确认了动作 11，拒绝了无对应动作的 2 和 1234567。该版本允许回读某些无效的选择号，因此先用 `GetAction` 核对动作，再核对 `CurSelectedEvent` 和 `CurEvent`。
@@ -75,8 +64,6 @@ MangoHud 在该版本启用 `no_display` 会阻止自动日志开始。配方使
 cargo fmt --all -- --check
 cargo test --locked --workspace --all-targets --all-features
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-scripts/check-engine.sh
 ```
 
-- [引擎验证脚本](../scripts/check-engine.sh) 编译并调用真实 C ABI，独立采集两次。每次去除 20 帧预热后保留 160 帧。识别 70、110、150 三个周期性尖峰，核对提交延迟、资源分配、按路径比较、离线报告和主文件不出现在 `links` 列表。示例程序指定事件时间，`--frame` 仅传递请求。
 - PIX 和 Nsight Systems 的时间线读取使用测试数据库。PIX、Nsight、Unreal Insights 等查看器的文件分发有自动化测试，尚未在相应原厂 UI 内逐一验收。未在 Windows 实测桌面、ETW 实时采集、WinPixEventRuntime 或 PixStorage.dll，未在独显上验收 NVIDIA / AMD 厂商程序或 RenderDoc 重放。

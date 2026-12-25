@@ -4,7 +4,7 @@
 //! the application looks identical no matter which directory it launches from.
 //! Timeline colors are built once per mode and stay independent of interaction colors.
 
-use insights_i18n::{Language, tr};
+use insights_i18n::{Language, t};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -30,7 +30,7 @@ pub(crate) enum TimeUnit {
 impl TimeUnit {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Auto => tr("Auto"),
+            Self::Auto => t!("ui.common.auto"),
             Self::Ms => "ms",
             Self::Us => "µs",
         }

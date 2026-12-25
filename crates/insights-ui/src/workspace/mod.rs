@@ -1,5 +1,5 @@
 //! Window shell, shared actions, session selection and docked workspaces.
-use insights_i18n::{tr, tr_format};
+use insights_i18n::{t, tf, tr};
 mod commands;
 mod docking;
 mod evidence;
@@ -76,19 +76,6 @@ pub(crate) fn build_workspace(
     workspace
 }
 
-/// Builds a workspace preloaded with a synthetic demo trace for `insights dev gui`.
-pub(crate) fn build_synthetic_workspace(
-    window: &mut Window,
-    cx: &mut App,
-    slices: usize,
-    frames: usize,
-    prefs: UserPreferences,
-) -> Entity<Workspace> {
-    let workspace = build_workspace(window, cx, None, None, prefs);
-    workspace.update(cx, |ws, cx| ws.load_demo(slices, frames, cx));
-    workspace
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AppPage {
     Workspace,
@@ -129,7 +116,7 @@ impl SelectedSlice {
             track_name: session
                 .strings
                 .get(track.name_id)
-                .unwrap_or(tr("Track"))
+                .unwrap_or(t!("ui.common.track"))
                 .to_owned(),
             depth: hit.depth,
             slice_index: hit.slice_index,
@@ -234,7 +221,7 @@ impl Workspace {
         };
         let bridge_tools = std::rc::Rc::new(discover_all());
         let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search slices…")));
+            cx.new(|cx| InputState::new(window, cx).placeholder(t!("ui.workspace.search_slices")));
         let search_sub = cx.subscribe_in(
             &search_input,
             window,
@@ -648,7 +635,7 @@ impl Workspace {
     pub(crate) fn refresh_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::apply_language(self.prefs.language);
         self.search_input.update(cx, |input, cx| {
-            input.set_placeholder(tr("Search slices…"), window, cx)
+            input.set_placeholder(t!("ui.workspace.search_slices"), window, cx)
         });
         for table in [&self.panels.summary, &self.regressions] {
             table.update(cx, |panel, cx| panel.refresh_language(window, cx));
@@ -734,7 +721,7 @@ impl Workspace {
     pub(crate) fn choose_tool_path(&self, kind: ToolKind, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             if let Some(file) = rfd::AsyncFileDialog::new()
-                .set_title(tr_format!("Choose {}", kind.display_name()))
+                .set_title(tf!("ui.workspace.choose", v = kind.display_name()))
                 .pick_file()
                 .await
             {
@@ -764,8 +751,8 @@ impl Workspace {
         let tools = discover_all();
         let count = tools.len();
         self.bridge_tools = std::rc::Rc::new(tools);
-        self.status_message = Some(tr_format!(
-            "Tool scan complete · {count} detected",
+        self.status_message = Some(tf!(
+            "ui.workspace.tool_scan_complete_detected",
             count = count
         ));
         self.panels.notify_all(cx);
@@ -911,13 +898,13 @@ impl Workspace {
                 "rail-timeline",
                 Some(AppPage::Workspace),
                 IconName::SquareActivity,
-                tr("Timeline (Ctrl+1)"),
+                t!("ui.workspace.timeline_ctrl_1"),
             ))
             .child(item(
                 "rail-compare",
                 Some(AppPage::Compare),
                 IconName::GitCompare,
-                tr("Compare (Ctrl+2)"),
+                t!("ui.workspace.compare_ctrl_2"),
             ))
             .child(div().flex_1())
             .child(item(
@@ -925,16 +912,16 @@ impl Workspace {
                 None,
                 if dark { IconName::Sun } else { IconName::Moon },
                 if dark {
-                    tr("Switch to light theme")
+                    t!("ui.workspace.switch_to_light_theme")
                 } else {
-                    tr("Switch to dark theme")
+                    t!("ui.workspace.switch_to_dark_theme")
                 },
             ))
             .child(item(
                 "rail-settings",
                 Some(AppPage::Settings),
                 IconName::Settings,
-                tr("Settings (Ctrl+,)"),
+                t!("ui.workspace.settings_ctrl"),
             ))
     }
 
@@ -948,9 +935,7 @@ impl Workspace {
             .flatten()
             .next()
             .cloned()
-            .unwrap_or_else(|| {
-                tr("Drop a trace or manifest here, or drop two files to compare.").into()
-            });
+            .unwrap_or_else(|| t!("ui.workspace.drop_a_trace_or_manifest_here_or").into());
         let accent = colors.accent;
         let title = div()
             .flex()
@@ -972,24 +957,13 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Echo Insights"),
             );
-        let buttons = div()
-            .flex()
-            .gap_2()
-            .child(
-                style::button("welcome-open-trace")
-                    .primary()
-                    .icon(IconName::FolderOpen)
-                    .label(tr("Open trace…"))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_trace(false, window, cx)),
-                    ),
-            )
-            .child(
-                style::button("welcome-load-demo")
-                    .secondary()
-                    .label(tr("Load synthetic demo"))
-                    .on_click(cx.listener(|this, _, _, cx| this.load_demo(100_000, 120, cx))),
-            );
+        let buttons = div().flex().gap_2().child(
+            style::button("welcome-open-trace")
+                .primary()
+                .icon(IconName::FolderOpen)
+                .label(t!("ui.common.open_trace"))
+                .on_click(cx.listener(|this, _, window, cx| this.open_trace(false, window, cx))),
+        );
         let drop_area = div()
             .id("drop-capture")
             .flex_shrink_0()
@@ -1094,7 +1068,7 @@ impl Workspace {
             .gap_2()
             .child(drop_area)
             .when(!self.prefs.recent_files.is_empty(), |el| {
-                el.child(style::panel_label(&theme, tr("Recent files")))
+                el.child(style::panel_label(&theme, t!("ui.common.recent_files")))
                     .child(
                         div()
                             .id("recent-list")
@@ -1142,20 +1116,20 @@ impl Workspace {
             msg
         } else if compare {
             if self.pair.loading {
-                tr("Computing comparison…").into()
+                t!("ui.workspace.computing_comparison").into()
             } else if self.pair.locating {
-                tr("Locating representative slices…").into()
+                t!("ui.workspace.locating_representative_slices").into()
             } else if self.pair.scope.is_some() {
-                tr("Shared selection").into()
+                t!("ui.workspace.shared_selection").into()
             } else if self.pair.anchors.is_none() {
-                tr("Independent captures").into()
+                t!("ui.workspace.independent_captures").into()
             } else if self.pair.locked {
-                tr("Manual alignment").into()
+                t!("ui.workspace.manual_alignment").into()
             } else {
-                tr("Full captures · Marker start").into()
+                t!("ui.workspace.full_captures_marker_start").into()
             }
         } else if !self.has_loaded_session {
-            tr("Ready").into()
+            t!("ui.workspace.ready").into()
         } else {
             format!(
                 "{} · {}",
@@ -1170,31 +1144,58 @@ impl Workspace {
         };
         let shortcuts_groups: Vec<(&'static str, Vec<(&'static str, &'static str)>)> = vec![
             (
-                tr("Timeline"),
+                t!("ui.common.timeline"),
                 vec![
-                    (tr("Scroll / Ctrl+Scroll"), tr("Zoom around cursor")),
-                    (tr("Left-drag / Middle-drag"), tr("Pan horizontally")),
-                    (tr("Two-finger swipe X"), tr("Pan horizontally")),
-                    (tr("Track column scroll"), tr("Scroll tracks vertically")),
-                    (tr("Shift+Drag"), tr("Measure time range")),
-                    (tr("Double-click slice"), tr("Focus slice range")),
-                    ("W / S · A / D · F", tr("Zoom · Pan · Fit all")),
+                    (
+                        t!("ui.workspace.scroll_ctrl_scroll"),
+                        t!("ui.workspace.zoom_around_cursor"),
+                    ),
+                    (
+                        t!("ui.workspace.left_drag_middle_drag"),
+                        t!("ui.workspace.pan_horizontally"),
+                    ),
+                    (
+                        t!("ui.workspace.two_finger_swipe_x"),
+                        t!("ui.workspace.pan_horizontally"),
+                    ),
+                    (
+                        t!("ui.workspace.track_column_scroll"),
+                        t!("ui.workspace.scroll_tracks_vertically"),
+                    ),
+                    (
+                        t!("ui.workspace.shift_drag"),
+                        t!("ui.workspace.measure_time_range"),
+                    ),
+                    (
+                        t!("ui.workspace.double_click_slice"),
+                        t!("ui.workspace.focus_slice_range"),
+                    ),
+                    ("W / S · A / D · F", t!("ui.workspace.zoom_pan_fit_all")),
                 ],
             ),
             (
-                tr("Workspace"),
+                t!("ui.common.workspace"),
                 vec![
-                    ("Ctrl+Shift+P", tr("Commands & layouts")),
-                    ("Ctrl+Enter", tr("Open associated capture")),
-                    ("Ctrl+Shift+C", tr("Copy debug context")),
-                    ("Ctrl+F / F3 / Shift+F3", tr("Find & step slices")),
-                    ("Esc", tr("Clear search / measure / selection")),
+                    ("Ctrl+Shift+P", t!("ui.workspace.commands_layouts")),
+                    ("Ctrl+Enter", t!("ui.common.open_associated_capture")),
+                    ("Ctrl+Shift+C", t!("ui.common.copy_debug_context")),
+                    (
+                        "Ctrl+F / F3 / Shift+F3",
+                        t!("ui.workspace.find_step_slices"),
+                    ),
+                    ("Esc", t!("ui.workspace.clear_search_measure_selection")),
                     (
                         "Ctrl+B / Ctrl+J / Ctrl+I",
-                        tr("Toggle sidebar / drawer / inspector"),
+                        t!("ui.workspace.toggle_sidebar_drawer_inspector"),
                     ),
-                    ("Ctrl+1 / 2 · Ctrl+,", tr("Switch views · Settings")),
-                    ("Ctrl+O / Ctrl+Shift+O", tr("Open trace / Compare")),
+                    (
+                        "Ctrl+1 / 2 · Ctrl+,",
+                        t!("ui.workspace.switch_views_settings"),
+                    ),
+                    (
+                        "Ctrl+O / Ctrl+Shift+O",
+                        t!("ui.workspace.open_trace_compare"),
+                    ),
                 ],
             ),
         ];
@@ -1252,27 +1253,27 @@ impl Workspace {
                             .font_family(theme.mono_font_family.clone())
                             .whitespace_nowrap()
                             .child(if compare && let Some(head) = &self.comparison {
-                                tr_format!(
-                                    "Base {}f · {}    Head {}f · {}",
-                                    self.base.session.frames.len(),
-                                    format_duration(duration_ns, time_unit),
-                                    head.session.frames.len(),
-                                    format_duration(
+                                tf!(
+                                    "ui.workspace.base_f_head_f",
+                                    p0 = self.base.session.frames.len(),
+                                    p1 = format_duration(duration_ns, time_unit),
+                                    p2 = head.session.frames.len(),
+                                    p3 = format_duration(
                                         head.session.end_ns.saturating_sub(head.session.start_ns)
                                             as f64,
                                         time_unit
                                     )
                                 )
                             } else if self.has_loaded_session {
-                                tr_format!(
-                                    "{} slices · {} tracks · {} frames{fps_text}",
-                                    format_count(self.base.session.total_slice_count() as u64),
-                                    self.base.session.tracks.len(),
-                                    self.base.session.frames.len(),
+                                tf!(
+                                    "ui.workspace.slices_tracks_frames",
+                                    p0 = format_count(self.base.session.total_slice_count() as u64),
+                                    p1 = self.base.session.tracks.len(),
+                                    p2 = self.base.session.frames.len(),
                                     fps_text = fps_text
                                 )
                             } else {
-                                tr("Ctrl+Shift+P  Commands").to_owned()
+                                t!("ui.workspace.ctrl_shift_p_commands").to_owned()
                             }),
                     )
                     .child(
@@ -1284,7 +1285,7 @@ impl Workspace {
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::CircleQuestionMark)
-                                    .tooltip(tr("Keyboard & mouse shortcuts")),
+                                    .tooltip(t!("ui.workspace.keyboard_mouse_shortcuts")),
                             )
                             .content(move |_, _, cx| {
                                 let t = style::ChromeStyle::panel_theme(cx.theme());

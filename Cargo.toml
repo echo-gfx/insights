@@ -11,7 +11,6 @@ members = [
     "crates/insights-rgp",
     "crates/insights-ui",
     "crates/insights-cli",
-    "crates/insights-sdk",
 ]
 
 [workspace.package]
@@ -33,4 +32,3 @@ insights-ingest = { path = "crates/insights-ingest" }
 insights-query = { path = "crates/insights-query" }
 insights-tracy = { path = "crates/insights-tracy" }
 insights-rgp = { path = "crates/insights-rgp" }
-toml = "1"

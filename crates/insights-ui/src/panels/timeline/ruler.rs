@@ -2,7 +2,7 @@
 
 use gpui_kit::component::theme::Theme;
 use gpui_kit::{FontWeight, IntoElement, div, prelude::*, px};
-use insights_i18n::tr;
+use insights_i18n::t;
 
 use crate::session::format_ruler_tick;
 use crate::theme::TimeUnit;
@@ -65,9 +65,9 @@ impl TimelinePanel {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.muted_foreground)
                             .child(match self.side {
-                                Some(0) => tr("BASE"),
-                                Some(_) => tr("HEAD"),
-                                None => tr("Tracks"),
+                                Some(0) => t!("ui.timeline.base"),
+                                Some(_) => t!("ui.timeline.head"),
+                                None => t!("ui.common.tracks"),
                             }),
                     )
                     .child(

@@ -2,7 +2,7 @@
 //! semantic LoD aggregates with active busy duration, O(log N) binary-search
 //! hit testing, floating hover tooltip, and interactive canvas.
 
-use insights_i18n::{tr, tr_format};
+use insights_i18n::{t, tf};
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName;
@@ -417,7 +417,7 @@ impl TimelinePanel {
                     let track_name = session
                         .strings
                         .get(track.name_id)
-                        .unwrap_or(tr("Process"))
+                        .unwrap_or(t!("ui.timeline.process"))
                         .to_owned();
                     rows.push(LaneRow {
                         row_index,
@@ -442,7 +442,7 @@ impl TimelinePanel {
                     let track_name = session
                         .strings
                         .get(track.name_id)
-                        .unwrap_or(tr("Track"))
+                        .unwrap_or(t!("ui.common.track"))
                         .to_owned();
                     let is_gpu = track.domain() == TrackDomain::Gpu;
                     let track_depth_count = track.lanes.len();
@@ -513,7 +513,7 @@ impl TimelinePanel {
         let track_name = session
             .strings
             .get(track.name_id)
-            .unwrap_or(tr("Track"))
+            .unwrap_or(t!("ui.common.track"))
             .to_owned();
 
         let Some(slice_idx) = lane.find_slice_at(ns, tol_ns) else {
@@ -526,7 +526,7 @@ impl TimelinePanel {
                 let hover = HoverInfo {
                     x_px,
                     y_px,
-                    title: tr("GPU track gap").to_owned(),
+                    title: t!("ui.timeline.gpu_track_gap").to_owned(),
                     track_name: format!(
                         "{} · {} → {}",
                         bubble.track_name, bubble.prev_slice_name, bubble.next_slice_name
@@ -584,7 +584,7 @@ impl TimelinePanel {
                 });
                 let title = match &name {
                     Some(n) => format!("{n} (×{})", range.len()),
-                    None => tr_format!("Aggregated (×{})", range.len()),
+                    None => tf!("ui.timeline.aggregated_x", v = range.len()),
                 };
                 let hover = HoverInfo {
                     x_px,
@@ -611,7 +611,7 @@ impl TimelinePanel {
         let name = session
             .strings
             .get(slice.name_id)
-            .unwrap_or(tr("Slice"))
+            .unwrap_or(t!("ui.common.slice"))
             .to_owned();
         let hover = HoverInfo {
             x_px,
@@ -765,7 +765,7 @@ impl TimelinePanel {
                     let label = (w >= 56.0).then(|| {
                         let duration = format_duration(bubble.duration_ns as f64, time_unit);
                         if w >= 84. {
-                            tr_format!("Gap {duration}", duration = duration)
+                            tf!("ui.timeline.gap", duration = duration)
                         } else {
                             duration
                         }
@@ -1000,109 +1000,116 @@ impl TimelinePanel {
             .collect();
 
         // Compute edge-flipping floating hover tooltip element
-        let tooltip_el = self.hovered.as_ref().map(|info| {
-            let canvas_w = self
-                .lane_bounds
-                .get()
-                .map(|b| f32::from(b.size.width))
-                .unwrap_or_else(|| self.viewport.width_px())
-                .max(1.0);
-            let canvas_h = f32::from(content_height);
-            let tip_w = 264.0_f32;
-            let tip_x = if info.x_px + 14.0 + tip_w > canvas_w {
-                (info.x_px - tip_w - 10.0).max(4.0)
-            } else {
-                info.x_px + 14.0
-            };
-            let tip_y = if info.y_px + 104.0 > canvas_h {
-                (info.y_px - 88.0).max(4.0)
-            } else {
-                info.y_px + 12.0
-            };
-            let busy_line = info.active_duration_ns.map(|active| {
-                let span = info.dur_ns.max(1);
-                let pct = (active as f64 / span as f64 * 100.0).clamp(0.0, 100.0);
-                tr_format!(
-                    "Active {} / Span {} ({pct:.0}% busy)",
-                    format_duration(active as f64, time_unit),
-                    format_duration(span as f64, time_unit),
-                    pct = pct
-                )
-            });
-            crate::style::floating(div(), &theme)
-                .absolute()
-                .left(px(tip_x))
-                .top(px(tip_y))
-                .w(px(tip_w))
-                .p_2()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.popover_foreground)
-                        .text_ellipsis()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(info.title.clone()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .text_xs()
-                        .child(
-                            div()
-                                .text_color(theme.muted_foreground)
-                                .text_ellipsis()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(tr_format!("{} · depth {}", info.track_name, info.depth)),
-                        )
-                        .child(
-                            div()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_color(theme.cyan)
-                                .whitespace_nowrap()
-                                .child(format_duration(info.dur_ns as f64, time_unit)),
-                        ),
-                )
-                .when_some(busy_line, |this, line| {
-                    this.child(
-                        div()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(10.))
-                            .text_color(theme.foreground)
-                            .child(line),
+        let tooltip_el =
+            self.hovered.as_ref().map(|info| {
+                let canvas_w = self
+                    .lane_bounds
+                    .get()
+                    .map(|b| f32::from(b.size.width))
+                    .unwrap_or_else(|| self.viewport.width_px())
+                    .max(1.0);
+                let canvas_h = f32::from(content_height);
+                let tip_w = 264.0_f32;
+                let tip_x = if info.x_px + 14.0 + tip_w > canvas_w {
+                    (info.x_px - tip_w - 10.0).max(4.0)
+                } else {
+                    info.x_px + 14.0
+                };
+                let tip_y = if info.y_px + 104.0 > canvas_h {
+                    (info.y_px - 88.0).max(4.0)
+                } else {
+                    info.y_px + 12.0
+                };
+                let busy_line = info.active_duration_ns.map(|active| {
+                    let span = info.dur_ns.max(1);
+                    let pct = (active as f64 / span as f64 * 100.0).clamp(0.0, 100.0);
+                    tf!(
+                        "ui.timeline.active_span_pct_busy",
+                        p0 = format_duration(active as f64, time_unit),
+                        p1 = format_duration(span as f64, time_unit),
+                        pct = format!("{:.0}", pct)
                     )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(
+                });
+                crate::style::floating(div(), &theme)
+                    .absolute()
+                    .left(px(tip_x))
+                    .top(px(tip_y))
+                    .w(px(tip_w))
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.popover_foreground)
+                            .text_ellipsis()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(info.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .text_color(theme.muted_foreground)
+                                    .text_ellipsis()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(tf!(
+                                        "ui.timeline.depth",
+                                        p0 = info.track_name,
+                                        p1 = info.depth
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(theme.cyan)
+                                    .whitespace_nowrap()
+                                    .child(format_duration(info.dur_ns as f64, time_unit)),
+                            ),
+                    )
+                    .when_some(busy_line, |this, line| {
+                        this.child(
                             div()
                                 .font_family(theme.mono_font_family.clone())
-                                .child(format!(
+                                .text_size(px(10.))
+                                .text_color(theme.foreground)
+                                .child(line),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(div().font_family(theme.mono_font_family.clone()).child(
+                                format!(
                                     "@ {}",
                                     format_tick(
                                         info.start_ns.saturating_sub(world_start),
                                         time_unit
                                     )
-                                )),
-                        )
-                        .when(info.aggregate_count.is_some(), |this| {
-                            this.child(div().text_color(theme.cyan).child(tr("Click to zoom")))
-                        }),
-                )
-        });
+                                ),
+                            ))
+                            .when(info.aggregate_count.is_some(), |this| {
+                                this.child(
+                                    div()
+                                        .text_color(theme.cyan)
+                                        .child(t!("ui.timeline.click_to_zoom")),
+                                )
+                            }),
+                    )
+            });
 
         let bounds_cell = self.lane_bounds.clone();
         let panel = cx.entity_id();

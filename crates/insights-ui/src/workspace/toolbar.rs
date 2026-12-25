@@ -11,7 +11,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     Context, Focusable, IntoElement, Pixels, TestSupportExt, Window, div, prelude::*, px,
 };
-use insights_i18n::tr;
+use insights_i18n::t;
 
 use super::{AppPage, Workspace};
 use crate::style::{self, ChromeStyle, RAIL_WIDTH, SEARCH, TITLE_BUTTON};
@@ -103,7 +103,7 @@ impl Workspace {
                         panel_button(
                             "toggle-sidebar",
                             IconName::PanelLeft,
-                            tr("Toggle sidebar (Ctrl+B)"),
+                            t!("ui.toolbar.toggle_sidebar_ctrl_b"),
                             self.sidebar_visible,
                             colors,
                         )
@@ -116,7 +116,7 @@ impl Workspace {
                 panel_button(
                     "toggle-bottom-drawer",
                     IconName::PanelBottom,
-                    tr("Toggle analysis panels (Ctrl+J)"),
+                    t!("ui.toolbar.toggle_analysis_panels_ctrl_j"),
                     bottom,
                     colors,
                 )
@@ -126,7 +126,7 @@ impl Workspace {
                 panel_button(
                     "toggle-inspector",
                     IconName::PanelRight,
-                    tr("Toggle inspector (Ctrl+I)"),
+                    t!("ui.toolbar.toggle_inspector_ctrl_i"),
                     inspector || window.has_active_sheet(cx),
                     colors,
                 )
@@ -204,7 +204,7 @@ impl Workspace {
                 .bg(colors.field)
                 .border_1()
                 .border_color(colors.border)
-                .accessibility_label(tr("Search commands"))
+                .accessibility_label(t!("ui.toolbar.search_commands"))
                 .child(
                     div()
                         .flex()
@@ -218,7 +218,7 @@ impl Workspace {
                                 .flex_1()
                                 .text_size(style::TEXT)
                                 .text_color(colors.secondary)
-                                .child(tr("Search commands…")),
+                                .child(t!("ui.common.search_commands")),
                         )
                         .child(shortcut("Ctrl Shift P", colors)),
                 )
@@ -235,7 +235,7 @@ impl Workspace {
         let input = Styled::h(
             Input::new(&self.search_input)
                 .id("slice-search-input")
-                .aria_label(tr("Search slices"))
+                .aria_label(t!("ui.toolbar.search_slices"))
                 .appearance(false)
                 .bordered(false)
                 .xsmall()
@@ -302,7 +302,7 @@ impl Workspace {
                     nav(
                         "search-prev",
                         IconName::ChevronUp,
-                        tr("Previous match (Shift+Enter / Shift+F3)"),
+                        t!("ui.toolbar.previous_match_shift_enter_shift_f3"),
                     )
                     .on_click(cx.listener(|ws, _, _, cx| ws.step_search(-1, cx))),
                 )
@@ -310,13 +310,17 @@ impl Workspace {
                     nav(
                         "search-next",
                         IconName::ChevronDown,
-                        tr("Next match (Enter / F3)"),
+                        t!("ui.toolbar.next_match_enter_f3"),
                     )
                     .on_click(cx.listener(|ws, _, _, cx| ws.step_search(1, cx))),
                 )
                 .child(
-                    nav("search-clear", IconName::X, tr("Clear search (Esc)"))
-                        .on_click(cx.listener(|ws, _, window, cx| ws.clear_search(window, cx))),
+                    nav(
+                        "search-clear",
+                        IconName::X,
+                        t!("ui.toolbar.clear_search_esc"),
+                    )
+                    .on_click(cx.listener(|ws, _, window, cx| ws.clear_search(window, cx))),
                 )
             })
             .child(
@@ -330,7 +334,7 @@ impl Workspace {
                 icon_button(
                     "commands",
                     IconName::SquareChevronRight,
-                    tr("Search commands (Ctrl+Shift+P)"),
+                    t!("ui.toolbar.search_commands_ctrl_shift_p"),
                 )
                 .size(px(22.))
                 .text_color(colors.secondary)
@@ -343,15 +347,18 @@ impl Workspace {
     /// of slices. The tooltip always gives the exact position and total.
     fn search_labels(&self, count: usize, compact: bool) -> (String, String) {
         if self.search_task.is_some() {
-            return (tr("Searching…").into(), tr("Searching…").into());
+            return (
+                t!("ui.toolbar.searching").into(),
+                t!("ui.toolbar.searching").into(),
+            );
         }
         let position = self.search_cursor.map_or(0, |i| i + 1);
         let (side, initial) = match self.search_cursor {
             Some(i) if self.page == AppPage::Compare => {
                 if i < self.search_matches[0].len() {
-                    (tr("Base "), "B ")
+                    (t!("ui.toolbar.base"), "B ")
                 } else {
-                    (tr("Head "), "H ")
+                    (t!("ui.toolbar.head"), "H ")
                 }
             }
             _ => ("", ""),

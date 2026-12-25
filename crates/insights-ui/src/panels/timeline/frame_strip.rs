@@ -11,7 +11,7 @@ use gpui_kit::{
     MouseUpEvent, SharedString, TextAlign, TextRun, bounds, canvas, div, fill, hsla, point,
     prelude::*, px, size,
 };
-use insights_i18n::{tr, tr_format};
+use insights_i18n::{t, tf};
 use insights_ir::TraceSession;
 use insights_query::GpuBubbleReport;
 
@@ -147,21 +147,21 @@ impl TimelinePanel {
             (format!("@ {}", format_tick(rel_ns, time_unit)), false)
         } else {
             (
-                tr_format!("Window {window_label}", window_label = window_label),
+                tf!("ui.timeline.window_2", window_label = window_label),
                 false,
             )
         };
         let compact = self.side.is_some();
         let collapse_ids = collapsible_ids.to_vec();
         let label_hint = if sub_highlight {
-            tr("Measured duration · percentage of the containing frame when available")
+            t!("ui.timeline.measured_duration_percentage_of_the")
         } else {
-            tr("Click frame to jump · Drag viewport box to pan · Drag empty area to select range")
+            t!("ui.timeline.click_frame_to_jump_drag_viewport")
         };
         let label = if compact && !sub_highlight {
-            tr_format!(
-                "{}f · {window_label}",
-                session.frames.len(),
+            tf!(
+                "ui.timeline.f",
+                v = session.frames.len(),
                 window_label = window_label
             )
         } else {
@@ -178,7 +178,7 @@ impl TimelinePanel {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
                     .whitespace_nowrap()
-                    .child(tr_format!("{} frames", session.frames.len())),
+                    .child(tf!("ui.timeline.frames", v = session.frames.len())),
             )
             .child(
                 div()
@@ -583,11 +583,8 @@ impl TimelinePanel {
                             Button::new("timeline-restore-hidden")
                                 .ghost()
                                 .xsmall()
-                                .label(tr_format!(
-                                    "+{hidden_count} hidden",
-                                    hidden_count = hidden_count
-                                ))
-                                .tooltip(tr("Restore all hidden tracks"))
+                                .label(tf!("ui.timeline.hidden", hidden_count = hidden_count))
+                                .tooltip(t!("ui.timeline.restore_all_hidden_tracks"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.restore_hidden_tracks(cx);
                                 })),
@@ -660,7 +657,7 @@ impl TimelinePanel {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.toggle_bubbles(cx);
                                 }))
-                                .child(tr("Gaps")),
+                                .child(t!("ui.timeline.gaps")),
                         )
                     })
                     .when(!collapse_ids.is_empty(), |this| {
@@ -671,9 +668,9 @@ impl TimelinePanel {
                                 .compact()
                                 .icon(IconName::Layers)
                                 .tooltip(if any_expanded {
-                                    tr("Collapse all nested depths")
+                                    t!("ui.timeline.collapse_all_nested_depths")
                                 } else {
-                                    tr("Expand all nested depths")
+                                    t!("ui.timeline.expand_all_nested_depths")
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.toggle_all_tracks(ids.clone(), cx);
@@ -685,7 +682,7 @@ impl TimelinePanel {
                             .ghost()
                             .compact()
                             .icon(IconName::ZoomOut)
-                            .tooltip(tr("Zoom out (S / Ctrl+-)"))
+                            .tooltip(t!("ui.timeline.zoom_out_s_ctrl"))
                             .on_click(cx.listener(|this, _, _, cx| this.zoom(1.4, cx))),
                     )
                     .child(
@@ -693,7 +690,7 @@ impl TimelinePanel {
                             .ghost()
                             .compact()
                             .icon(IconName::ZoomIn)
-                            .tooltip(tr("Zoom in (W / Ctrl+=)"))
+                            .tooltip(t!("ui.timeline.zoom_in_w_ctrl"))
                             .on_click(cx.listener(|this, _, _, cx| this.zoom(0.7, cx))),
                     )
                     .child(
@@ -701,7 +698,7 @@ impl TimelinePanel {
                             .ghost()
                             .compact()
                             .icon(IconName::Maximize2)
-                            .tooltip(tr("Fit full range (F / Ctrl+0)"))
+                            .tooltip(t!("ui.timeline.fit_full_range_f_ctrl_0"))
                             .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
                     ),
             )

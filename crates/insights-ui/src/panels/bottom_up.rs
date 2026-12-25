@@ -1,7 +1,7 @@
 //! Bottom drawer tab: Bottom-Up self-time hotspot table with expandable
 //! inverted caller stacks, virtual scrolling, and click-to-focus navigation.
 
-use insights_i18n::{tr, tr_format};
+use insights_i18n::{t, tf};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -160,12 +160,36 @@ impl Render for BottomUpPanel {
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.table_head_foreground)
-                    .child(div().flex_1().child(tr("Self-Time Hotspot / Callers")))
-                    .child(div().w(px(72.)).text_right().child(tr("Calls")))
-                    .child(div().w(px(88.)).text_right().child(tr("Self Mean")))
-                    .child(div().w(px(90.)).text_right().child(tr("Self Total")))
-                    .child(div().w(px(90.)).text_right().child(tr("Incl. Total")))
-                    .child(div().w(px(136.)).text_right().child(tr("Self Share"))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(t!("ui.bottom_up.self_time_hotspot_callers")),
+                    )
+                    .child(div().w(px(72.)).text_right().child(t!("ui.common.calls")))
+                    .child(
+                        div()
+                            .w(px(88.))
+                            .text_right()
+                            .child(t!("ui.common.self_mean")),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.))
+                            .text_right()
+                            .child(t!("ui.common.self_total")),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.))
+                            .text_right()
+                            .child(t!("ui.common.incl_total")),
+                    )
+                    .child(
+                        div()
+                            .w(px(136.))
+                            .text_right()
+                            .child(t!("ui.bottom_up.self_share")),
+                    ),
             )
             .child(if row_count == 0 {
                 div()
@@ -174,7 +198,7 @@ impl Render for BottomUpPanel {
                     .p_4()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(tr("No markers match the current filter."))
+                    .child(t!("ui.common.no_markers_match_the_current_filter"))
                     .into_any_element()
             } else {
                 div()
@@ -315,8 +339,8 @@ fn render_bottom_up_row(
                                     .font_family(theme.mono_font_family.clone())
                                     .text_size(px(10.))
                                     .text_color(theme.muted_foreground)
-                                    .child(tr_format!(
-                                        "{caller_count} callers",
+                                    .child(tf!(
+                                        "ui.bottom_up.callers",
                                         caller_count = caller_count
                                     )),
                             )
@@ -396,7 +420,7 @@ fn render_bottom_up_row(
             let domain = *domain;
             let is_selected = selection.is_some_and(|s| s.domain == domain && s.path == focus_path);
             let caller_label = if caller.caller_path.is_empty() {
-                tr("← (root)").to_owned()
+                t!("ui.bottom_up.from_root").to_owned()
             } else {
                 format!("← {}", caller.caller_path.join(" / "))
             };

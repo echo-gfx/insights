@@ -43,10 +43,10 @@
 从检查器打开「分析帧时间和队列」，点选一段异常跳转到其中最慢的一帧。也可以直接在终端输出统计。
 
 ```sh
-insights summary fixtures/pacing.manifest.json --format json
+insights analyze fixtures/pacing.manifest.json --format json
 insights analyze fixtures/pacing.manifest.json --fps 60 --top 5 --lang zh-CN
 insights analyze fixtures/frames.csv --warmup-frames 1 --budget-ms 16.667
-insights report fixtures/pacing.manifest.json --lang zh-CN -o target/pacing.html
+insights analyze fixtures/pacing.manifest.json --format html --lang zh-CN -o target/pacing.html
 ```
 
 - **帧时间**以毫秒显示，JSON 中的单位看字段后缀。`--fps` 和 `--budget-ms` 二选一。P50、P95、P99 和 P99.9 采用向上取整的最近秩。1% low 是最慢 1% 帧的平均帧时间的倒数，取样帧数向上取整。
@@ -86,7 +86,7 @@ insights gui captures
 ```sh
 insights gui fixtures/tutorial/base.json --compare fixtures/tutorial/head.json
 insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --domain gpu --format json
-insights report fixtures/tutorial/head.json --base fixtures/tutorial/base.json --lang zh-CN -o target/changes.html
+insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --format html --lang zh-CN -o target/changes.html
 ```
 
 上方为基准（Base），下方为对比（Head）。点击标题栏的录制名称可返回对比、分别替换或交换两侧。每侧跳过的预热帧数取各自元数据与 `--warmup-frames` 中的较大值。

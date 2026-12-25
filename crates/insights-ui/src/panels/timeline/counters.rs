@@ -7,7 +7,7 @@ use gpui_kit::component::theme::Theme;
 use gpui_kit::{
     Context, FontWeight, IntoElement, bounds, canvas, div, fill, point, prelude::*, px, size,
 };
-use insights_i18n::{tr, tr_format};
+use insights_i18n::{t, tf};
 use insights_ir::CounterTrack;
 use insights_query::query_counter_lod;
 
@@ -84,7 +84,7 @@ impl TimelinePanel {
                             .text_size(px(10.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.muted_foreground)
-                            .child(tr_format!("COUNTERS ({})", counters.len())),
+                            .child(tf!("ui.timeline.counters", v = counters.len())),
                     ),
             )
             .child(div().flex_1().h_full());
@@ -168,7 +168,7 @@ impl TimelinePanel {
                                             .font_family(theme.mono_font_family.clone())
                                             .text_size(px(9.))
                                             .text_color(accent)
-                                            .child(tr("CNT")),
+                                            .child(t!("ui.timeline.cnt")),
                                     )
                                     .child(
                                         div()
