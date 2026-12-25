@@ -3834,7 +3834,7 @@ dependencies = [
 
 [[package]]
 name = "insights-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3853,7 +3853,7 @@ dependencies = [
 
 [[package]]
 name = "insights-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "gpui-fps",
@@ -3872,7 +3872,7 @@ dependencies = [
 
 [[package]]
 name = "insights-i18n"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rust-i18n",
  "serde",
@@ -3882,7 +3882,7 @@ dependencies = [
 
 [[package]]
 name = "insights-ingest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "csv",
@@ -3903,7 +3903,7 @@ dependencies = [
 
 [[package]]
 name = "insights-model"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hashbrown 0.17.2",
  "rustc-hash 2.1.5",
@@ -3912,7 +3912,7 @@ dependencies = [
 
 [[package]]
 name = "insights-query"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "insights-ingest",
@@ -3924,7 +3924,7 @@ dependencies = [
 
 [[package]]
 name = "insights-rdc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "insights-model",
@@ -3937,7 +3937,7 @@ dependencies = [
 
 [[package]]
 name = "insights-rgp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cc",
  "dunce",
@@ -3949,14 +3949,14 @@ dependencies = [
 
 [[package]]
 name = "insights-tools"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "insights-tracy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cc",
  "dunce",
@@ -3967,7 +3967,7 @@ dependencies = [
 
 [[package]]
 name = "insights-zstd-sys"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cc",
  "dunce",
