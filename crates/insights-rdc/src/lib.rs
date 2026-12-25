@@ -9,7 +9,7 @@ pub mod replay;
 use std::path::Path;
 
 use anyhow::Result;
-use insights_model::{CaptureMetadata, SourceFormat, TraceSession};
+use insights_model::{SourceFormat, TraceSession};
 
 pub use convert::{NO_TIMING_WARNING, SEQUENTIAL_TIMING_WARNING, to_trace_session};
 pub use header::{
@@ -33,10 +33,10 @@ pub fn parse_file(path: &Path) -> Result<TraceSession> {
 
 /// Open an `.rdc` capture with explicit replay/cache options and graceful fallback.
 pub fn open_session(path: &Path, options: &ReplayOptions) -> Result<TraceSession> {
-    let meta = scan_path(path)?;
+    scan_path(path)?;
     match replay_with_options(path, options) {
         Ok((capture, fp)) => Ok(to_trace_session(&capture, &fp.metadata)),
-        Err(err) => Ok(header_only_fallback(&meta, &err)),
+        Err(err) => Ok(header_only_fallback(&err)),
     }
 }
 
@@ -46,13 +46,9 @@ pub fn open_session_strict(path: &Path, options: &ReplayOptions) -> Result<Trace
     Ok(to_trace_session(&capture, &fp.metadata))
 }
 
-fn header_only_fallback(meta: &RdcMetadata, err: &anyhow::Error) -> TraceSession {
+fn header_only_fallback(err: &anyhow::Error) -> TraceSession {
     let mut session = TraceSession::empty();
     session.source_format = SourceFormat::RenderDoc;
-    session.metadata = CaptureMetadata {
-        driver: meta.renderdoc_version.clone(),
-        ..CaptureMetadata::default()
-    };
     session.warnings.push(format!(
         "RenderDoc replay unavailable ({err:#}). Showing header only; install RenderDoc or configure INSIGHTS_RENDERDOC_PYTHON for GPU timings."
     ));
@@ -212,6 +208,7 @@ mod tests {
 
         assert!(session.frames.is_empty());
         assert_eq!(session.end_ns, 0);
+        assert_eq!(session.metadata.driver, None);
         assert_eq!(session.warnings, vec![NO_TIMING_WARNING]);
         assert_eq!(session.tracks[0].slice_count(), 2);
         assert_eq!(session.tracks[0].lanes[0].slices[0].dur_ns, 0);
@@ -262,5 +259,40 @@ mod tests {
         assert_eq!(session.tracks[0].lanes[0].slices.len(), 2);
         assert_eq!(session.tracks[0].lanes[0].slices[0].dur_ns, 0);
         assert_eq!(session.tracks[0].lanes[0].slices[1].dur_ns, 450_000);
+    }
+
+    #[test]
+    fn deeply_nested_actions_convert_iteratively_without_stack_overflow() {
+        let depth_count = 4_000_u32;
+        let actions = (1..=depth_count)
+            .map(|eid| ReplayAction {
+                event: eid,
+                parent: (eid > 1).then_some(eid - 1),
+                name: format!("Marker {eid}"),
+                flags: "PushMarker".into(),
+                category: "Marker".into(),
+                draw_index_count: 0,
+                instances: 0,
+                dispatch: None,
+                gpu_ns: (eid == depth_count).then_some(1_000),
+                counters: BTreeMap::new(),
+            })
+            .collect();
+        let capture = ReplayCapture {
+            schema_version: REPLAY_SCHEMA_VERSION,
+            api: Some("Vulkan".into()),
+            gpu: None,
+            driver: None,
+            resolution: None,
+            timing_available: true,
+            counters: Vec::new(),
+            actions,
+        };
+        let header = scan_bytes(&sample_rdc_bytes()).unwrap();
+        let session = to_trace_session(&capture, &header);
+
+        assert_eq!(session.tracks[0].lanes.len(), depth_count as usize);
+        assert_eq!(session.tracks[0].lanes[0].slices[0].dur_ns, 1_000);
+        assert_eq!(session.end_ns, 1_000);
     }
 }

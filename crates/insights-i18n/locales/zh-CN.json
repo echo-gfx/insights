@@ -10,7 +10,6 @@
       "list_built_in_readers_and_optional": "列出内置读取器和可选本机工具，不启动工具",
       "list_or_look_up_events_in_a_trusted": "列出或查询可信 RenderDoc 抓包中的事件",
       "open_a_timeline_or_a_pair_of_traces": "在桌面工作台中打开单份录制或对比两份录制",
-      "renderdoc_capture_size_bytes_header": "RenderDoc 抓包 %{p0}\n大小 %{p1} 字节\n文件头版本 %{p2}\nRenderDoc 版本 %{p3}",
       "save_a_directory_of_related_captures": "为同一目录内的录制保存 insights.manifest.json 清单",
       "show_how_linked_evidence_maps_to_the": "查看附件与主时间线的关联",
       "unknown": "未知"
@@ -112,7 +111,6 @@
     "qrenderdoc_fallback": "qrenderdoc 兜底",
     "regression": "变慢",
     "regressions": "回归分析",
-    "renderdoc_header_only_open_in": "仅读取了 RenderDoc 文件头。请在 RenderDoc 中重放或关联带计时的录制。",
     "renderdoc_replay_no_timing_warning": "当前驱动不支持 RenderDoc GPU 计时，所有事件耗时为 0 ns（动作层级、调用计数、通用计数器与 EID 定位仍可用）。",
     "renderdoc_replay_sequential_warning": "RenderDoc 重放耗时按事件号顺序拼接，不反映硬件队列并发重叠。",
     "renderdoc_ui_could_not_verify_event": "RenderDoc 无法验证所选事件",

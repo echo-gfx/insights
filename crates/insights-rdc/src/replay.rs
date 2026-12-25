@@ -133,7 +133,9 @@ fn default_schema_version() -> u32 {
 pub fn backend_status() -> BackendStatus {
     let configured_python = discover(ToolKind::RenderDocPython).map(|t| t.executable);
     let python_configured = configured_python.is_some();
-    let probed_python = configured_python.clone().or_else(probe_path_python);
+    let probed_python = configured_python
+        .filter(|exe| python_has_renderdoc(exe))
+        .or_else(probe_path_python);
     let qrenderdoc = discover(ToolKind::RenderDoc).map(|t| t.executable);
     let active = if let Some(exe) = probed_python.clone() {
         Some(ReplayBackend::Python { executable: exe })
@@ -153,7 +155,7 @@ pub fn backend_status() -> BackendStatus {
 
 /// Discover the best available RenderDoc replay backend:
 /// 1. Explicit `--python` override
-/// 2. Configured `INSIGHTS_RENDERDOC_PYTHON` (env var or saved Settings override)
+/// 2. Configured `INSIGHTS_RENDERDOC_PYTHON` (env var or saved Settings override) that can `import renderdoc`
 /// 3. Auto-probed Python on `PATH` that can `import renderdoc`
 /// 4. Installed official `qrenderdoc` (`INSIGHTS_QRENDERDOC` / Settings / `PATH` / standard install dirs)
 pub fn discover_backend(explicit_python: Option<&Path>) -> Result<Option<ReplayBackend>> {
@@ -166,7 +168,9 @@ pub fn discover_backend(explicit_python: Option<&Path>) -> Result<Option<ReplayB
             executable: exe.to_path_buf(),
         }));
     }
-    if let Some(tool) = discover(ToolKind::RenderDocPython) {
+    if let Some(tool) = discover(ToolKind::RenderDocPython)
+        && python_has_renderdoc(&tool.executable)
+    {
         return Ok(Some(ReplayBackend::Python {
             executable: tool.executable,
         }));
@@ -242,10 +246,11 @@ pub fn replay_with_options(
     options: &ReplayOptions,
 ) -> Result<(ReplayCapture, HeaderFingerprint)> {
     let fingerprint = fingerprint_path(path)?;
-    let can_cache = options.use_cache && options.event.is_none() && options.include_timings;
-    let key = can_cache.then(|| cache::cache_key(path, &fingerprint, options.include_counters));
+    let cacheable = options.event.is_none() && options.include_timings;
+    let key = cacheable.then(|| cache::cache_key(path, &fingerprint, options.include_counters));
 
-    if let Some(ref k) = key
+    if options.use_cache
+        && let Some(ref k) = key
         && let Some(cached) = cache::load(k)
     {
         return Ok((cached, fingerprint));
@@ -315,16 +320,46 @@ fn run_backend(
         .spawn()
         .with_context(|| format!("failed to launch {} replay backend", backend.label()))?;
 
+    // Drain stderr continuously on a background thread so verbose Qt/RenderDoc
+    // logging cannot fill the OS pipe buffer and deadlock the child process.
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            const MAX_STDERR_BYTES: usize = 64 * 1024;
+            let mut captured = Vec::new();
+            let mut chunk = [0_u8; 8192];
+            let mut truncated = false;
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let remaining = MAX_STDERR_BYTES.saturating_sub(captured.len());
+                        if remaining > 0 {
+                            let take = n.min(remaining);
+                            captured.extend_from_slice(&chunk[..take]);
+                            if take < n {
+                                truncated = true;
+                            }
+                        } else {
+                            truncated = true;
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            let mut text = String::from_utf8_lossy(&captured).into_owned();
+            if truncated {
+                text.push_str("\n... [stderr truncated]");
+            }
+            text
+        })
+    });
+
     let status = wait_with_timeout(&mut child, options.timeout, &out_path)?;
 
-    let stderr_text = child
-        .stderr
-        .take()
-        .and_then(|mut s| {
-            let mut buf = String::new();
-            std::io::Read::read_to_string(&mut s, &mut buf).ok()?;
-            Some(buf)
-        })
+    let stderr_text = stderr_handle
+        .and_then(|handle| handle.join().ok())
         .unwrap_or_default();
 
     if out_path.is_file() {

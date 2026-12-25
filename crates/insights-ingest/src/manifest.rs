@@ -630,4 +630,52 @@ mod tests {
         assert!(!ManifestIngestor.can_ingest(Path::new("package.json")));
         assert!(!ManifestIngestor.can_ingest(Path::new("themes/echo.json")));
     }
+
+    #[test]
+    fn primary_rdc_fallback_merges_with_manifest_driver_without_conflict() {
+        let root = tempfile::tempdir().unwrap();
+        let rdc_path = root.path().join("capture.rdc");
+        let mut bytes = b"RDOC\0\0\0\0".to_vec();
+        bytes.extend_from_slice(&0x0102_u32.to_le_bytes());
+        bytes.extend_from_slice(&32_u32.to_le_bytes());
+        let mut version = [0_u8; 16];
+        version[..5].copy_from_slice(b"v1.34");
+        bytes.extend_from_slice(&version);
+        fs::write(&rdc_path, bytes).unwrap();
+
+        let manifest_path = root.path().join(MANIFEST_FILE_NAME);
+        fs::write(
+            &manifest_path,
+            r#"{
+                "schema_version": 1,
+                "name": "rdc-with-driver",
+                "metadata": { "driver": "Mesa 24.2.0" },
+                "assets": [{ "kind": "rdc", "path": "capture.rdc", "primary": true }]
+            }"#,
+        )
+        .unwrap();
+
+        let manifest = load(&manifest_path).unwrap();
+        let fallback_reader =
+            |p: &Path, _kind: ManifestAssetKind, _cols: &crate::tabular::Columns| {
+                insights_rdc::open_session(
+                    p,
+                    &insights_rdc::ReplayOptions {
+                        python: Some(PathBuf::from("/nonexistent/insights-python")),
+                        use_cache: false,
+                        ..insights_rdc::ReplayOptions::default()
+                    },
+                )
+            };
+        let bundle = assemble_with(&manifest_path, manifest, &fallback_reader).unwrap();
+        assert_eq!(bundle.metadata.driver.as_deref(), Some("Mesa 24.2.0"));
+        assert_eq!(
+            bundle
+                .primary
+                .rdc_metadata
+                .as_ref()
+                .and_then(|m| m.renderdoc_version.as_deref()),
+            Some("v1.34")
+        );
+    }
 }

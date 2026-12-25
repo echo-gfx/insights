@@ -10,7 +10,6 @@
       "list_built_in_readers_and_optional": "List built-in readers and optional local tools, without launching any",
       "list_or_look_up_events_in_a_trusted": "List or look up events in a trusted RenderDoc capture",
       "open_a_timeline_or_a_pair_of_traces": "Open a timeline or a pair of traces in the desktop workbench",
-      "renderdoc_capture_size_bytes_header": "RenderDoc capture: %{p0}\nSize: %{p1} bytes\nHeader version: %{p2}\nRenderDoc version: %{p3}",
       "save_a_directory_of_related_captures": "Save a directory of related captures as insights.manifest.json",
       "show_how_linked_evidence_maps_to_the": "Show how linked evidence maps to the primary trace",
       "unknown": "unknown"
@@ -112,7 +111,6 @@
     "qrenderdoc_fallback": "qrenderdoc fallback",
     "regression": "Regression",
     "regressions": "Regressions",
-    "renderdoc_header_only_open_in": "RenderDoc header only. Open in RenderDoc for replay, or link to a timed capture.",
     "renderdoc_replay_no_timing_warning": "RenderDoc replay succeeded without GPU timing support on this driver; durations are 0 ns (action hierarchy, counts, counters, and EID lookup remain available).",
     "renderdoc_replay_sequential_warning": "RenderDoc replay durations are laid out sequentially by event ID and do not reflect hardware queue overlap.",
     "renderdoc_ui_could_not_verify_event": "RenderDoc UI could not verify event selection",

@@ -15,7 +15,7 @@ pub const SEQUENTIAL_TIMING_WARNING: &str = "RenderDoc replay durations are laid
 pub const NO_TIMING_WARNING: &str = "RenderDoc replay succeeded without GPU timing support on this driver; durations are 0 ns (action hierarchy, counts, counters, and EID lookup remain available).";
 
 /// Convert a [`ReplayCapture`] into an honest [`TraceSession`].
-pub fn to_trace_session(capture: &ReplayCapture, header: &RdcMetadata) -> TraceSession {
+pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> TraceSession {
     let mut strings = StringInterner::default();
     let mut lane_slices: Vec<Vec<Slice>> = Vec::new();
     let mut correlations: Vec<SliceCorrelation> = Vec::with_capacity(capture.actions.len());
@@ -46,145 +46,132 @@ pub fn to_trace_session(capture: &ReplayCapture, header: &RdcMetadata) -> TraceS
         counter_samples.entry(def.name.clone()).or_default();
     }
 
-    let mut cursor_ns: u64 = 0;
-    let mut visited = HashSet::with_capacity(capture.actions.len());
-
-    #[allow(clippy::too_many_arguments)]
-    fn visit(
-        idx: usize,
-        depth: u16,
-        capture: &ReplayCapture,
-        children: &HashMap<u32, Vec<usize>>,
-        visited: &mut HashSet<usize>,
-        cursor_ns: &mut u64,
-        strings: &mut StringInterner,
-        lane_slices: &mut Vec<Vec<Slice>>,
-        correlations: &mut Vec<SliceCorrelation>,
-        annotations: &mut Vec<SliceAnnotation>,
-        counter_samples: &mut BTreeMap<String, Vec<CounterSample>>,
-    ) {
-        if !visited.insert(idx) {
-            return;
-        }
-        let action = &capture.actions[idx];
-        let start_ns = *cursor_ns;
-
-        let depth_usize = depth as usize;
-        if depth_usize >= lane_slices.len() {
-            lane_slices.resize_with(depth_usize + 1, Vec::new);
-        }
-        let slice_slot = lane_slices[depth_usize].len();
-
-        let name_id = strings.intern(&action.name);
-        let category = if action.category.is_empty() {
-            "Action"
-        } else {
-            action.category.as_str()
-        };
-        let category_id = strings.intern(category);
-
-        // Push directly onto the exact tree depth lane so 0 ns siblings never spill
-        // under a following positive-duration sibling.
-        lane_slices[depth_usize].push(Slice {
-            start_ns,
-            dur_ns: 0,
-            name_id,
-            category_id,
-        });
-        if let Ok(slice_index) = u32::try_from(slice_slot) {
-            correlations.push(SliceCorrelation {
-                depth,
-                slice_index,
-                key: u64::from(action.event),
-            });
-            for ann in build_annotations(action, strings) {
-                annotations.push(SliceAnnotation {
-                    depth,
-                    slice_index,
-                    key_id: ann.key_id,
-                    value: ann.value,
-                });
-            }
-        }
-
-        let own_gpu_ns = if capture.timing_available {
-            action.gpu_ns.unwrap_or(0)
-        } else {
-            0
-        };
-
-        if let Some(child_indices) = children.get(&action.event) {
-            let next_depth = depth.saturating_add(1);
-            for &child_idx in child_indices {
-                visit(
-                    child_idx,
-                    next_depth,
-                    capture,
-                    children,
-                    visited,
-                    cursor_ns,
-                    strings,
-                    lane_slices,
-                    correlations,
-                    annotations,
-                    counter_samples,
-                );
-            }
-            let children_span = cursor_ns.saturating_sub(start_ns);
-            let dur_ns = children_span.max(own_gpu_ns);
-            lane_slices[depth_usize][slice_slot].dur_ns = dur_ns;
-            *cursor_ns = start_ns.saturating_add(dur_ns);
-        } else {
-            lane_slices[depth_usize][slice_slot].dur_ns = own_gpu_ns;
-            *cursor_ns = start_ns.saturating_add(own_gpu_ns);
-        }
-
-        for (cname, &val) in &action.counters {
-            if val.is_finite() {
-                counter_samples
-                    .entry(cname.clone())
-                    .or_default()
-                    .push(CounterSample {
-                        timestamp_ns: start_ns,
-                        value: val,
-                    });
-            }
-        }
+    enum WalkStep {
+        Enter {
+            idx: usize,
+            depth: u16,
+        },
+        Exit {
+            idx: usize,
+            depth_usize: usize,
+            slice_slot: usize,
+            start_ns: u64,
+        },
     }
 
+    let mut cursor_ns: u64 = 0;
+    let mut visited = HashSet::with_capacity(capture.actions.len());
+    let mut stack: Vec<WalkStep> = Vec::with_capacity(capture.actions.len());
+
+    let mut run_dfs = |start_idx: usize| {
+        stack.push(WalkStep::Enter {
+            idx: start_idx,
+            depth: 0,
+        });
+        while let Some(step) = stack.pop() {
+            match step {
+                WalkStep::Enter { idx, depth } => {
+                    if !visited.insert(idx) {
+                        continue;
+                    }
+                    let action = &capture.actions[idx];
+                    let start_ns = cursor_ns;
+
+                    let depth_usize = depth as usize;
+                    if depth_usize >= lane_slices.len() {
+                        lane_slices.resize_with(depth_usize + 1, Vec::new);
+                    }
+                    let slice_slot = lane_slices[depth_usize].len();
+
+                    let name_id = strings.intern(&action.name);
+                    let category = if action.category.is_empty() {
+                        "Action"
+                    } else {
+                        action.category.as_str()
+                    };
+                    let category_id = strings.intern(category);
+
+                    // Push directly onto the exact tree depth lane so 0 ns siblings never spill
+                    // under a following positive-duration sibling.
+                    lane_slices[depth_usize].push(Slice {
+                        start_ns,
+                        dur_ns: 0,
+                        name_id,
+                        category_id,
+                    });
+                    if let Ok(slice_index) = u32::try_from(slice_slot) {
+                        correlations.push(SliceCorrelation {
+                            depth,
+                            slice_index,
+                            key: u64::from(action.event),
+                        });
+                        for ann in build_annotations(action, &mut strings) {
+                            annotations.push(SliceAnnotation {
+                                depth,
+                                slice_index,
+                                key_id: ann.key_id,
+                                value: ann.value,
+                            });
+                        }
+                    }
+
+                    stack.push(WalkStep::Exit {
+                        idx,
+                        depth_usize,
+                        slice_slot,
+                        start_ns,
+                    });
+
+                    if let Some(child_indices) = children.get(&action.event) {
+                        let next_depth = depth.saturating_add(1);
+                        for &child_idx in child_indices.iter().rev() {
+                            stack.push(WalkStep::Enter {
+                                idx: child_idx,
+                                depth: next_depth,
+                            });
+                        }
+                    }
+                }
+                WalkStep::Exit {
+                    idx,
+                    depth_usize,
+                    slice_slot,
+                    start_ns,
+                } => {
+                    let action = &capture.actions[idx];
+                    let own_gpu_ns = if capture.timing_available {
+                        action.gpu_ns.unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let children_span = cursor_ns.saturating_sub(start_ns);
+                    let dur_ns = children_span.max(own_gpu_ns);
+                    lane_slices[depth_usize][slice_slot].dur_ns = dur_ns;
+                    cursor_ns = start_ns.saturating_add(dur_ns);
+
+                    for (cname, &val) in &action.counters {
+                        if val.is_finite() {
+                            counter_samples
+                                .entry(cname.clone())
+                                .or_default()
+                                .push(CounterSample {
+                                    timestamp_ns: start_ns,
+                                    value: val,
+                                });
+                        }
+                    }
+                }
+            }
+        }
+    };
+
     for root_idx in roots {
-        visit(
-            root_idx,
-            0,
-            capture,
-            &children,
-            &mut visited,
-            &mut cursor_ns,
-            &mut strings,
-            &mut lane_slices,
-            &mut correlations,
-            &mut annotations,
-            &mut counter_samples,
-        );
+        run_dfs(root_idx);
     }
 
     // Visit any cyclic or disconnected nodes defensively so no action is dropped.
     for idx in 0..capture.actions.len() {
-        if !visited.contains(&idx) {
-            visit(
-                idx,
-                0,
-                capture,
-                &children,
-                &mut visited,
-                &mut cursor_ns,
-                &mut strings,
-                &mut lane_slices,
-                &mut correlations,
-                &mut annotations,
-                &mut counter_samples,
-            );
-        }
+        run_dfs(idx);
     }
 
     correlations.sort_unstable_by_key(|entry| (entry.depth, entry.slice_index));
@@ -247,10 +234,7 @@ pub fn to_trace_session(capture: &ReplayCapture, header: &RdcMetadata) -> TraceS
     let metadata = CaptureMetadata {
         backend: capture.api.clone(),
         gpu: capture.gpu.clone(),
-        driver: capture
-            .driver
-            .clone()
-            .or_else(|| header.renderdoc_version.clone()),
+        driver: capture.driver.clone(),
         resolution: capture.resolution.clone(),
         capture_mode: Some("renderdoc_replay".to_owned()),
         frame_source: capture

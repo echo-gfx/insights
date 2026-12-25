@@ -1,9 +1,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use insights_model::{AnnotationValue, SourceFormat};
-use insights_rdc::{NO_TIMING_WARNING, ReplayOptions, SEQUENTIAL_TIMING_WARNING, open_session};
+use insights_rdc::{
+    NO_TIMING_WARNING, ReplayBackend, ReplayOptions, SEQUENTIAL_TIMING_WARNING, discover_backend,
+    open_session,
+};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -39,6 +43,7 @@ const FAKE_RENDERDOC_TIMED: &str = r#"
 from pathlib import Path
 from types import SimpleNamespace as Data
 import os
+import sys
 
 ResultCode = Data(Succeeded=0)
 GlobalEnvironment = ReplayOptions = Data
@@ -48,6 +53,10 @@ CompType = Data(Float=1, UInt=2, SInt=3)
 TextureCategory = Data(SwapBuffer=1, ColorTarget=2)
 
 def InitialiseReplay(*args):
+    stderr_bytes = int(os.environ.get("FAKE_STDERR_BYTES", "0"))
+    if stderr_bytes > 0:
+        sys.stderr.write("x" * stderr_bytes)
+        sys.stderr.flush()
     counter_file = os.environ.get("FAKE_REPLAY_LOG")
     if counter_file:
         with open(counter_file, "a", encoding="utf-8") as f:
@@ -181,6 +190,7 @@ fn python_backend_extracts_timings_counters_caches_and_honors_no_cache() {
     assert_eq!(session.frames.len(), 1);
     assert_eq!(session.frames[0].duration_ns(), 3_500_000);
     assert_eq!(session.metadata.backend.as_deref(), Some("Vulkan"));
+    assert_eq!(session.metadata.driver, None);
     assert_eq!(session.metadata.resolution.as_deref(), Some("2560x1440"));
     assert_eq!(session.warnings, vec![SEQUENTIAL_TIMING_WARNING]);
     assert_eq!(session.counters.len(), 1);
@@ -258,6 +268,7 @@ fn untimed_driver_keeps_zero_durations_and_unsupported_capture_degrades_graceful
         };
         let session = open_session(&rdc_path, &opts).unwrap();
         assert_eq!(session.source_format, SourceFormat::RenderDoc);
+        assert_eq!(session.metadata.driver, None);
         assert!(session.tracks.is_empty());
         assert!(session.frames.is_empty());
         assert!(
@@ -328,4 +339,145 @@ runpy.run_path(sys.argv[2])
     assert_eq!(session.frames.len(), 1);
     assert_eq!(session.frames[0].duration_ns(), 3_500_000);
     assert_eq!(session.tracks[0].slice_count(), 3);
+}
+
+#[test]
+fn heavy_stderr_output_does_not_deadlock_replay() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let Some(python) = find_python() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().join("cache");
+    let rdc_path = dir.path().join("noisy.rdc");
+    write_dummy_rdc(&rdc_path);
+    fs::write(dir.path().join("renderdoc.py"), FAKE_RENDERDOC_TIMED).unwrap();
+
+    // Emit well over the 64 KiB Linux pipe buffer to verify continuous stderr draining.
+    let _env = EnvGuard::set(&[
+        ("PYTHONPATH", Some(dir.path().to_str().unwrap())),
+        ("INSIGHTS_RDC_CACHE_DIR", Some(cache_dir.to_str().unwrap())),
+        ("FAKE_STDERR_BYTES", Some("262144")),
+        ("FAKE_NO_TIMING", None),
+        ("FAKE_UNSUPPORTED", None),
+    ]);
+
+    let opts = ReplayOptions {
+        python: Some(python),
+        use_cache: false,
+        timeout: Duration::from_secs(10),
+        ..ReplayOptions::default()
+    };
+    let session = open_session(&rdc_path, &opts).unwrap();
+    assert_eq!(session.frames.len(), 1);
+    assert_eq!(session.frames[0].duration_ns(), 3_500_000);
+}
+
+#[test]
+fn no_cache_re_replay_refreshes_stale_disk_cache() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let Some(python) = find_python() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().join("cache");
+    let rdc_path = dir.path().join("refresh.rdc");
+    let log_path = dir.path().join("runs.log");
+    write_dummy_rdc(&rdc_path);
+    fs::write(dir.path().join("renderdoc.py"), FAKE_RENDERDOC_TIMED).unwrap();
+
+    let opts = ReplayOptions {
+        python: Some(python),
+        use_cache: true,
+        ..ReplayOptions::default()
+    };
+
+    // 1. Seed cache with an untimed replay result.
+    {
+        let _env = EnvGuard::set(&[
+            ("PYTHONPATH", Some(dir.path().to_str().unwrap())),
+            ("INSIGHTS_RDC_CACHE_DIR", Some(cache_dir.to_str().unwrap())),
+            ("FAKE_REPLAY_LOG", Some(log_path.to_str().unwrap())),
+            ("FAKE_NO_TIMING", Some("1")),
+            ("FAKE_UNSUPPORTED", None),
+            ("FAKE_STDERR_BYTES", None),
+        ]);
+        let seeded = open_session(&rdc_path, &opts).unwrap();
+        assert!(seeded.frames.is_empty());
+        assert_eq!(fs::read_to_string(&log_path).unwrap().lines().count(), 1);
+    }
+
+    // 2. Normal cached open still sees the stale untimed entry; `use_cache: false`
+    //    forces a fresh replay AND writes the refreshed result back to disk.
+    {
+        let _env = EnvGuard::set(&[
+            ("PYTHONPATH", Some(dir.path().to_str().unwrap())),
+            ("INSIGHTS_RDC_CACHE_DIR", Some(cache_dir.to_str().unwrap())),
+            ("FAKE_REPLAY_LOG", Some(log_path.to_str().unwrap())),
+            ("FAKE_NO_TIMING", None),
+            ("FAKE_UNSUPPORTED", None),
+            ("FAKE_STDERR_BYTES", None),
+        ]);
+        let stale = open_session(&rdc_path, &opts).unwrap();
+        assert!(stale.frames.is_empty());
+        assert_eq!(fs::read_to_string(&log_path).unwrap().lines().count(), 1);
+
+        let refresh_opts = ReplayOptions {
+            use_cache: false,
+            ..opts.clone()
+        };
+        let refreshed = open_session(&rdc_path, &refresh_opts).unwrap();
+        assert_eq!(refreshed.frames.len(), 1);
+        assert_eq!(refreshed.frames[0].duration_ns(), 3_500_000);
+        assert_eq!(fs::read_to_string(&log_path).unwrap().lines().count(), 2);
+
+        // 3. Subsequent cached open returns the updated entry without re-running Python.
+        let reloaded = open_session(&rdc_path, &opts).unwrap();
+        assert_eq!(reloaded.frames.len(), 1);
+        assert_eq!(reloaded.frames[0].duration_ns(), 3_500_000);
+        assert_eq!(fs::read_to_string(&log_path).unwrap().lines().count(), 2);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn misconfigured_python_without_renderdoc_falls_back_to_qrenderdoc() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _lock = ENV_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let empty_bin = dir.path().join("empty_bin");
+    fs::create_dir_all(&empty_bin).unwrap();
+
+    let fake_python = dir.path().join("fake_python");
+    fs::write(&fake_python, "#!/bin/sh\nexit 1\n").unwrap();
+    let mut py_perms = fs::metadata(&fake_python).unwrap().permissions();
+    py_perms.set_mode(0o755);
+    fs::set_permissions(&fake_python, py_perms).unwrap();
+
+    let fake_qrenderdoc = dir.path().join("qrenderdoc");
+    fs::write(&fake_qrenderdoc, "#!/bin/sh\nexit 0\n").unwrap();
+    let mut rd_perms = fs::metadata(&fake_qrenderdoc).unwrap().permissions();
+    rd_perms.set_mode(0o755);
+    fs::set_permissions(&fake_qrenderdoc, rd_perms).unwrap();
+
+    let _env = EnvGuard::set(&[
+        ("PATH", Some(empty_bin.to_str().unwrap())),
+        ("PYTHONPATH", None),
+        (
+            "INSIGHTS_RENDERDOC_PYTHON",
+            Some(fake_python.to_str().unwrap()),
+        ),
+        (
+            "INSIGHTS_QRENDERDOC",
+            Some(fake_qrenderdoc.to_str().unwrap()),
+        ),
+    ]);
+
+    assert_eq!(
+        discover_backend(None).unwrap(),
+        Some(ReplayBackend::QRenderDoc {
+            executable: fake_qrenderdoc
+        })
+    );
 }

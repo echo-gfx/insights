@@ -172,10 +172,9 @@ def _extract_resolution(rd, controller):
     return best
 
 
-def _extract_api_info(rd, controller, driver_hint=None):
+def _extract_api_info(rd, controller, api_hint=None):
     api = None
     gpu = None
-    driver = driver_hint
     if hasattr(controller, "GetAPIProperties"):
         try:
             props = controller.GetAPIProperties()
@@ -189,12 +188,14 @@ def _extract_api_info(rd, controller, driver_hint=None):
                     gpu = vname
         except Exception:
             pass
-    if driver is None and api is not None:
-        driver = api
-    return api, gpu, driver
+    if api is None and api_hint:
+        api = api_hint
+    # RenderDoc's CaptureFile.DriverName() reports the graphics API (e.g. Vulkan/D3D12),
+    # not the OS GPU driver version, so keep `driver` unset rather than conflating them.
+    return api, gpu, None
 
 
-def extract(rd, controller, request, driver_hint=None):
+def extract(rd, controller, request, api_hint=None):
     structured = controller.GetStructuredFile()
     action_flags_cls = getattr(rd, "ActionFlags", None)
     actions = []
@@ -222,7 +223,7 @@ def extract(rd, controller, request, driver_hint=None):
         if any(d > 0 for d in dispatch):
             entry["dispatch"] = dispatch
         actions.append(entry)
-        actions_by_eid[eid] = entry
+        actions_by_eid.setdefault(eid, entry)
         pending.extend((a, eid) for a in reversed(action.children))
 
     requested_event = request.get("event")
@@ -287,7 +288,7 @@ def extract(rd, controller, request, driver_hint=None):
                     elif res.counter in named_counters:
                         target.setdefault("counters", {})[named_counters[res.counter]] = val
 
-    api, gpu, driver = _extract_api_info(rd, controller, driver_hint)
+    api, gpu, driver = _extract_api_info(rd, controller, api_hint)
     resolution = _extract_resolution(rd, controller)
 
     if requested_event is not None:
@@ -328,10 +329,10 @@ def _open_and_extract(rd, capture_path, out_path, request):
         _check(rd, capture.OpenFile(capture_path, "", None))
         if not _local_replay_supported(rd, capture.LocalReplaySupport()):
             raise RuntimeError("Local replay unsupported for this capture")
-        driver_hint = capture.DriverName() if hasattr(capture, "DriverName") else None
+        api_hint = capture.DriverName() if hasattr(capture, "DriverName") else None
         result, controller = capture.OpenCapture(rd.ReplayOptions(), None)
         _check(rd, result)
-        payload = extract(rd, controller, request, driver_hint=driver_hint)
+        payload = extract(rd, controller, request, api_hint=api_hint)
         _write_atomic(out_path, payload)
         return True
     except Exception as exc:
