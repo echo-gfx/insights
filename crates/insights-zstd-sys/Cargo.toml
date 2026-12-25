@@ -6,4 +6,8 @@ license.workspace = true
 links = "insights_zstd"
 
 [build-dependencies]
-cc = "1"
+cc.workspace = true
+dunce.workspace = true
+
+[lints]
+workspace = true

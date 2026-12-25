@@ -6,11 +6,16 @@ license.workspace = true
 
 [dependencies]
 insights-ir.workspace = true
+rayon.workspace = true
+rustc-hash.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
 insights-ingest.workspace = true
 criterion = "0.8"
+
+[lints]
+workspace = true
 
 [[bench]]
 name = "timeline"

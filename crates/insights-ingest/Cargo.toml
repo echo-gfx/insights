@@ -5,16 +5,20 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-insights-tracy.workspace = true
-insights-rgp.workspace = true
-csv = "1.4"
-rusqlite = { version = "0.44", features = ["bundled", "load_extension"] }
 anyhow.workspace = true
+csv = "1.4"
 flate2.workspace = true
 insights-ir.workspace = true
+insights-rgp.workspace = true
+insights-tracy.workspace = true
 prost.workspace = true
+rayon.workspace = true
+rusqlite = { version = "0.44", features = ["bundled", "load_extension"] }
+rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 
-tempfile = "3"
+[lints]
+workspace = true

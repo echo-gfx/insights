@@ -11,7 +11,6 @@ use insights_ir::{
 use thiserror::Error;
 
 // Force Cargo to link the shared vendored Zstandard library required by TracyServer.
-#[allow(unused_imports)]
 use insights_zstd_sys as _;
 
 #[derive(Debug, Error)]
@@ -352,6 +351,43 @@ unsafe fn cstr_to_str<'a>(ptr: *const c_char) -> &'a str {
     unsafe { CStr::from_ptr(ptr) }.to_str().unwrap_or("")
 }
 
+fn path_to_cstring(path: &Path) -> Result<CString, TracyError> {
+    let path_str = path.to_string_lossy();
+    CString::new(path_str.as_ref()).map_err(|_| TracyError::InvalidPath(path_str.into_owned()))
+}
+
+fn ffi_parse_error(err_buf: &[c_char], fallback: impl FnOnce() -> String) -> TracyError {
+    // SAFETY: `err_buf` is zero-initialized and NUL-terminated by the C++ bridge.
+    let msg = unsafe { cstr_to_str(err_buf.as_ptr()) };
+    TracyError::ParseFailed(if msg.is_empty() {
+        fallback()
+    } else {
+        msg.to_owned()
+    })
+}
+
+fn push_source_annotation(
+    strings: &mut StringInterner,
+    anns: &mut Vec<RawAnnotation>,
+    file_str: &str,
+    line: u32,
+) {
+    if file_str.is_empty() {
+        return;
+    }
+    let k = strings.intern("source");
+    let loc = if line > 0 {
+        format!("{file_str}:{line}")
+    } else {
+        file_str.to_owned()
+    };
+    let v = strings.intern(loc);
+    anns.push(RawAnnotation {
+        key_id: k,
+        value: AnnotationValue::String(v),
+    });
+}
+
 unsafe extern "C" fn on_meta(ctx: *mut c_void, meta: *const InsightsTracySessionMeta) {
     if ctx.is_null() || meta.is_null() {
         return;
@@ -449,19 +485,7 @@ unsafe extern "C" fn on_cpu_zone(
             value: AnnotationValue::String(v),
         });
     }
-    if !file_str.is_empty() {
-        let k = collector.strings.intern("source");
-        let loc = if line > 0 {
-            format!("{file_str}:{line}")
-        } else {
-            file_str.to_owned()
-        };
-        let v = collector.strings.intern(loc);
-        anns.push(RawAnnotation {
-            key_id: k,
-            value: AnnotationValue::String(v),
-        });
-    }
+    push_source_annotation(&mut collector.strings, &mut anns, file_str, line);
 
     if let Some(track) = collector.current_cpu.as_mut() {
         let orig_idx = track.slices.len();
@@ -555,19 +579,7 @@ unsafe extern "C" fn on_gpu_zone(
     let category_id = collector.strings.intern("tracy.gpu");
 
     let mut anns = Vec::new();
-    if !file_str.is_empty() {
-        let k = collector.strings.intern("source");
-        let loc = if line > 0 {
-            format!("{file_str}:{line}")
-        } else {
-            file_str.to_owned()
-        };
-        let v = collector.strings.intern(loc);
-        anns.push(RawAnnotation {
-            key_id: k,
-            value: AnnotationValue::String(v),
-        });
-    }
+    push_source_annotation(&mut collector.strings, &mut anns, file_str, line);
 
     if let Some(track) = collector.current_gpu.as_mut() {
         let orig_idx = track.slices.len();
@@ -650,9 +662,7 @@ unsafe extern "C" fn on_plot_end(ctx: *mut c_void) {
 
 /// Parses a `.tracy` capture file on disk using upstream `tracy::Worker`.
 pub fn parse_file(path: &Path) -> Result<TraceSession, TracyError> {
-    let path_str = path.to_string_lossy();
-    let c_path = CString::new(path_str.as_ref())
-        .map_err(|_| TracyError::InvalidPath(path_str.into_owned()))?;
+    let c_path = path_to_cstring(path)?;
 
     let mut collector = Collector::new();
     let callbacks = InsightsTracyCallbacks {
@@ -680,11 +690,8 @@ pub fn parse_file(path: &Path) -> Result<TraceSession, TracyError> {
         )
     };
     if rc != 0 {
-        let msg = unsafe { cstr_to_str(err_buf.as_ptr()) };
-        return Err(TracyError::ParseFailed(if msg.is_empty() {
+        return Err(ffi_parse_error(&err_buf, || {
             format!("TracyWorker returned error code {rc}")
-        } else {
-            msg.to_owned()
         }));
     }
 
@@ -694,19 +701,14 @@ pub fn parse_file(path: &Path) -> Result<TraceSession, TracyError> {
 /// Writes a valid Zstd-compressed sample `.tracy` capture file using upstream `tracy::Worker`
 /// and `tracy::FileWrite` (intended for integration tests and CLI smoke tests).
 pub fn write_sample_file(path: &Path) -> Result<(), TracyError> {
-    let path_str = path.to_string_lossy();
-    let c_path = CString::new(path_str.as_ref())
-        .map_err(|_| TracyError::InvalidPath(path_str.into_owned()))?;
+    let c_path = path_to_cstring(path)?;
     let mut err_buf = [0 as c_char; 512];
     let rc = unsafe {
         insights_tracy_write_sample_file(c_path.as_ptr(), err_buf.as_mut_ptr(), err_buf.len())
     };
     if rc != 0 {
-        let msg = unsafe { cstr_to_str(err_buf.as_ptr()) };
-        return Err(TracyError::ParseFailed(if msg.is_empty() {
+        return Err(ffi_parse_error(&err_buf, || {
             format!("failed to write sample Tracy file (code {rc})")
-        } else {
-            msg.to_owned()
         }));
     }
     Ok(())

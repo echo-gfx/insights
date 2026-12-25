@@ -20,15 +20,33 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 anyhow = "1"
+cc = "1"
 clap = { version = "4", features = ["derive"] }
+dunce = "1"
 flate2 = "1"
+hashbrown = "0.17"
 prost = "0.14"
+rayon = "1"
+rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
 thiserror = "2"
+insights-bridge = { path = "crates/insights-bridge" }
 insights-i18n = { path = "crates/insights-i18n" }
 insights-ir = { path = "crates/insights-ir" }
 insights-ingest = { path = "crates/insights-ingest" }
 insights-query = { path = "crates/insights-query" }
-insights-tracy = { path = "crates/insights-tracy" }
 insights-rgp = { path = "crates/insights-rgp" }
+insights-tracy = { path = "crates/insights-tracy" }
+insights-ui = { path = "crates/insights-ui" }
+insights-zstd-sys = { path = "crates/insights-zstd-sys" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+inefficient_to_string = "warn"
+todo = "warn"
+unimplemented = "warn"

@@ -5,10 +5,14 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-insights-ir = { workspace = true }
-insights-zstd-sys = { path = "../insights-zstd-sys" }
-serde_json = { workspace = true }
-thiserror = { workspace = true }
+insights-ir.workspace = true
+insights-zstd-sys.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 
 [build-dependencies]
-cc = "1"
+cc.workspace = true
+dunce.workspace = true
+
+[lints]
+workspace = true

@@ -3400,6 +3400,8 @@ version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
+ "allocator-api2",
+ "equivalent",
  "foldhash",
 ]
 
@@ -3898,7 +3900,9 @@ dependencies = [
  "insights-rgp",
  "insights-tracy",
  "prost",
+ "rayon",
  "rusqlite",
+ "rustc-hash 2.1.5",
  "serde",
  "serde_json",
  "tempfile",
@@ -3909,6 +3913,8 @@ dependencies = [
 name = "insights-ir"
 version = "0.1.0"
 dependencies = [
+ "hashbrown 0.17.2",
+ "rustc-hash 2.1.5",
  "serde",
 ]
 
@@ -3919,6 +3925,8 @@ dependencies = [
  "criterion",
  "insights-ingest",
  "insights-ir",
+ "rayon",
+ "rustc-hash 2.1.5",
  "serde",
 ]
 
@@ -3927,6 +3935,7 @@ name = "insights-rgp"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "dunce",
  "insights-ir",
  "insights-zstd-sys",
  "serde_json",
@@ -3938,6 +3947,7 @@ name = "insights-tracy"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "dunce",
  "insights-ir",
  "insights-zstd-sys",
  "thiserror 2.0.24",
@@ -3956,6 +3966,7 @@ dependencies = [
  "insights-ir",
  "insights-query",
  "rfd",
+ "rustc-hash 2.1.5",
  "serde",
  "serde_json",
  "xxhash-rust",
@@ -3966,6 +3977,7 @@ name = "insights-zstd-sys"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "dunce",
 ]
 
 [[package]]

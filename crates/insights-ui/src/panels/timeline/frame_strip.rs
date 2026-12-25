@@ -41,27 +41,44 @@ fn frame_bar_color(dur_ns: u64, budget_ns: u64, theme: &Theme) -> Hsla {
     crate::palette::TimelinePalette::get(theme.is_dark()).frame[tier]
 }
 
+pub(super) struct FrameStripParams<'a> {
+    pub theme: &'a Theme,
+    pub session: &'a TraceSession,
+    pub frame_stats: &'a FrameSummaryStats,
+    pub gpu_bubbles: &'a GpuBubbleReport,
+    pub budget_ns: u64,
+    pub time_unit: TimeUnit,
+    pub label_width: f32,
+    pub window_label: &'a str,
+    pub measure_text: Option<&'a str>,
+    pub crosshair_rel_ns: Option<u64>,
+    pub collapsible_ids: &'a [u32],
+    pub any_expanded: bool,
+}
+
 impl TimelinePanel {
     /// Full-height frame duration histogram with target FPS budget line,
     /// click-to-zoom frame navigation, viewport-box dragging, brush selection,
     /// and docked timeline controls on the right edge.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn frame_strip(
         &self,
-        theme: &Theme,
-        session: &TraceSession,
-        frame_stats: &FrameSummaryStats,
-        gpu_bubbles: &GpuBubbleReport,
-        budget_ns: u64,
-        time_unit: TimeUnit,
-        label_width: f32,
-        window_label: &str,
-        measure_text: Option<&str>,
-        crosshair_rel_ns: Option<u64>,
-        collapsible_ids: &[u32],
-        any_expanded: bool,
+        params: FrameStripParams<'_>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let FrameStripParams {
+            theme,
+            session,
+            frame_stats,
+            gpu_bubbles,
+            budget_ns,
+            time_unit,
+            label_width,
+            window_label,
+            measure_text,
+            crosshair_rel_ns,
+            collapsible_ids,
+            any_expanded,
+        } = params;
         let dark = theme.is_dark();
         let world_start = self.viewport.world_start();
         let world_dur_u64 = self.viewport.world_duration().max(1);

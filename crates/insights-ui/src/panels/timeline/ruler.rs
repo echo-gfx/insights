@@ -24,22 +24,34 @@ pub(super) fn nice_step(range_ns: u64, width_px: f32) -> u64 {
     (base * 10.0) as u64
 }
 
+pub(super) struct RulerParams<'a> {
+    pub theme: &'a Theme,
+    pub ticks: &'a [(i128, f32)],
+    pub minor_ticks: &'a [f32],
+    pub frame_markers: &'a [(u64, f32)],
+    pub step_ns: u64,
+    pub origin: u64,
+    pub lane_width: f32,
+    pub track_count: usize,
+    pub label_width: f32,
+    pub time_unit: TimeUnit,
+}
+
 impl TimelinePanel {
     /// Time ticks and monospace labels aligned with the flamegraph lane column below.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn ruler(
-        &self,
-        theme: &Theme,
-        ticks: &[(i128, f32)],
-        minor_ticks: &[f32],
-        frame_markers: &[(u64, f32)],
-        step_ns: u64,
-        origin: u64,
-        lane_width: f32,
-        track_count: usize,
-        label_width: f32,
-        time_unit: TimeUnit,
-    ) -> impl IntoElement {
+    pub(super) fn ruler(&self, params: RulerParams<'_>) -> impl IntoElement {
+        let RulerParams {
+            theme,
+            ticks,
+            minor_ticks,
+            frame_markers,
+            step_ns,
+            origin,
+            lane_width,
+            track_count,
+            label_width,
+            time_unit,
+        } = params;
         div()
             .flex()
             .items_end()

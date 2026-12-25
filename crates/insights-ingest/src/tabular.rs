@@ -303,8 +303,16 @@ impl Stream {
                     TrackDomain::Cpu
                 }
             });
-            self.events
-                .zone(domain, track, name, "timing", start, end, None, vec![]);
+            self.events.zone(crate::events::ZoneRecord {
+                domain,
+                track,
+                name,
+                category: "timing",
+                start,
+                end,
+                key: None,
+                annotations: vec![],
+            });
         } else {
             let frame = l
                 .frame

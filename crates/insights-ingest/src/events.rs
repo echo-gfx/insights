@@ -18,6 +18,17 @@ pub(crate) struct Events {
     points: Vec<(String, u64, String, u8)>,
 }
 
+pub struct ZoneRecord<'a> {
+    pub domain: TrackDomain,
+    pub track: &'a str,
+    pub name: &'a str,
+    pub category: &'a str,
+    pub start: u64,
+    pub end: u64,
+    pub key: Option<u64>,
+    pub annotations: Vec<RawAnnotation>,
+}
+
 impl Events {
     pub fn new(source_format: SourceFormat) -> Self {
         Self {
@@ -83,34 +94,26 @@ impl Events {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn zone(
-        &mut self,
-        domain: TrackDomain,
-        track: &str,
-        name: &str,
-        category: &str,
-        start: u64,
-        end: u64,
-        key: Option<u64>,
-        annotations: Vec<RawAnnotation>,
-    ) {
-        if end <= start {
+    pub fn zone(&mut self, zone: ZoneRecord<'_>) {
+        if zone.end <= zone.start {
             return;
         }
-        self.record(start, end);
-        let lane = self.lanes.entry((domain, track.to_owned())).or_default();
+        self.record(zone.start, zone.end);
+        let lane = self
+            .lanes
+            .entry((zone.domain, zone.track.to_owned()))
+            .or_default();
         let i = lane.slices.len();
         lane.slices.push(RawSlice {
-            start_ns: start,
-            dur_ns: end - start,
+            start_ns: zone.start,
+            dur_ns: zone.end - zone.start,
             depth: 0,
-            name_id: self.session.strings.intern(name),
-            category_id: self.session.strings.intern(category),
-            correlation_key: key,
+            name_id: self.session.strings.intern(zone.name),
+            category_id: self.session.strings.intern(zone.category),
+            correlation_key: zone.key,
         });
         lane.annotations
-            .extend(annotations.into_iter().map(|ann| (i, ann)));
+            .extend(zone.annotations.into_iter().map(|ann| (i, ann)));
     }
 
     pub fn attach_flows(&mut self, points: Vec<(String, u64, String, u8)>) {

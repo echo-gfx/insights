@@ -19,9 +19,7 @@ const TRACY_SOURCES: &[&str] = &[
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let tracy_dir = manifest_dir
-        .join("../../third_party/tracy")
-        .canonicalize()
+    let tracy_dir = dunce::canonicalize(manifest_dir.join("../../third_party/tracy"))
         .expect("vendored third_party/tracy directory must exist");
     let zstd_include = PathBuf::from(
         env::var("DEP_INSIGHTS_ZSTD_INCLUDE")

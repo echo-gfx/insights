@@ -139,16 +139,16 @@ impl Parser {
                 } else {
                     // Ordinary instant markers must not reset the scene or split
                     // every sequence of consecutive over-budget frames.
-                    self.out.zone(
-                        TrackDomain::Other,
-                        &format!("{track}/instant"),
-                        &e.name,
-                        &e.cat,
+                    self.out.zone(crate::events::ZoneRecord {
+                        domain: TrackDomain::Other,
+                        track: &format!("{track}/instant"),
+                        name: &e.name,
+                        category: &e.cat,
                         start,
-                        start.saturating_add(1),
-                        None,
-                        vec![],
-                    );
+                        end: start.saturating_add(1),
+                        key: None,
+                        annotations: vec![],
+                    });
                 }
                 return Ok(());
             }
@@ -199,16 +199,16 @@ impl Parser {
                 });
             }
         }
-        self.out.zone(
+        self.out.zone(crate::events::ZoneRecord {
             domain,
-            &track,
-            &e.name,
-            &e.cat,
+            track: &track,
+            name: &e.name,
+            category: &e.cat,
             start,
             end,
             key,
             annotations,
-        );
+        });
         Ok(())
     }
 }

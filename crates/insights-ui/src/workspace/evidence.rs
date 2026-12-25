@@ -1,8 +1,10 @@
 //! Shared hand-off for the single inspector, both sides of Compare and the command palette.
 use super::*;
+use crate::session::format_duration;
+use crate::style;
 use gpui_kit::{
-    AnyElement, ClipboardItem, WeakEntity,
-    component::{WindowExt, input::Input},
+    AnyElement, ClipboardItem, FontWeight, WeakEntity,
+    component::{Sizable, WindowExt, button::ButtonVariants, input::Input},
 };
 use insights_bridge::{ToolAction, launch};
 use insights_i18n::{t, tf, tr};

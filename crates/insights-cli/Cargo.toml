@@ -15,17 +15,20 @@ ui-perf = ["gui", "insights-ui/ui-perf"]
 ui-inspector = ["gui", "insights-ui/ui-inspector"]
 
 [dependencies]
-insights-i18n.workspace = true
-insights-bridge = { path = "../insights-bridge" }
-base64 = "0.22"
 anyhow.workspace = true
+base64 = "0.22"
 clap.workspace = true
+insights-bridge.workspace = true
+insights-i18n.workspace = true
 insights-ingest.workspace = true
 insights-ir.workspace = true
 insights-query.workspace = true
-insights-ui = { path = "../insights-ui", optional = true }
+insights-ui = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true
+
+[lints]
+workspace = true

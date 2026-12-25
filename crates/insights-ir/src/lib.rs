@@ -1,8 +1,10 @@
 //! Shared, format-independent trace data structures.
 
-use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
+use hashbrown::HashTable;
+use rustc_hash::FxHasher;
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Centralized product identity used by the application and command-line interface.
@@ -22,12 +24,46 @@ impl Branding {
 pub type StringId = u32;
 pub type TrackId = u32;
 
+#[inline]
+fn hash_str(value: &str) -> u64 {
+    let mut hasher = FxHasher::default();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+#[inline]
+fn contains_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    let n = needle_lower.len();
+    if n == 0 {
+        return true;
+    }
+    if haystack.len() < n {
+        return false;
+    }
+    let first = needle_lower[0];
+    let limit = haystack.len() - n;
+    for i in 0..=limit {
+        if haystack[i].to_ascii_lowercase() == first
+            && haystack[i + 1..i + n]
+                .iter()
+                .zip(&needle_lower[1..])
+                .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Compact string table used by slices and tracks.
+///
+/// Stores each unique string once in `strings` and indexes it via a `hashbrown::HashTable<StringId>`
+/// with `FxHasher` to avoid duplicating string heap allocations.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct StringInterner {
     strings: Vec<String>,
     #[serde(skip)]
-    ids: HashMap<String, StringId>,
+    ids: HashTable<StringId>,
 }
 
 impl<'de> Deserialize<'de> for StringInterner {
@@ -36,11 +72,12 @@ impl<'de> Deserialize<'de> for StringInterner {
         D: Deserializer<'de>,
     {
         let strings = Vec::<String>::deserialize(deserializer)?;
-        let ids = strings
-            .iter()
-            .enumerate()
-            .map(|(index, value)| (value.clone(), index as StringId))
-            .collect();
+        let mut ids = HashTable::with_capacity(strings.len());
+        for (index, value) in strings.iter().enumerate() {
+            let id = index as StringId;
+            let hash = hash_str(value);
+            ids.insert_unique(hash, id, |&existing| hash_str(&strings[existing as usize]));
+        }
         Ok(Self { strings, ids })
     }
 }
@@ -48,24 +85,33 @@ impl<'de> Deserialize<'de> for StringInterner {
 impl StringInterner {
     pub fn intern(&mut self, value: impl AsRef<str>) -> StringId {
         let value = value.as_ref();
-        if let Some(&id) = self.ids.get(value) {
+        let hash = hash_str(value);
+        if let Some(&id) = self
+            .ids
+            .find(hash, |&id| self.strings[id as usize] == value)
+        {
             return id;
         }
 
         let id = self.strings.len() as StringId;
         self.strings.push(value.to_owned());
-        self.ids.insert(value.to_owned(), id);
+        let strings = &self.strings;
+        self.ids
+            .insert_unique(hash, id, |&existing| hash_str(&strings[existing as usize]));
         id
     }
 
+    #[inline]
     pub fn get(&self, id: StringId) -> Option<&str> {
         self.strings.get(id as usize).map(String::as_str)
     }
 
+    #[inline]
     pub fn len(&self) -> usize {
         self.strings.len()
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.strings.is_empty()
     }
@@ -74,14 +120,18 @@ impl StringInterner {
         if query_lower.is_empty() {
             return Vec::new();
         }
+        let query_ascii = query_lower.is_ascii();
+        let needle = query_lower.as_bytes();
         self.strings
             .iter()
             .enumerate()
             .filter_map(|(index, value)| {
-                value
-                    .to_lowercase()
-                    .contains(query_lower)
-                    .then_some(index as StringId)
+                let matched = if query_ascii && value.is_ascii() {
+                    contains_ascii_ignore_case(value.as_bytes(), needle)
+                } else {
+                    value.to_lowercase().contains(query_lower)
+                };
+                matched.then_some(index as StringId)
             })
             .collect()
     }
@@ -275,10 +325,12 @@ impl DepthLane {
         }
     }
 
+    #[inline]
     pub fn max_lod_level(&self) -> usize {
         self.lod_levels.len()
     }
 
+    #[inline]
     pub fn lod_block(&self, level: usize, block_index: usize) -> Option<LodBlock> {
         level
             .checked_sub(1)
@@ -288,6 +340,7 @@ impl DepthLane {
     }
 
     /// Returns the exact index range of slices overlapping `[start_ns, end_ns)` in O(log N).
+    #[inline]
     pub fn interval_range(&self, start_ns: u64, end_ns: u64) -> Range<usize> {
         if start_ns >= end_ns || self.slices.is_empty() {
             return 0..0;
@@ -295,8 +348,8 @@ impl DepthLane {
         let start = self
             .slices
             .partition_point(|slice| slice.end_ns() <= start_ns);
-        let end = self.slices.partition_point(|slice| slice.start_ns < end_ns);
-        start.min(end)..end
+        let end = start + self.slices[start..].partition_point(|slice| slice.start_ns < end_ns);
+        start..end
     }
 
     /// Finds the slice covering `timestamp_ns`, or the nearest slice within `tolerance_ns`, in O(log N).
@@ -450,9 +503,63 @@ impl Track {
         name_id: StringId,
         kind: TrackKind,
         parent_id: Option<TrackId>,
-        raw_slices: Vec<RawSlice>,
+        mut raw_slices: Vec<RawSlice>,
     ) -> Self {
-        Self::from_raw_slices_detailed(id, name_id, kind, parent_id, raw_slices, Vec::new()).0
+        let raw_order = |a: &RawSlice, b: &RawSlice| {
+            a.depth
+                .cmp(&b.depth)
+                .then_with(|| a.start_ns.cmp(&b.start_ns))
+                .then_with(|| b.dur_ns.cmp(&a.dur_ns))
+        };
+        if !raw_slices.is_sorted_by(|a, b| raw_order(a, b).is_le()) {
+            raw_slices.sort_unstable_by(raw_order);
+        }
+
+        let mut lane_slices: Vec<Vec<Slice>> = Vec::new();
+        let mut lane_ends: Vec<u64> = Vec::new();
+        let mut correlations = Vec::new();
+
+        for raw in raw_slices {
+            let mut target_depth = raw.depth as usize;
+            while target_depth < lane_ends.len() && lane_ends[target_depth] > raw.start_ns {
+                target_depth += 1;
+            }
+            if target_depth >= lane_slices.len() {
+                lane_slices.resize_with(target_depth + 1, Vec::new);
+                lane_ends.resize(target_depth + 1, 0);
+            }
+            let slice_index = lane_slices[target_depth].len();
+            let slice = Slice {
+                start_ns: raw.start_ns,
+                dur_ns: raw.dur_ns,
+                name_id: raw.name_id,
+                category_id: raw.category_id,
+            };
+            lane_ends[target_depth] = slice.end_ns();
+            lane_slices[target_depth].push(slice);
+            if let Some(key) = raw.correlation_key
+                && let (Ok(depth), Ok(index)) =
+                    (u16::try_from(target_depth), u32::try_from(slice_index))
+            {
+                correlations.push(SliceCorrelation {
+                    depth,
+                    slice_index: index,
+                    key,
+                });
+            }
+        }
+
+        correlations.sort_unstable_by_key(|entry| (entry.depth, entry.slice_index));
+        let lanes = lane_slices.into_iter().map(DepthLane::new).collect();
+        Self {
+            id,
+            name_id,
+            kind,
+            parent_id,
+            lanes,
+            correlations,
+            annotations: Vec::new(),
+        }
     }
 
     /// Builds a depth-partitioned track with optional sparse debug annotations, returning both
@@ -468,12 +575,15 @@ impl Track {
     ) -> (Self, Vec<(u16, u32)>) {
         let count = raw_slices.len();
         let mut indexed: Vec<(usize, RawSlice)> = raw_slices.into_iter().enumerate().collect();
-        indexed.sort_unstable_by(|(_, a), (_, b)| {
+        let indexed_order = |(_, a): &(usize, RawSlice), (_, b): &(usize, RawSlice)| {
             a.depth
                 .cmp(&b.depth)
                 .then_with(|| a.start_ns.cmp(&b.start_ns))
                 .then_with(|| b.dur_ns.cmp(&a.dur_ns))
-        });
+        };
+        if !indexed.is_sorted_by(|a, b| indexed_order(a, b).is_le()) {
+            indexed.sort_unstable_by(indexed_order);
+        }
 
         let mut lane_slices: Vec<Vec<Slice>> = Vec::new();
         let mut lane_ends: Vec<u64> = Vec::new();

@@ -1,6 +1,8 @@
 //! Keyboard-first access to workspace actions and layouts.
 use super::{docking::Preset, *};
+use crate::style;
 use WorkbenchCommand::*;
+use gpui_kit::component::Sizable;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem};
 use insights_i18n::{t, t_en};
 

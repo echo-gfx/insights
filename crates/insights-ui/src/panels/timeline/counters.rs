@@ -20,19 +20,31 @@ pub(super) struct CounterCache {
     key: (u64, u64, u32),
     lods: Vec<std::rc::Rc<insights_query::CounterLodResult>>,
 }
+pub(super) struct CountersParams<'a> {
+    pub theme: &'a Theme,
+    pub counters: &'a [CounterTrack],
+    pub visible_start: u64,
+    pub visible_end: u64,
+    pub width_px: u32,
+    pub label_width: f32,
+    pub crosshair_ns: Option<u64>,
+}
+
 impl TimelinePanel {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn counters(
         &self,
-        theme: &Theme,
-        counters: &[CounterTrack],
-        visible_start: u64,
-        visible_end: u64,
-        width_px: u32,
-        label_width: f32,
-        crosshair_ns: Option<u64>,
+        params: CountersParams<'_>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let CountersParams {
+            theme,
+            counters,
+            visible_start,
+            visible_end,
+            width_px,
+            label_width,
+            crosshair_ns,
+        } = params;
         let dark = theme.is_dark();
         let collapsed = self.counters_collapsed;
         let offset = self.viewport.project(visible_start as i128);

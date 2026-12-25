@@ -12,7 +12,6 @@ use insights_ir::{
 use thiserror::Error;
 
 // Force Cargo to link the shared vendored Zstandard library required by libamdrdf.
-#[allow(unused_imports)]
 use insights_zstd_sys as _;
 
 /// Synthetic fixture record layout for `QueueEvent` chunks (120 bytes, little-endian).
@@ -100,6 +99,21 @@ unsafe fn cstr_to_str<'a>(ptr: *const c_char) -> &'a str {
     unsafe { CStr::from_ptr(ptr) }.to_str().unwrap_or("")
 }
 
+fn path_to_cstring(path: &Path) -> Result<CString, RgpError> {
+    let path_str = path.to_string_lossy();
+    CString::new(path_str.as_ref()).map_err(|_| RgpError::InvalidPath(path_str.into_owned()))
+}
+
+fn ffi_parse_error(err_buf: &[c_char], fallback: impl FnOnce() -> String) -> RgpError {
+    // SAFETY: `err_buf` is zero-initialized and NUL-terminated by the C++ bridge.
+    let msg = unsafe { cstr_to_str(err_buf.as_ptr()) };
+    RgpError::ParseFailed(if msg.is_empty() {
+        fallback()
+    } else {
+        msg.to_owned()
+    })
+}
+
 unsafe extern "C" fn on_chunk(
     ctx: *mut c_void,
     identifier: *const c_char,
@@ -138,9 +152,7 @@ unsafe extern "C" fn on_chunk(
 
 /// Reads all chunks (transparently Zstd-decompressed by `libamdrdf`) from an `.rgp` RDF container.
 pub fn read_chunks(path: &Path) -> Result<Vec<RdfChunk>, RgpError> {
-    let path_str = path.to_string_lossy();
-    let c_path = CString::new(path_str.as_ref())
-        .map_err(|_| RgpError::InvalidPath(path_str.into_owned()))?;
+    let c_path = path_to_cstring(path)?;
 
     let mut chunks = Vec::new();
     let mut err_buf = [0 as c_char; 512];
@@ -154,11 +166,8 @@ pub fn read_chunks(path: &Path) -> Result<Vec<RdfChunk>, RgpError> {
         )
     };
     if rc != 0 {
-        let msg = unsafe { cstr_to_str(err_buf.as_ptr()) };
-        return Err(RgpError::ParseFailed(if msg.is_empty() {
+        return Err(ffi_parse_error(&err_buf, || {
             format!("libamdrdf returned error code {rc}")
-        } else {
-            msg.to_owned()
         }));
     }
     Ok(chunks)
@@ -166,9 +175,7 @@ pub fn read_chunks(path: &Path) -> Result<Vec<RdfChunk>, RgpError> {
 
 /// Writes an AMD RDF container file using upstream `libamdrdf`'s `rdf::ChunkFileWriter`.
 pub fn write_chunks(path: &Path, chunks: &[RdfWriteChunk<'_>]) -> Result<(), RgpError> {
-    let path_str = path.to_string_lossy();
-    let c_path = CString::new(path_str.as_ref())
-        .map_err(|_| RgpError::InvalidPath(path_str.into_owned()))?;
+    let c_path = path_to_cstring(path)?;
 
     let mut c_ids = Vec::with_capacity(chunks.len());
     for chunk in chunks {
@@ -211,11 +218,8 @@ pub fn write_chunks(path: &Path, chunks: &[RdfWriteChunk<'_>]) -> Result<(), Rgp
         )
     };
     if rc != 0 {
-        let msg = unsafe { cstr_to_str(err_buf.as_ptr()) };
-        return Err(RgpError::ParseFailed(if msg.is_empty() {
+        return Err(ffi_parse_error(&err_buf, || {
             format!("libamdrdf writer returned error code {rc}")
-        } else {
-            msg.to_owned()
         }));
     }
     Ok(())
@@ -251,8 +255,157 @@ struct PendingQueueTrack {
     annotations: Vec<(usize, RawAnnotation)>,
 }
 
+struct ChunkDecoder {
+    freq_hz: u64,
+    queue_names: BTreeMap<u32, String>,
+    queue_tracks: BTreeMap<u32, PendingQueueTrack>,
+    present_timestamps: Vec<u64>,
+    strings: StringInterner,
+    min_ts: u64,
+    max_ts: u64,
+    has_ts: bool,
+}
+
+impl ChunkDecoder {
+    fn new(freq_hz: u64, queue_names: BTreeMap<u32, String>) -> Self {
+        Self {
+            freq_hz,
+            queue_names,
+            queue_tracks: BTreeMap::new(),
+            present_timestamps: Vec::new(),
+            strings: StringInterner::default(),
+            min_ts: u64::MAX,
+            max_ts: 0,
+            has_ts: false,
+        }
+    }
+
+    fn note_range(&mut self, start_ns: u64, end_ns: u64) {
+        self.has_ts = true;
+        self.min_ts = self.min_ts.min(start_ns);
+        self.max_ts = self.max_ts.max(end_ns);
+    }
+
+    fn queue_track_mut(&mut self, queue_idx: u32) -> &mut PendingQueueTrack {
+        let queue_names = &self.queue_names;
+        self.queue_tracks.entry(queue_idx).or_insert_with(|| {
+            let name = queue_names
+                .get(&queue_idx)
+                .cloned()
+                .unwrap_or_else(|| format!("Graphics Queue #{queue_idx}"));
+            PendingQueueTrack {
+                name,
+                slices: Vec::new(),
+                annotations: Vec::new(),
+            }
+        })
+    }
+
+    fn parse_queue_events(&mut self, payload: &[u8]) {
+        for record in payload.as_chunks::<QUEUE_EVENT_RECORD_SIZE>().0 {
+            let event_type = read_u32_le(record, 0).unwrap_or(0);
+            let cb_id = read_u32_le(record, 4).unwrap_or(0);
+            let frame_index = read_u64_le(record, 8).unwrap_or(0);
+            let queue_idx = read_u32_le(record, 16).unwrap_or(0);
+            let _submit_sub_idx = read_u32_le(record, 20).unwrap_or(0);
+            let api_id = read_u64_le(record, 24).unwrap_or(0);
+            let _cpu_ts = read_u64_le(record, 32).unwrap_or(0);
+            let gpu_start_tick = read_u64_le(record, 40).unwrap_or(0);
+            let gpu_end_tick = read_u64_le(record, 48).unwrap_or(gpu_start_tick);
+            let custom_name = read_cstr_slice(&record[56..120]);
+
+            let start_ns = ticks_to_ns(gpu_start_tick, self.freq_hz);
+            let end_ns = ticks_to_ns(gpu_end_tick.max(gpu_start_tick), self.freq_hz);
+            self.note_range(start_ns, end_ns);
+
+            if event_type == 3 {
+                self.present_timestamps.push(end_ns);
+            }
+
+            let (kind_label, default_name) = match event_type {
+                0 => ("cmd_buf_submit", format!("CmdBufSubmit #{cb_id}")),
+                1 => ("signal_semaphore", "SignalSemaphore".to_owned()),
+                2 => ("wait_semaphore", "WaitSemaphore".to_owned()),
+                3 => ("present", format!("Present Frame {frame_index}")),
+                4 => ("render_pass", format!("RenderPass #{cb_id}")),
+                5 => ("barrier", "PipelineBarrier".to_owned()),
+                _ => ("queue_event", format!("QueueEvent #{event_type}")),
+            };
+            let slice_name = if !custom_name.is_empty() {
+                custom_name.to_owned()
+            } else {
+                default_name
+            };
+
+            let name_id = self.strings.intern(&slice_name);
+            let category_id = self.strings.intern("rgp.queue");
+            let kind_key = self.strings.intern("rgp.event_type");
+            let kind_val = self.strings.intern(kind_label);
+            let cb_key = self.strings.intern("rgp.cb_id");
+
+            let track = self.queue_track_mut(queue_idx);
+            let orig_idx = track.slices.len();
+            track.slices.push(RawSlice {
+                start_ns,
+                dur_ns: end_ns.saturating_sub(start_ns),
+                depth: 0,
+                name_id,
+                category_id,
+                correlation_key: (api_id != 0).then_some(api_id),
+            });
+            track.annotations.push((
+                orig_idx,
+                RawAnnotation {
+                    key_id: kind_key,
+                    value: AnnotationValue::String(kind_val),
+                },
+            ));
+            if cb_id != 0 {
+                track.annotations.push((
+                    orig_idx,
+                    RawAnnotation {
+                        key_id: cb_key,
+                        value: AnnotationValue::Uint(cb_id as u64),
+                    },
+                ));
+            }
+        }
+    }
+
+    fn parse_user_events(&mut self, payload: &[u8]) {
+        for record in payload.as_chunks::<USER_EVENT_RECORD_SIZE>().0 {
+            let queue_idx = read_u32_le(record, 0).unwrap_or(0);
+            let depth = read_u16_le(record, 4).unwrap_or(1);
+            let gpu_start_tick = read_u64_le(record, 8).unwrap_or(0);
+            let gpu_end_tick = read_u64_le(record, 16).unwrap_or(gpu_start_tick);
+            let marker_name = read_cstr_slice(&record[24..88]);
+            let api_id = read_u64_le(record, 88).unwrap_or(0);
+
+            let start_ns = ticks_to_ns(gpu_start_tick, self.freq_hz);
+            let end_ns = ticks_to_ns(gpu_end_tick.max(gpu_start_tick), self.freq_hz);
+            self.note_range(start_ns, end_ns);
+
+            let name_id = self.strings.intern(if marker_name.is_empty() {
+                "RGP Marker"
+            } else {
+                marker_name
+            });
+            let category_id = self.strings.intern("rgp.marker");
+
+            let track = self.queue_track_mut(queue_idx);
+            track.slices.push(RawSlice {
+                start_ns,
+                dur_ns: end_ns.saturating_sub(start_ns),
+                depth,
+                name_id,
+                category_id,
+                correlation_key: (api_id != 0).then_some(api_id),
+            });
+        }
+    }
+}
+
 fn decode_chunks(chunks: &[RdfChunk]) -> TraceSession {
-    let mut strings = StringInterner::default();
     let mut device = DeviceInfo {
         name: None,
         vendor: Some("AMD".to_owned()),
@@ -260,8 +413,6 @@ fn decode_chunks(chunks: &[RdfChunk]) -> TraceSession {
     };
     let mut gpu_timestamp_freq: u64 = 1_000_000_000;
     let mut queue_names: BTreeMap<u32, String> = BTreeMap::new();
-    let mut queue_tracks: BTreeMap<u32, PendingQueueTrack> = BTreeMap::new();
-    let mut present_timestamps: Vec<u64> = Vec::new();
     let mut sqtt_samples: Vec<CounterSample> = Vec::new();
     let mut clock_samples: Vec<CounterSample> = Vec::new();
 
@@ -289,38 +440,13 @@ fn decode_chunks(chunks: &[RdfChunk]) -> TraceSession {
         }
     }
 
-    let mut min_ts = u64::MAX;
-    let mut max_ts = 0_u64;
-    let mut has_ts = false;
+    let mut decoder = ChunkDecoder::new(gpu_timestamp_freq, queue_names);
 
     // Second pass: timeline events, markers, and SQTT buffer descriptors.
     for chunk in chunks {
         match chunk.identifier.as_str() {
-            "QueueEvent" => {
-                parse_queue_events(
-                    &chunk.payload,
-                    gpu_timestamp_freq,
-                    &queue_names,
-                    &mut queue_tracks,
-                    &mut present_timestamps,
-                    &mut strings,
-                    &mut min_ts,
-                    &mut max_ts,
-                    &mut has_ts,
-                );
-            }
-            "UserEvent" | "RgpMarker" => {
-                parse_user_events(
-                    &chunk.payload,
-                    gpu_timestamp_freq,
-                    &queue_names,
-                    &mut queue_tracks,
-                    &mut strings,
-                    &mut min_ts,
-                    &mut max_ts,
-                    &mut has_ts,
-                );
-            }
+            "QueueEvent" => decoder.parse_queue_events(&chunk.payload),
+            "UserEvent" | "RgpMarker" => decoder.parse_user_events(&chunk.payload),
             "SqttDesc" | "SqttData" | "SQTT" => {
                 let se_index = read_u32_le(&chunk.header, 0)
                     .or_else(|| u32::try_from(chunk.chunk_index).ok())
@@ -336,6 +462,17 @@ fn decode_chunks(chunks: &[RdfChunk]) -> TraceSession {
             _ => {}
         }
     }
+
+    let ChunkDecoder {
+        queue_names,
+        queue_tracks,
+        mut present_timestamps,
+        mut strings,
+        min_ts,
+        max_ts,
+        has_ts,
+        ..
+    } = decoder;
 
     let base_ts = if has_ts { min_ts } else { 0 };
     let mut tracks = Vec::new();
@@ -548,158 +685,6 @@ fn parse_queue_info(payload: &[u8], queue_names: &mut BTreeMap<u32, String>) {
             format!("{prefix} #{index}")
         };
         queue_names.insert(index, resolved);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn parse_queue_events(
-    payload: &[u8],
-    freq_hz: u64,
-    queue_names: &BTreeMap<u32, String>,
-    queue_tracks: &mut BTreeMap<u32, PendingQueueTrack>,
-    present_timestamps: &mut Vec<u64>,
-    strings: &mut StringInterner,
-    min_ts: &mut u64,
-    max_ts: &mut u64,
-    has_ts: &mut bool,
-) {
-    for record in payload.as_chunks::<QUEUE_EVENT_RECORD_SIZE>().0 {
-        let event_type = read_u32_le(record, 0).unwrap_or(0);
-        let cb_id = read_u32_le(record, 4).unwrap_or(0);
-        let frame_index = read_u64_le(record, 8).unwrap_or(0);
-        let queue_idx = read_u32_le(record, 16).unwrap_or(0);
-        let _submit_sub_idx = read_u32_le(record, 20).unwrap_or(0);
-        let api_id = read_u64_le(record, 24).unwrap_or(0);
-        let _cpu_ts = read_u64_le(record, 32).unwrap_or(0);
-        let gpu_start_tick = read_u64_le(record, 40).unwrap_or(0);
-        let gpu_end_tick = read_u64_le(record, 48).unwrap_or(gpu_start_tick);
-        let custom_name = read_cstr_slice(&record[56..120]);
-
-        let start_ns = ticks_to_ns(gpu_start_tick, freq_hz);
-        let end_ns = ticks_to_ns(gpu_end_tick.max(gpu_start_tick), freq_hz);
-
-        *has_ts = true;
-        *min_ts = (*min_ts).min(start_ns);
-        *max_ts = (*max_ts).max(end_ns);
-
-        if event_type == 3 {
-            present_timestamps.push(end_ns);
-        }
-
-        let (kind_label, default_name) = match event_type {
-            0 => ("cmd_buf_submit", format!("CmdBufSubmit #{cb_id}")),
-            1 => ("signal_semaphore", "SignalSemaphore".to_owned()),
-            2 => ("wait_semaphore", "WaitSemaphore".to_owned()),
-            3 => ("present", format!("Present Frame {frame_index}")),
-            4 => ("render_pass", format!("RenderPass #{cb_id}")),
-            5 => ("barrier", "PipelineBarrier".to_owned()),
-            _ => ("queue_event", format!("QueueEvent #{event_type}")),
-        };
-        let slice_name = if !custom_name.is_empty() {
-            custom_name.to_owned()
-        } else {
-            default_name
-        };
-
-        let name_id = strings.intern(&slice_name);
-        let category_id = strings.intern("rgp.queue");
-        let kind_key = strings.intern("rgp.event_type");
-        let kind_val = strings.intern(kind_label);
-        let cb_key = strings.intern("rgp.cb_id");
-
-        let track = queue_tracks.entry(queue_idx).or_insert_with(|| {
-            let name = queue_names
-                .get(&queue_idx)
-                .cloned()
-                .unwrap_or_else(|| format!("Graphics Queue #{queue_idx}"));
-            PendingQueueTrack {
-                name,
-                slices: Vec::new(),
-                annotations: Vec::new(),
-            }
-        });
-
-        let orig_idx = track.slices.len();
-        track.slices.push(RawSlice {
-            start_ns,
-            dur_ns: end_ns.saturating_sub(start_ns),
-            depth: 0,
-            name_id,
-            category_id,
-            correlation_key: (api_id != 0).then_some(api_id),
-        });
-        track.annotations.push((
-            orig_idx,
-            RawAnnotation {
-                key_id: kind_key,
-                value: AnnotationValue::String(kind_val),
-            },
-        ));
-        if cb_id != 0 {
-            track.annotations.push((
-                orig_idx,
-                RawAnnotation {
-                    key_id: cb_key,
-                    value: AnnotationValue::Uint(cb_id as u64),
-                },
-            ));
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn parse_user_events(
-    payload: &[u8],
-    freq_hz: u64,
-    queue_names: &BTreeMap<u32, String>,
-    queue_tracks: &mut BTreeMap<u32, PendingQueueTrack>,
-    strings: &mut StringInterner,
-    min_ts: &mut u64,
-    max_ts: &mut u64,
-    has_ts: &mut bool,
-) {
-    for record in payload.as_chunks::<USER_EVENT_RECORD_SIZE>().0 {
-        let queue_idx = read_u32_le(record, 0).unwrap_or(0);
-        let depth = read_u16_le(record, 4).unwrap_or(1);
-        let gpu_start_tick = read_u64_le(record, 8).unwrap_or(0);
-        let gpu_end_tick = read_u64_le(record, 16).unwrap_or(gpu_start_tick);
-        let marker_name = read_cstr_slice(&record[24..88]);
-        let api_id = read_u64_le(record, 88).unwrap_or(0);
-
-        let start_ns = ticks_to_ns(gpu_start_tick, freq_hz);
-        let end_ns = ticks_to_ns(gpu_end_tick.max(gpu_start_tick), freq_hz);
-
-        *has_ts = true;
-        *min_ts = (*min_ts).min(start_ns);
-        *max_ts = (*max_ts).max(end_ns);
-
-        let name_id = strings.intern(if marker_name.is_empty() {
-            "RGP Marker"
-        } else {
-            marker_name
-        });
-        let category_id = strings.intern("rgp.marker");
-
-        let track = queue_tracks.entry(queue_idx).or_insert_with(|| {
-            let name = queue_names
-                .get(&queue_idx)
-                .cloned()
-                .unwrap_or_else(|| format!("Graphics Queue #{queue_idx}"));
-            PendingQueueTrack {
-                name,
-                slices: Vec::new(),
-                annotations: Vec::new(),
-            }
-        });
-
-        track.slices.push(RawSlice {
-            start_ns,
-            dur_ns: end_ns.saturating_sub(start_ns),
-            depth,
-            name_id,
-            category_id,
-            correlation_key: (api_id != 0).then_some(api_id),
-        });
     }
 }
 

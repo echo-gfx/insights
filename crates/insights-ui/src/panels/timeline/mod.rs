@@ -458,15 +458,15 @@ impl Render for TimelinePanel {
             last_row,
         };
         if self.lod_cache.as_ref().is_none_or(|c| c.key != cache_key) {
-            let rows = self.lane_rows_window(
-                &session,
+            let rows = self.lane_rows_window(lanes::LaneWindowQuery {
+                session: &session,
                 row_plan,
-                visible_start,
-                visible_end,
-                data_width,
+                start: visible_start,
+                end: visible_end,
+                width_px: data_width,
                 first_row,
                 last_row,
-            );
+            });
             self.lod_cache = Some(CachedLaneRows {
                 key: cache_key,
                 rows,
@@ -739,66 +739,72 @@ impl Render for TimelinePanel {
             // Combined Frame Overview Strip + compact zoom/fit controls
             .when(has_frames, |this| {
                 this.child(self.frame_strip(
-                    &theme,
-                    &session,
-                    &frame_stats,
-                    &gpu_bubbles.report,
-                    budget_ns,
-                    time_unit,
-                    label_width,
-                    &window_label,
-                    measure_text.as_deref(),
-                    crosshair_ns.map(|ns| ns.saturating_sub(world_start)),
-                    &collapsible_ids,
-                    any_expanded,
+                    frame_strip::FrameStripParams {
+                        theme: &theme,
+                        session: &session,
+                        frame_stats: &frame_stats,
+                        gpu_bubbles: &gpu_bubbles.report,
+                        budget_ns,
+                        time_unit,
+                        label_width,
+                        window_label: &window_label,
+                        measure_text: measure_text.as_deref(),
+                        crosshair_rel_ns: crosshair_ns.map(|ns| ns.saturating_sub(world_start)),
+                        collapsible_ids: &collapsible_ids,
+                        any_expanded,
+                    },
                     cx,
                 ))
             })
             // Time ruler aligned with flamegraph canvas
-            .child(self.ruler(
-                &theme,
-                &ticks,
-                &minor_ticks,
-                &ruler_frame_markers,
-                step,
+            .child(self.ruler(ruler::RulerParams {
+                theme: &theme,
+                ticks: &ticks,
+                minor_ticks: &minor_ticks,
+                frame_markers: &ruler_frame_markers,
+                step_ns: step,
                 origin,
                 lane_width,
-                session.tracks.len(),
+                track_count: session.tracks.len(),
                 label_width,
                 time_unit,
-            ))
+            }))
             // Scrollable, virtualized unified track headers + multi-depth flamegraph canvas
             .child(self.lanes(
-                &session,
-                row_plan,
-                &cached.rows,
-                cached.total_rows,
-                first_row,
-                last_row,
-                &ticks,
-                lanes::LaneView {
-                    selection: selection.as_ref(),
-                    colors: &colors,
-                    search_active,
-                    selected_slice: selected_slice.as_ref(),
-                    gpu_bubbles: &gpu_bubbles,
-                    search_matching_ids: &search_matching_ids,
-                    label_width,
-                    time_unit,
-                    wheel_zoom,
+                lanes::LanesParams {
+                    session: &session,
+                    row_plan,
+                    rows: &cached.rows,
+                    total_rows: cached.total_rows,
+                    first_row,
+                    last_row,
+                    ticks: &ticks,
+                    view: lanes::LaneView {
+                        selection: selection.as_ref(),
+                        colors: &colors,
+                        search_active,
+                        selected_slice: selected_slice.as_ref(),
+                        gpu_bubbles: &gpu_bubbles,
+                        search_matching_ids: &search_matching_ids,
+                        label_width,
+                        time_unit,
+                        wheel_zoom,
+                    },
                 },
                 cx,
             ))
             // Collapsible counter curve tracks aligned to the lane axis
             .when(has_counters, |this| {
                 this.child(self.counters(
-                    &theme,
-                    &session.counters,
-                    visible_start,
-                    visible_end,
-                    data_width,
-                    label_width,
-                    crosshair_ns,
+                    counters::CountersParams {
+                        theme: &theme,
+                        counters: &session.counters,
+                        visible_start,
+                        visible_end,
+                        width_px: data_width,
+                        label_width,
+                        crosshair_ns,
+                    },
                     cx,
                 ))
             })

@@ -1,5 +1,8 @@
 //! Optional read-only adapters. Private capture formats stay in the vendor tools.
-use crate::{events::Events, manifest::ManifestAssetKind};
+use crate::{
+    events::{Events, ZoneRecord},
+    manifest::ManifestAssetKind,
+};
 use anyhow::{Context, Result, ensure};
 use insights_ir::{SourceFormat, TraceSession, TrackDomain};
 use rusqlite::{Connection, OpenFlags};
@@ -27,16 +30,16 @@ fn read_rows(
         let id = r
             .get::<_, Option<i64>>(4)?
             .and_then(|id| u64::try_from(id).ok());
-        events.zone(
+        events.zone(ZoneRecord {
             domain,
-            &format!("{table}/{lane}"),
-            &label,
-            table,
-            a as u64,
-            b as u64,
-            id,
-            vec![],
-        );
+            track: &format!("{table}/{lane}"),
+            name: &label,
+            category: table,
+            start: a as u64,
+            end: b as u64,
+            key: id,
+            annotations: vec![],
+        });
         count += 1;
     }
     Ok(count)

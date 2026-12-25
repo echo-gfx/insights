@@ -3,9 +3,7 @@ use std::path::PathBuf;
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let rdf_dir = manifest_dir
-        .join("../../third_party/libamdrdf/rdf")
-        .canonicalize()
+    let rdf_dir = dunce::canonicalize(manifest_dir.join("../../third_party/libamdrdf/rdf"))
         .expect("vendored third_party/libamdrdf/rdf directory must exist");
     let zstd_include = PathBuf::from(
         env::var("DEP_INSIGHTS_ZSTD_INCLUDE")
