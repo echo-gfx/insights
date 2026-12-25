@@ -51,3 +51,7 @@ dbg_macro = "warn"
 inefficient_to_string = "warn"
 todo = "warn"
 unimplemented = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
