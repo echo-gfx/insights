@@ -8,7 +8,11 @@ use serde::{
     de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor},
 };
 use serde_json::Value;
-use std::{collections::HashMap, fmt, io::Read};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    io::Read,
+};
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -28,6 +32,7 @@ struct Event {
 struct Parser {
     out: Events,
     labels: HashMap<String, String>,
+    explicit_cpu_tracks: HashSet<String>,
     stacks: HashMap<String, Vec<Event>>,
     flow_points: Vec<(String, u64, String, u8)>,
     incomplete: usize,
@@ -158,18 +163,14 @@ impl Parser {
             return Ok(());
         }
         let domain = match e.args["domain"].as_str() {
-            Some("cpu") => TrackDomain::Cpu,
-            Some("gpu") => TrackDomain::Gpu,
-            _ if e.cat.split(',').any(is_gpu)
-                || self.labels.get(&track).is_some_and(|v| is_gpu(v)) =>
-            {
-                TrackDomain::Gpu
+            Some("cpu") => {
+                self.explicit_cpu_tracks.insert(track.clone());
+                TrackDomain::Cpu
             }
+            Some("gpu") => TrackDomain::Gpu,
+            _ if e.cat.split(',').any(is_gpu) => TrackDomain::Gpu,
             _ => TrackDomain::Cpu,
         };
-        if let Some(label) = self.labels.get(&track) {
-            self.out.label(domain, &track, label.clone());
-        }
         if let Some(n) = e.args["frame_id"].as_u64()
             && (e.name == "Frame" || e.cat == "insights.frame")
         {
@@ -254,6 +255,7 @@ pub fn parse(reader: impl Read) -> Result<TraceSession> {
     let mut p = Parser {
         out: Events::new(SourceFormat::ChromeTrace),
         labels: HashMap::new(),
+        explicit_cpu_tracks: HashSet::new(),
         stacks: HashMap::new(),
         flow_points: vec![],
         incomplete: 0,
@@ -268,6 +270,8 @@ pub fn parse(reader: impl Read) -> Result<TraceSession> {
             .warnings
             .push(format!("Ignored {} unmatched B/E events", p.incomplete));
     }
+    p.out
+        .apply_track_labels(&p.labels, &p.explicit_cpu_tracks, is_gpu);
     p.out.attach_flows(p.flow_points);
     p.out.finish()
 }
@@ -299,5 +303,36 @@ mod tests {
         assert_eq!(s.tracks[1].domain(), TrackDomain::Gpu);
         assert_eq!(s.counters[0].samples[0].timestamp_ns, 2000);
         assert!(parse(b"{}".as_slice()).is_err());
+    }
+
+    #[test]
+    fn late_and_midstream_thread_name_metadata_preserves_single_gpu_track() {
+        let mid = parse(
+            br#"[
+                {"ph":"X","name":"Pass1","cat":"render","pid":1,"tid":2,"ts":10,"dur":5},
+                {"ph":"M","name":"thread_name","pid":1,"tid":2,"args":{"name":"GPU Queue"}},
+                {"ph":"X","name":"Pass2","cat":"render","pid":1,"tid":2,"ts":20,"dur":5}
+            ]"#
+            .as_slice(),
+        )
+        .unwrap();
+        assert_eq!(mid.tracks.len(), 1);
+        assert_eq!(mid.tracks[0].domain(), TrackDomain::Gpu);
+        assert_eq!(mid.strings.get(mid.tracks[0].name_id), Some("GPU Queue"));
+        assert_eq!(mid.tracks[0].lanes[0].slices.len(), 2);
+
+        let end = parse(
+            br#"[
+                {"ph":"X","name":"Pass1","cat":"render","pid":1,"tid":2,"ts":10,"dur":5},
+                {"ph":"X","name":"Pass2","cat":"render","pid":1,"tid":2,"ts":20,"dur":5},
+                {"ph":"M","name":"thread_name","pid":1,"tid":2,"args":{"name":"GPU Queue"}}
+            ]"#
+            .as_slice(),
+        )
+        .unwrap();
+        assert_eq!(end.tracks.len(), 1);
+        assert_eq!(end.tracks[0].domain(), TrackDomain::Gpu);
+        assert_eq!(end.strings.get(end.tracks[0].name_id), Some("GPU Queue"));
+        assert_eq!(end.tracks[0].lanes[0].slices.len(), 2);
     }
 }

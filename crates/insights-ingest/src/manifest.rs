@@ -141,9 +141,8 @@ impl ManifestAssetKind {
             .to_lowercase();
         match name
             .trim_end_matches(".gz")
-            .rsplit('.')
-            .next()
-            .unwrap_or("")
+            .rsplit_once('.')
+            .map_or("", |(_, ext)| ext)
         {
             "pftrace" | "perfetto-trace" | "pb" => Self::Perfetto,
             "tracy" => Self::Tracy,
@@ -257,9 +256,9 @@ impl InsightsManifest {
 }
 
 pub fn load(path: &Path) -> anyhow::Result<InsightsManifest> {
-    let contents = fs::read_to_string(path)
+    let reader = crate::input(path)
         .with_context(|| format!("failed to read manifest '{}'", path.display()))?;
-    let manifest: InsightsManifest = serde_json::from_str(&contents)
+    let manifest: InsightsManifest = serde_json::from_reader(reader)
         .with_context(|| format!("failed to decode manifest '{}'", path.display()))?;
     manifest.validate()?;
     Ok(manifest)
@@ -677,5 +676,35 @@ mod tests {
                 .and_then(|m| m.renderdoc_version.as_deref()),
             Some("v1.34")
         );
+    }
+
+    #[test]
+    fn extensionless_names_are_attachments_and_gzipped_manifest_loads() {
+        use flate2::{Compression, write::GzEncoder};
+        use std::io::Write;
+
+        for bare in ["json", "csv", "rdc", "pftrace", "tracy", "rgp"] {
+            assert_eq!(
+                ManifestAssetKind::from_path(Path::new(bare)),
+                ManifestAssetKind::Attachment,
+                "bare filename {bare:?} must not be misclassified"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let gz_path = dir.path().join("bundle.json.gz");
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(
+            br#"{
+                "schema_version": 1,
+                "name": "gz-manifest",
+                "assets": [{ "kind": "chrome_trace", "path": "trace.json", "primary": true }]
+            }"#,
+        )
+        .unwrap();
+        fs::write(&gz_path, enc.finish().unwrap()).unwrap();
+
+        let loaded = load(&gz_path).expect("gzipped manifest must load cleanly");
+        assert_eq!(loaded.name, "gz-manifest");
     }
 }

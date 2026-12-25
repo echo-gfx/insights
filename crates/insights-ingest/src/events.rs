@@ -1,7 +1,7 @@
 //! Assemble already-timed events while preserving track identity and sparse data.
 use anyhow::{Result, ensure};
 use insights_model::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Default)]
 struct Lane {
@@ -43,11 +43,36 @@ impl Events {
         }
     }
 
-    pub fn label(&mut self, domain: TrackDomain, track: &str, label: String) {
-        self.lanes
-            .entry((domain, track.to_owned()))
-            .or_default()
-            .label = Some(label);
+    pub fn apply_track_labels(
+        &mut self,
+        labels: &HashMap<String, String>,
+        explicit_cpu: &HashSet<String>,
+        is_gpu: fn(&str) -> bool,
+    ) {
+        for (track, label) in labels {
+            if is_gpu(label)
+                && !explicit_cpu.contains(track)
+                && let Some(cpu_lane) = self.lanes.remove(&(TrackDomain::Cpu, track.clone()))
+            {
+                let gpu_lane = self
+                    .lanes
+                    .entry((TrackDomain::Gpu, track.clone()))
+                    .or_default();
+                let offset = gpu_lane.slices.len();
+                gpu_lane.slices.extend(cpu_lane.slices);
+                gpu_lane.annotations.extend(
+                    cpu_lane
+                        .annotations
+                        .into_iter()
+                        .map(|(idx, ann)| (idx + offset, ann)),
+                );
+            }
+        }
+        for ((_, track_id), lane) in &mut self.lanes {
+            if let Some(label) = labels.get(track_id) {
+                lane.label = Some(label.clone());
+            }
+        }
     }
 
     pub fn record(&mut self, start: u64, end: u64) {

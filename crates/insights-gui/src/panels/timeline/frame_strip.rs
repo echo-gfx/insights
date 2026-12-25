@@ -287,6 +287,11 @@ impl TimelinePanel {
                         let Some(drag) = this.frame_drag else {
                             return;
                         };
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            this.frame_drag = None;
+                            cx.notify();
+                            return;
+                        }
                         let Some(bounds) = this.frame_bounds.get() else {
                             return;
                         };

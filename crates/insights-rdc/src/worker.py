@@ -102,6 +102,13 @@ def _action_category(rd, action):
     return "Action"
 
 
+def _signed_from_unsigned(raw_u, bits):
+    sign_bit = 1 << (bits - 1)
+    mask = (1 << bits) - 1
+    raw_u &= mask
+    return raw_u - (1 << bits) if (raw_u & sign_bit) else raw_u
+
+
 def _counter_value(rd, desc, result):
     val = result.value
     comp = getattr(rd, "CompType", None)
@@ -110,7 +117,20 @@ def _counter_value(rd, desc, result):
     if comp is not None and rtype == getattr(comp, "Float", object()):
         raw = float(val.d if width >= 8 else val.f)
     elif comp is not None and rtype == getattr(comp, "SInt", object()):
-        raw = float(val.s64 if width >= 8 else val.s32)
+        if width >= 8:
+            if hasattr(val, "s64"):
+                raw = float(val.s64)
+            elif hasattr(val, "u64"):
+                raw = float(_signed_from_unsigned(int(val.u64), 64))
+            else:
+                return None
+        else:
+            if hasattr(val, "s32"):
+                raw = float(val.s32)
+            elif hasattr(val, "u32"):
+                raw = float(_signed_from_unsigned(int(val.u32), 32))
+            else:
+                return None
     elif comp is not None and rtype == getattr(comp, "UInt", object()):
         raw = float(val.u64 if width >= 8 else val.u32)
     else:
@@ -235,7 +255,7 @@ def extract(rd, controller, request, api_hint=None):
     want_timings = bool(request.get("timings", True))
     want_counters = bool(request.get("counters", True))
 
-    if want_timings and hasattr(controller, "EnumerateCounters") and hasattr(controller, "FetchCounters"):
+    if (want_timings or want_counters) and hasattr(controller, "EnumerateCounters") and hasattr(controller, "FetchCounters"):
         gpu_counter = getattr(rd, "GPUCounter", None)
         if gpu_counter is not None:
             try:
@@ -245,7 +265,7 @@ def extract(rd, controller, request, api_hint=None):
             avail_set = set(avail)
             dur_enum = getattr(gpu_counter, "EventGPUDuration", None)
             selected = []
-            if dur_enum is not None and dur_enum in avail_set:
+            if want_timings and dur_enum is not None and dur_enum in avail_set:
                 selected.append(dur_enum)
                 timing_available = True
             named_counters = {}
@@ -361,21 +381,26 @@ def _run_standalone():
 
 
 def _run_qrenderdoc():
-    import renderdoc as rd
-
-    capture_path = os.environ.pop("ECHO_RDC_FILE")
-    out_path = os.environ.pop("ECHO_RDC_OUT")
-    request = json.loads(os.environ.pop("ECHO_RDC_REQ", "{}"))
+    out_path = os.environ.pop("ECHO_RDC_OUT", None)
+    ok = False
     try:
+        import renderdoc as rd
+
+        capture_path = os.environ.pop("ECHO_RDC_FILE")
+        if not out_path:
+            raise RuntimeError("Missing ECHO_RDC_OUT environment variable")
+        request = json.loads(os.environ.pop("ECHO_RDC_REQ", "{}"))
         ok = _open_and_extract(rd, capture_path, out_path, request)
     except Exception as exc:
-        try:
-            _write_atomic(out_path, {"error": str(exc)})
-        except Exception:
-            pass
+        if out_path:
+            try:
+                _write_atomic(out_path, {"error": str(exc)})
+            except Exception:
+                pass
         ok = False
-    # Exit immediately before qrenderdoc opens its main GUI window.
-    os._exit(0 if ok else 1)
+    finally:
+        # Always exit immediately before qrenderdoc opens its main GUI window.
+        os._exit(0 if ok else 1)
 
 
 if os.environ.get("ECHO_RDC_MODE") == "qrenderdoc":

@@ -273,7 +273,7 @@ fn run_backend(
     path: &Path,
     options: &ReplayOptions,
 ) -> Result<ReplayCapture> {
-    let canonical = path.canonicalize()?;
+    let canonical = insights_tools::canonical_path(path)?;
     let temp_dir = tempfile::tempdir()?;
     let out_path = temp_dir.path().join("replay.json");
     let request = json!({

@@ -525,9 +525,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if preset == Preset::Compare {
-            self.page = AppPage::Compare
+            self.navigate(AppPage::Compare, window, cx);
         } else if preset == Preset::Analysis {
-            self.page = AppPage::Workspace
+            self.navigate(AppPage::Workspace, window, cx);
         }
         self.current_layout().reset(preset, window, cx);
         self.schedule_layout_save(cx);
@@ -540,7 +540,7 @@ impl Workspace {
     }
     pub(super) fn show_panel(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index > 1 || self.page == AppPage::Settings {
-            self.page = AppPage::Workspace
+            self.navigate(AppPage::Workspace, window, cx);
         }
         self.current_layout().show(index, window, cx);
         self.schedule_layout_save(cx);

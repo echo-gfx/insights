@@ -9,3 +9,5 @@ Echo Insights includes selected files for its optional native readers. Each comp
 | [libamdrdf](libamdrdf/) | [GPUOpen libamdrdf at 1f13ba8](https://github.com/GPUOpen-Drivers/libamdrdf/tree/1f13ba88fa0753d908d5fba82fe4483406267b80) | [MIT](libamdrdf/LICENSE) | `insights-rgp` reads RDF chunks. |
 
 Tracy also bundles [LZ4](tracy/public/common/tracy_lz4.cpp), [xxHash](tracy/server/tracy_xxhash.h), [pdqsort](tracy/server/tracy_pdqsort.h) and [robin-hood-hashing](tracy/server/tracy_robin_hood.h). Their files include separate license notices. Keep those notices with the files.
+
+Files under `third_party/` are kept unmodified; build-time safety patches (such as `crates/insights-tracy/patches/tracy_worker_bounds.patch`) are applied to temporary copies inside Cargo's `OUT_DIR`.

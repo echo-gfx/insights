@@ -428,3 +428,250 @@ fn queries_visible_and_slice_flows_and_summarizes_bottom_up() {
         vec!["Frame", "ShadowPass"]
     );
 }
+
+#[test]
+fn zero_duration_hierarchy_bubbles_recursive_bottom_up_and_finite_counters() {
+    // 1. Untimed 0 ns hierarchy (e.g. RenderDoc without GPU timing):
+    //    summarize_markers and representative must preserve Pass -> Draw ancestry.
+    let mut untimed = TraceSession::empty();
+    let pass_id = untimed.strings.intern("Pass");
+    let draw_id = untimed.strings.intern("Draw");
+    let cat_id = untimed.strings.intern("gpu");
+    let q_id = untimed.strings.intern("Graphics Queue");
+    untimed.tracks.push(Track::from_raw_slices(
+        0,
+        q_id,
+        TrackKind::GpuQueue {
+            queue_name: "Graphics Queue".into(),
+        },
+        None,
+        vec![
+            RawSlice {
+                start_ns: 0,
+                dur_ns: 0,
+                depth: 0,
+                name_id: pass_id,
+                category_id: cat_id,
+                correlation_key: None,
+            },
+            RawSlice {
+                start_ns: 0,
+                dur_ns: 0,
+                depth: 1,
+                name_id: draw_id,
+                category_id: cat_id,
+                correlation_key: None,
+            },
+        ],
+    ));
+    let summaries = summarize_markers(&untimed);
+    assert!(
+        summaries
+            .iter()
+            .any(|m| m.path == vec!["Pass".to_string(), "Draw".to_string()]),
+        "0 ns child must retain parent hierarchy, got: {summaries:?}"
+    );
+    let rep = comparison::representative(
+        &untimed,
+        TrackDomain::Gpu,
+        &["Pass".into(), "Draw".into()],
+        None,
+        None,
+    );
+    assert!(
+        rep.is_some(),
+        "representative must locate 0 ns untimed slice"
+    );
+
+    // 2. 0 ns GPU slice between two real slices must not split the gap or distort coverage.
+    let mut bubble_session = TraceSession::empty();
+    let a = bubble_session.strings.intern("PassA");
+    let marker = bubble_session.strings.intern("ZeroMarker");
+    let b = bubble_session.strings.intern("PassB");
+    let gq = bubble_session.strings.intern("Graphics Queue");
+    bubble_session.end_ns = 300;
+    bubble_session.tracks.push(Track::from_raw_slices(
+        0,
+        gq,
+        TrackKind::GpuQueue {
+            queue_name: "Graphics Queue".into(),
+        },
+        None,
+        vec![
+            RawSlice {
+                start_ns: 0,
+                dur_ns: 100,
+                depth: 0,
+                name_id: a,
+                category_id: 0,
+                correlation_key: None,
+            },
+            RawSlice {
+                start_ns: 150,
+                dur_ns: 0,
+                depth: 0,
+                name_id: marker,
+                category_id: 0,
+                correlation_key: None,
+            },
+            RawSlice {
+                start_ns: 200,
+                dur_ns: 100,
+                depth: 0,
+                name_id: b,
+                category_id: 0,
+                correlation_key: None,
+            },
+        ],
+    ));
+    let report = detect_gpu_bubbles(&bubble_session, None, 50);
+    assert_eq!(report.bubbles.len(), 1);
+    assert_eq!(report.track_gap_count, 1);
+    assert_eq!(report.total_bubble_ns, 100);
+    assert_eq!(report.total_active_ns, 200);
+
+    // 3. Recursive Bottom-Up must not double-count inclusive time.
+    let rec_markers = vec![
+        MarkerSummary {
+            domain: TrackDomain::Cpu,
+            path: vec!["Rec".into()],
+            self_time_ns: 40,
+            inclusive_time_ns: 100,
+            stats: MarkerStatistics {
+                mean_ns: 100.0,
+                min_ns: 100,
+                max_ns: 100,
+                p50_ns: 100,
+                p95_ns: 100,
+                p99_ns: 100,
+                call_count: 1,
+            },
+        },
+        MarkerSummary {
+            domain: TrackDomain::Cpu,
+            path: vec!["Rec".into(), "Rec".into()],
+            self_time_ns: 60,
+            inclusive_time_ns: 60,
+            stats: MarkerStatistics {
+                mean_ns: 60.0,
+                min_ns: 60,
+                max_ns: 60,
+                p50_ns: 60,
+                p95_ns: 60,
+                p99_ns: 60,
+                call_count: 1,
+            },
+        },
+    ];
+    let bu = summarize_bottom_up(&rec_markers);
+    assert_eq!(bu.len(), 1);
+    assert_eq!(bu[0].self_time_ns, 100);
+    assert_eq!(bu[0].inclusive_time_ns, 100);
+
+    // 4. counter_stats must ignore non-finite values and drop all-NaN tracks.
+    let mut c_session = TraceSession::empty();
+    c_session.counters.push(insights_model::CounterTrack {
+        name: "BadOnly".into(),
+        unit: None,
+        samples: vec![insights_model::CounterSample {
+            timestamp_ns: 10,
+            value: f64::NAN,
+        }],
+    });
+    c_session.counters.push(insights_model::CounterTrack {
+        name: "Mixed".into(),
+        unit: None,
+        samples: vec![
+            insights_model::CounterSample {
+                timestamp_ns: 10,
+                value: f64::INFINITY,
+            },
+            insights_model::CounterSample {
+                timestamp_ns: 20,
+                value: 10.0,
+            },
+            insights_model::CounterSample {
+                timestamp_ns: 30,
+                value: 30.0,
+            },
+        ],
+    });
+    let stats = analysis::counter_stats(&c_session, 0, 100);
+    assert_eq!(stats.len(), 1);
+    assert_eq!(stats[0].name, "Mixed");
+    assert_eq!(stats[0].count, 2);
+    assert!((stats[0].mean - 20.0).abs() < 1e-9);
+
+    // 5. diff_summaries must saturate huge u64 deltas without wrapping.
+    let huge = vec![MarkerSummary {
+        domain: TrackDomain::Cpu,
+        path: vec!["Huge".into()],
+        self_time_ns: 0,
+        inclusive_time_ns: 0,
+        stats: MarkerStatistics {
+            mean_ns: 0.0,
+            min_ns: 0,
+            max_ns: 0,
+            p50_ns: 0,
+            p95_ns: u64::MAX,
+            p99_ns: 0,
+            call_count: u64::MAX,
+        },
+    }];
+    let zero = vec![MarkerSummary {
+        domain: TrackDomain::Cpu,
+        path: vec!["Huge".into()],
+        self_time_ns: 0,
+        inclusive_time_ns: 0,
+        stats: MarkerStatistics {
+            mean_ns: 0.0,
+            min_ns: 0,
+            max_ns: 0,
+            p50_ns: 0,
+            p95_ns: 0,
+            p99_ns: u64::MAX,
+            call_count: 0,
+        },
+    }];
+    let diffs = diff_summaries(&zero, &huge);
+    assert_eq!(diffs[0].p95_delta_ns, Some(i64::MAX));
+    assert_eq!(diffs[0].p99_delta_ns, Some(i64::MIN));
+    assert_eq!(diffs[0].call_count_delta, Some(i64::MAX));
+
+    // 6. query_visible_flows must always preserve CpuToGpu edges when under limit.
+    let mut flow_session = TraceSession::empty();
+    for i in 0..10_u64 {
+        flow_session.flows.push(FlowEdge {
+            flow_id: i,
+            kind: FlowKind::CrossTrack,
+            src_track_id: 0,
+            src_depth: 0,
+            src_slice_index: i as u32,
+            src_ts_ns: i * 10,
+            dst_track_id: 1,
+            dst_depth: 0,
+            dst_slice_index: i as u32,
+            dst_ts_ns: i * 10 + 5,
+        });
+    }
+    flow_session.flows.push(FlowEdge {
+        flow_id: 99,
+        kind: FlowKind::CpuToGpu,
+        src_track_id: 0,
+        src_depth: 0,
+        src_slice_index: 5,
+        src_ts_ns: 55,
+        dst_track_id: 2,
+        dst_depth: 0,
+        dst_slice_index: 0,
+        dst_ts_ns: 60,
+    });
+    let visible = query_visible_flows(&flow_session, 0, 200, 3);
+    assert_eq!(visible.len(), 3);
+    assert!(
+        visible
+            .iter()
+            .any(|e| e.flow_id == 99 && e.kind == FlowKind::CpuToGpu),
+        "CpuToGpu edge must be prioritized within flow limit"
+    );
+}

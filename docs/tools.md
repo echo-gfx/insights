@@ -1,0 +1,69 @@
+# Supported Formats and Tools
+
+[Home](../README.md) · [Getting Started](getting-started.md) · [Workbench Guide](guide.md) · [CLI Reference](cli.md) · [Engine Integration](capture.md) · [Validation](validation.md)
+
+Start with the evidence you need, then choose the matching input format and viewer. Echo Insights focuses on **Vulkan** and **D3D12** workflows on **Windows** and **Linux**.
+
+| Role | First question to answer | Shortest path |
+| --- | --- | --- |
+| Game developer | Where are the hitches, periodic spikes, or pacing drops? | PresentMon, MangoHud, or engine CSV → `insights analyze` → standalone HTML report |
+| Rendering developer | Did a specific pass get slower, or did its call count grow? | Perfetto, Chrome Trace, Tracy, or `.rdc` replay → Compare → bind frame/pass → RenderDoc, PIX, Nsight, or RGP |
+| Engine developer | How do we disambiguate identically named passes across timelines and captures? | [Chrome Trace JSON extension](capture.md) → stable frame IDs, queues, pass IDs → bind call → share manifest |
+
+## Opening native viewers
+
+Bind a linked capture to a frame or pass in the Inspector, then select that item and press `Ctrl+Enter` to open a unique match. If no binding exists yet, the Inspector expands available captures; when several match, choose the one you want. In Compare view, `Ctrl+Enter` acts on the active side.
+
+| Native file extension | Launched viewer | Environment variable |
+| --- | --- | --- |
+| `.rdc` | RenderDoc (`qrenderdoc`) | `INSIGHTS_QRENDERDOC` |
+| `.tracy` | Tracy Profiler | `INSIGHTS_TRACY` |
+| `.rgp` | Radeon GPU Profiler | `INSIGHTS_RGP` |
+| `.nsys-rep` | Nsight Systems | `INSIGHTS_NSYS_UI` |
+| `.ngfx-capture`, `.ngfx-gputrace`, `.ngfx-bincap` | Nsight Graphics | `INSIGHTS_NGFX` |
+| `.wpix`, `.pix3` | PIX (Windows only) | `INSIGHTS_PIX` |
+| `.utrace` | Unreal Insights | `INSIGHTS_UNREAL` |
+
+Run `insights doctor` to inspect detection results. Override paths in **Settings → External tools** or via the environment variables above (environment variables take precedence). Detection only confirms that an executable exists at that path.
+
+- **RenderDoc EID navigation:** When a trusted `.rdc` has a valid EID (from direct replay or manual binding), `Ctrl+Enter` and **RenderDoc · EID N** verify the loaded file, action, and selection inside `qrenderdoc` before reporting success. Dismiss any first-run prompt in RenderDoc if one appears; if confirmation does not arrive within 30 seconds, Echo leaves RenderDoc open and reports selection as unconfirmed.
+- **Other viewers and unbound captures:** Click the viewer button (e.g., **Open in Tracy**) to open the original file and copy frame, queue, marker path, and time range to the clipboard. If EID navigation fails, click **Open & copy** to navigate manually, or press `Ctrl+Shift+C` to copy context only.
+- **Timing exports stay in Echo:** CSV, SQLite, Tracy, and RGP timing data open directly inside Echo Insights. Only open or replay trusted files.
+
+## Format capabilities and boundaries
+
+| Tool / Format | Built-in support | Scope and boundaries |
+| --- | --- | --- |
+| **Perfetto** | Reads `.pftrace`, `.pftrace.gz`, `.perfetto-trace`, `.pb`; supports `columns.track_prefix` app filtering | Cross-thread slices, GPU render stages, counters, flows, and clocks. Parses the supported message subset rather than embedding the full SQL Trace Processor. |
+| **Chrome Trace & custom engine JSON** | Streaming JSON and `.gz` reader for complete (`X`), begin/end (`B`/`E`), counter (`C`), flow, checkpoint, and resource events | Stable interchange format for engines without a dedicated plugin; carries explicit frame IDs, queues, pass IDs, and submit IDs via the [extension schema](capture.md). |
+| **[PresentMon](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md)** | CSV reader with `process` and `swapchain` filtering | Separates streams by process and swapchain and warns on multi-stream previews. Interpret present intervals, display intervals, and GPU busy time separately. |
+| **[MangoHud](https://github.com/flightlessmango/MangoHud/blob/master/data/MangoHud.conf)** | Reads frame logs and hardware sensor columns | Sparse sampling is diagnostic only; set `log_interval=0` when capturing per-frame logs. |
+| **Tracy** | Vendored v0.11.1 `TracyWorker` (native `.tracy` 0.9.0–0.11.1), official CSV import, and Tracy viewer bridge | Native binary compatibility is pinned to the vendored upstream version. For newer `.tracy` captures, export single CPU or GPU events with the matching [`tracy-csvexport`](https://github.com/wolfpld/tracy/tree/master/csvexport) (`-u` or `-g`). |
+| **RenderDoc** | Direct primary `.rdc` local replay (Python `renderdoc` preferred, `qrenderdoc` fallback) with disk cache extracting full action/pass tree, `EventGPUDuration`, cross-vendor counters, and EIDs; header + thumbnail fallback when replay is unavailable or linked as an attachment; `qrenderdoc` EID navigation | Replayed timings are sequential per-EID durations and do not represent hardware queue overlap. Pipeline state, resources, and shaders stay in RenderDoc. |
+| **[Nsight Systems](https://docs.nvidia.com/nsight-systems/AnalysisGuide/)** | Read-only SQLite reader for NVTX, Vulkan, and D3D12 API/GPU workloads, plus `.nsys-rep` viewer bridge | Cannot reconstruct full scheduling if tables or correlation keys are absent. Keep `.nsys-rep` linked for the official UI. |
+| **[PIX on Windows](https://devblogs.microsoft.com/pix/querying-the-pix-timing-capture-file-format/)** | Read-only Timing Capture SQLite reader, optional trusted `PixStorage.dll` (`INSIGHTS_PIX_STORAGE`), and PIX viewer bridge | Targets D3D12 on Windows. GPU Captures use a different container and semantics from Timing Captures and attach as linked captures. |
+| **AMD RGP** | Vendored `libamdrdf` reader for validated RDF queue-timing subsets and selected legacy RADV captures, plus RGP viewer bridge | Command-buffer-granularity timings tagged as profile data. Events lacking exact timestamps remain hints; shader-level inspection stays in RGP. |
+| **Unreal Insights** | Imports Timing Events CSV (`TimerName`, `StartTime`, `Duration`, `ThreadName`); `.utrace` attaches as a native viewer capture | Native `.utrace` archive internals vary across engine versions; prefer official CSV exports for timeline ingestion. |
+| **Nsight Graphics** | Recognizes `.ngfx-bincap`, `.ngfx-gputrace`, and `.ngfx-capture`, launches the viewer, and copies debug context | Navigate to the copied marker manually in Nsight Graphics; automated event selection is not verified on NVIDIA hardware. |
+
+## Integrating other engines and tools
+
+| Source | Recommended path | What to verify |
+| --- | --- | --- |
+| Mesa Perfetto / `u_trace`, VulkanProfiler | Try the Perfetto GPU Render Stage or Chrome Trace JSON readers | Verify tracks, units, slice nesting, and frame boundaries on a sample from your project; no blanket guarantee across every driver version. |
+| Unity, Godot | Export per-frame timings, draw counts, and memory as CSV or JSON with manifest column mapping | Preserve timing source and units. For pass-level attribution, also emit an event timeline (Chrome Trace, Tracy, or Perfetto). |
+| Bevy, wgpu, custom engines | Emit the [Chrome Trace JSON extension](capture.md), or record with Tracy / Perfetto | Include scene seed, stable frame IDs, pass paths, and submit correlation IDs. |
+
+## Deferred scope and trade-offs
+
+- **Rebuilding a full graphics debugger:** Pixel history, shader stepping, pipeline/descriptor inspection, wave occupancy, and ISA analysis stay in native debuggers. Cross-vendor low-level counters are rarely equivalent one-to-one.
+- **Reverse-engineering every proprietary container:** Raw ETL, `.nsys-rep`, `.utrace`, PIX GPU Captures, and full SQTT are high-maintenance formats. Echo prefers official timing exports and leaves unavailable fields explicitly empty.
+- **Redundant frame loggers and overlays:** Compatible frame tables from FRAPS, OCAT, FrameView, and CapFrameX work via CSV column mapping; dedicated MSI Afterburner / RTSS integration is deferred unless it adds evidence existing sources cannot explain.
+- **Additional CPU/compute profilers:** Dedicated parsers for Intel GPA, VTune, Superluminal, Optick, Nsight Compute, and ROCm Profiler are lower priority than graphics frame regressions.
+- **Specialized diagnostic workflows:** RMV memory allocation traces, GPUView / WPA system scheduling, GFXReconstruct API replay, and Aftermath / RGD crash dumps can be attached to manifests as generic files, without custom parsing or automated navigation.
+- **Mobile, console, and remote capture services:** Dedicated mobile/battery workflows, Metal/Xcode, proprietary console SDKs, and remote capture orchestration are out of scope (exported standard formats still import normally).
+- **Automated hardware-bottleneck verdicts:** Without direct hardware evidence, counter deltas and name heuristics provide investigative leads only. Event coverage is never presented as hardware utilization.
+
+## Verification summary
+
+Public Perfetto GPU stages, two real RADV RGP files, and three PresentMon Gold CSV revisions are verified via reproducible scripts; Linux testing also covers Tracy 0.11.1, MangoHud 0.8.4, and RenderDoc 1.47 on software Vulkan. Windows desktop UI, ETW, PIX, NVIDIA vendor tools, and discrete-GPU RenderDoc replay still require validation on matching hardware. See [Validation and Reproduction](validation.md) for exact commands and numbers.

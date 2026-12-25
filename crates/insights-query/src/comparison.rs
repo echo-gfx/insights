@@ -205,15 +205,10 @@ pub fn matches_path(
         if d == 0 {
             break;
         }
-        let parents = &track.lanes[d - 1].slices;
-        let at = parents.partition_point(|s| s.end_ns() <= slice.start_ns);
-        let Some(parent) = parents
-            .get(at)
-            .filter(|p| p.start_ns <= slice.start_ns && p.end_ns() >= slice.end_ns())
-        else {
+        let Some(parent_idx) = track.lanes[d - 1].find_parent_of(slice) else {
             break;
         };
-        slice = parent;
+        slice = &track.lanes[d - 1].slices[parent_idx];
     }
     segments.next().is_none()
 }
@@ -228,23 +223,32 @@ pub fn representative(
     scope: Option<(u64, u64)>,
 ) -> Option<Instance> {
     let leaf = path.last()?.as_str();
-    let (lo, hi) = scope.unwrap_or((session.start_ns, session.end_ns));
-    if lo >= hi {
+    if let Some((lo, hi)) = scope
+        && lo >= hi
+    {
         return None;
     }
     let mut best: Option<(f64, Instance)> = None;
     for track in session.tracks.iter().filter(|t| t.domain() == domain) {
         for (d, lane) in track.lanes.iter().enumerate().skip(path.len() - 1) {
             let Ok(depth) = u16::try_from(d) else { break };
-            for index in lane.interval_range(lo, hi) {
+            let range = match scope {
+                Some((lo, hi)) => lane.interval_range(lo, hi),
+                None => 0..lane.slices.len(),
+            };
+            for index in range {
                 let slice = lane.slices[index];
                 if session.strings.get(slice.name_id) != Some(leaf) {
                     continue;
                 }
-                let duration = slice
-                    .end_ns()
-                    .min(hi)
-                    .saturating_sub(slice.start_ns.max(lo)) as f64;
+                let duration = match scope {
+                    Some((lo, hi)) => slice
+                        .end_ns()
+                        .min(hi)
+                        .saturating_sub(slice.start_ns.max(lo))
+                        as f64,
+                    None => slice.dur_ns as f64,
+                };
                 let score = target_ns.map_or(-duration, |target| (duration - target).abs());
                 let candidate = Instance {
                     start_ns: slice.start_ns,

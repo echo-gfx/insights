@@ -23,7 +23,7 @@ use crate::perfetto_proto::TracePacket;
 
 pub(crate) use frames::detect_frames;
 use parser::StreamingParser;
-use wire::{READER_CAPACITY, unframed};
+use wire::{MAX_TRACE_PACKET_BYTES, READER_CAPACITY, unframed};
 
 #[derive(Debug, Error)]
 pub enum PerfettoError {
@@ -63,7 +63,14 @@ pub fn parse_bytes(bytes: &[u8]) -> Result<TraceSession, PerfettoError> {
     while cursor.has_remaining() {
         let (tag, wire_type) = decode_key(&mut cursor)?;
         if tag == 1 && wire_type == WireType::LengthDelimited {
-            let len = decode_varint(&mut cursor)? as usize;
+            let len_u64 = decode_varint(&mut cursor)?;
+            if len_u64 > MAX_TRACE_PACKET_BYTES {
+                return Err(PerfettoError::WireFormat(
+                    "TracePacket exceeds maximum allowed size",
+                ));
+            }
+            let len = usize::try_from(len_u64)
+                .map_err(|_| PerfettoError::WireFormat("TracePacket length overflow"))?;
             if cursor.remaining() < len {
                 return Err(PerfettoError::WireFormat("truncated TracePacket length"));
             }

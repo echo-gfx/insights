@@ -1,0 +1,74 @@
+# Validation and Reproduction
+
+[Home](../README.md) · [Getting Started](getting-started.md) · [Workbench Guide](guide.md) · [CLI Reference](cli.md) · [Formats & Tools](tools.md)
+
+The verification steps below were run on Linux / WSL using Cargo (and the optional Nix dev shell). Checked-in synthetic fixtures validate UI behavior, CLI output, and statistical definitions; public third-party traces and real vendor tools have separate scripts and explicit hardware boundaries.
+
+## Tutorial fixtures, UI, and i18n
+
+```sh
+cargo test --locked -p insights-i18n
+cargo test --locked -p insights-cli --no-default-features
+cargo test --locked -p insights-gui --all-features
+```
+
+- **CLI integration tests** ([cli.rs](../crates/insights-cli/tests/cli.rs)) verify English and Chinese output, JSON payloads, HTML locale attributes, and the tutorial reference numbers (13 measured frames with 3 over budget in `pacing.manifest.json`; GBuffer mean dropping from 9 ms to 5 ms in `base.json` vs. `head.json`).
+- **Desktop tests** ([docking.rs](../crates/insights-gui/src/workspace/docking.rs), [docking_tests.rs](../crates/insights-gui/src/workspace/docking_tests.rs)) verify that switching languages preserves loaded sessions, English commands stay searchable in Chinese UI, and unbound or multi-candidate launches open the Inspector.
+- **Translations** live in [en.json](../crates/insights-i18n/locales/en.json) and [zh-CN.json](../crates/insights-i18n/locales/zh-CN.json) via `rust-i18n`. `insights-i18n` tests validate key parity, placeholder matching, and call-site coverage across the workspace; offline HTML reports inject strings from the same source. Keep file paths, capture markers, and JSON keys untranslated.
+- **Screenshots & benchmarks:** Tutorial screenshots were captured under Xvfb and Mesa `llvmpipe`, with offline HTML reports rendered in Chromium. Run query benchmarks with:
+  ```sh
+  cargo bench --locked -p insights-query --bench timeline
+  ```
+
+## Public captures
+
+Build the headless CLI (or full binary), download and hash-verify the 6 public trace samples, and run the ignored public-trace test suite:
+
+```sh
+cargo build --locked -p insights-cli --no-default-features
+export PATH="$PWD/target/debug:$PATH"
+scripts/check-captures.sh
+insights analyze fixtures/presentmon.manifest.json --format json
+insights analyze fixtures/vkcube.manifest.json --format json
+```
+
+[scripts/check-captures.sh](../scripts/check-captures.sh) caches the 6 files in `target/real-traces` and verifies every SHA-256 checksum. Default `cargo test` runs skip these network-dependent tests; [public_traces.rs](../crates/insights-query/tests/public_traces.rs) checks the following reference numbers:
+
+| Input | Reference baseline | Verified output |
+| --- | --- | --- |
+| Perfetto GPU Render Stages | Filtered by `vkcube-render0-`, cross-checked against Trace Processor v60.0 `gpu_slice` and `track` tables | 6 tracks, 3,220 slices, 459 frames; sum `7,667,943,691 ns`, P95 `18,755,364 ns`, max `35,013,802 ns` |
+| [PresentMon Gold](https://github.com/GameTechDev/PresentMon/tree/02aa0982242107ff8241bf05e814ffea397663be/Tests/Gold) (`test_case_0`, `v1`, `v2`) | PID `10792`, independent frame-time statistics per file | 18, 19, and 18 frames; P95 `16.8808`, `16.8808`, and `16.7508 ms` |
+| [OpenRGP samples](https://github.com/FireBurn/OpenRGP/tree/HEAD/test/data) (`gfx12_decode`, `rdna2_vkcube`) | Device identity and first queue span (empty frame list preserved when no frame boundaries exist) | `GFX1201` `30,400 ns`, `NAVI22` `84,400 ns` (validates queue subset for these two files only) |
+
+The unfiltered Perfetto trace contains two applications sharing queue IDs (auto-preview selects `vulkan_samples` with 1,604 frames while retaining other tracks); Trace Processor also notes 11 partially overlapping complete events dropped in the full file. The PresentMon sample contains 10 streams, where the largest stream is the desktop compositor. In both cases `compare` warns on multi-stream previews so users filter explicitly before drawing conclusions.
+
+To recompute the `vkcube` frame statistics in Perfetto Trace Processor (nearest-rank P95 selects rank 437 of 459):
+
+```sql
+WITH frames AS (
+  SELECT s.dur, ROW_NUMBER() OVER (ORDER BY s.dur) AS pos, COUNT(*) OVER () AS n
+  FROM gpu_slice s JOIN track t ON s.track_id = t.id
+  WHERE t.name = 'vkcube-render0-01-frame'
+)
+SELECT COUNT(*), SUM(dur),
+       MAX(CASE WHEN pos = (95 * n + 99) / 100 THEN dur END) AS p95,
+       MAX(dur)
+FROM frames;
+```
+
+## Event navigation and linking
+
+- **RenderDoc 1.47 (Linux, Xvfb, Mesa `llvmpipe`):** Captured a live `vkcube` `.rdc` with `renderdoccmd`, loaded it in `qrenderdoc`, and verified that the locate script confirmed action 11 while rejecting nonexistent IDs 2 and 1234567. Because that version can read back certain invalid selections, Echo checks `GetAction` before verifying `CurSelectedEvent` and `CurEvent`.
+- **Illustrated walkthrough screenshots:** Used a second local `vkcube` `.rdc`, recorded frame 253 and action 11's `EventGPUDuration` as a single-event replay Chrome Trace (`capture_mode: replay`, `args.frame_id`), bound EID 11 manually, and confirmed `qrenderdoc` selected `vkCmdDraw(36, 1)` via both `Ctrl+Enter` and the Inspector button. Only the screenshots are checked in.
+- **Paired comparison linking:** Verified Base/Head independent EID copying, viewport preservation, safe cancellation / zero-EID rejection when editing Base bindings, and `insights links --format json` verification without altering Head. These tests validate handoff mechanics rather than simultaneous multi-tool engine capture.
+- **Protocol and manifest tests:** [scripts/check-replay.py](../scripts/check-replay.py) uses a driver-free RenderDoc API double to test replay cleanup, mismatched files, missing or mismatched actions, and unconfirmed selections. Manifest tests cover schema v1, primary/attachment separation, extension-field preservation, and cross-run guards.
+
+## Full workspace checks and hardware boundaries
+
+```sh
+cargo fmt --all -- --check
+cargo test --locked --workspace --all-targets --all-features
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+```
+
+- **Unverified hardware and platform surfaces:** PIX and Nsight Systems SQLite ingestion use synthetic test databases. Viewer launch dispatch for PIX, Nsight, and Unreal Insights is covered by unit tests rather than live vendor UI checks. Windows desktop UI, live ETW collection, `WinPixEventRuntime` / `PixStorage.dll`, discrete-GPU RenderDoc replay, and NVIDIA/AMD native vendor GUIs still require validation on matching hardware.

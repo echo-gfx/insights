@@ -128,7 +128,7 @@ impl Workspace {
         for timeline in &self.pair.timelines {
             self._subscriptions.push(cx.subscribe(
                 timeline,
-                |ws, source, _: &ViewportChanged, cx| {
+                |ws, source, event: &ViewportChanged, cx| {
                     if ws.comparison.is_none() {
                         return;
                     }
@@ -140,7 +140,10 @@ impl Workspace {
                             cx.notify();
                         });
                     }
-                    ws.pair.active = side;
+                    if event.activate && ws.pair.active != side {
+                        ws.pair.active = side;
+                        ws.notify_compare(cx);
+                    }
                     ws.mirror_view(side, cx);
                 },
             ));

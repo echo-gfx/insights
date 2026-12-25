@@ -48,6 +48,15 @@ extern "C" int32_t insights_rgp_read_chunks(
             const uint32_t version = chunk_file.GetChunkVersion(raw_id, chunk_index);
             const std::int64_t header_size = chunk_file.GetChunkHeaderSize(raw_id, chunk_index);
             const std::int64_t payload_size = chunk_file.GetChunkDataSize(raw_id, chunk_index);
+            constexpr uint64_t kMaxChunkBytes = 256ULL * 1024ULL * 1024ULL;
+            if (header_size < 0 || payload_size < 0
+                || static_cast<uint64_t>(header_size) > kMaxChunkBytes
+                || static_cast<uint64_t>(payload_size) > kMaxChunkBytes
+                || static_cast<uint64_t>(header_size) > SIZE_MAX
+                || static_cast<uint64_t>(payload_size) > SIZE_MAX) {
+                write_error(err_buf, err_buf_len, "RDF chunk size is negative or exceeds limit");
+                return 2;
+            }
 
             std::vector<uint8_t> header_buf;
             if (header_size > 0) {

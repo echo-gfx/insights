@@ -95,7 +95,10 @@ struct CachedLaneRows {
     total_rows: usize,
 }
 
-pub(crate) struct ViewportChanged;
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ViewportChanged {
+    pub(crate) activate: bool,
+}
 impl gpui_kit::EventEmitter<ViewportChanged> for TimelinePanel {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -226,8 +229,16 @@ impl TimelinePanel {
     }
 
     fn viewport_changed(&self, cx: &mut Context<Self>) {
+        self.emit_viewport(true, cx);
+    }
+
+    pub(super) fn viewport_hover_changed(&self, cx: &mut Context<Self>) {
+        self.emit_viewport(false, cx);
+    }
+
+    fn emit_viewport(&self, activate: bool, cx: &mut Context<Self>) {
         if self.side.is_some() {
-            cx.emit(ViewportChanged)
+            cx.emit(ViewportChanged { activate });
         }
         cx.notify();
     }

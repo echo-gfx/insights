@@ -3908,6 +3908,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "rustc-hash 2.1.5",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3951,6 +3952,7 @@ dependencies = [
 name = "insights-tools"
 version = "0.2.0"
 dependencies = [
+ "dunce",
  "tempfile",
 ]
 

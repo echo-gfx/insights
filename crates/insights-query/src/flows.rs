@@ -25,21 +25,36 @@ pub fn query_visible_flows(
         return visible;
     }
 
-    // Prioritize CpuToGpu edges, then stride evenly across the viewport to keep 60fps.
-    let cpu_to_gpu: Vec<FlowEdge> = visible
-        .iter()
-        .copied()
-        .filter(|e| e.kind == FlowKind::CpuToGpu)
-        .collect();
-    let source = if cpu_to_gpu.len() >= limit {
-        cpu_to_gpu
-    } else {
-        visible
+    // Prioritize CpuToGpu edges, then stride evenly across the remaining edges to keep 60fps.
+    let mut cpu_to_gpu = Vec::new();
+    let mut other = Vec::new();
+    for edge in visible {
+        if edge.kind == FlowKind::CpuToGpu {
+            cpu_to_gpu.push(edge);
+        } else {
+            other.push(edge);
+        }
+    }
+    let stride = |source: &[FlowEdge], take: usize| -> Vec<FlowEdge> {
+        if take == 0 || source.is_empty() {
+            return Vec::new();
+        }
+        if source.len() <= take {
+            return source.to_vec();
+        }
+        let step = (source.len() as f64 / take as f64).max(1.0);
+        (0..take)
+            .map(|i| source[((i as f64 * step) as usize).min(source.len() - 1)])
+            .collect()
     };
-    let step = (source.len() as f64 / limit as f64).max(1.0);
-    (0..limit)
-        .map(|i| source[((i as f64 * step) as usize).min(source.len() - 1)])
-        .collect()
+    if cpu_to_gpu.len() >= limit {
+        return stride(&cpu_to_gpu, limit);
+    }
+    let mut out = cpu_to_gpu;
+    let remaining = limit - out.len();
+    out.extend(stride(&other, remaining));
+    out.sort_unstable_by_key(|e| (e.src_ts_ns, e.dst_ts_ns, e.flow_id));
+    out
 }
 
 /// Returns all causal flow edges entering or leaving a specific slice.

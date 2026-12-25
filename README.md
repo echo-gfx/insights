@@ -1,45 +1,64 @@
 # Echo Insights
 
-[简体中文](README.zh-CN.md) · [Getting started with screenshots](docs/getting-started.md) · [Open a linked capture](docs/getting-started.md#open-the-capture-for-the-selected-frame-or-pass) · [中文图文教程](docs/getting-started.zh-CN.md)
+[简体中文](README.zh-CN.md) · [Getting Started](docs/getting-started.md) · [Workbench Guide](docs/guide.md) · [CLI Reference](docs/cli.md) · [Formats & Tools](docs/tools.md)
 
-Echo Insights is a local graphics debugging workbench for rendering and engine developers. Find a slow frame, select a GPU pass, open the associated capture in a graphics debugger, then compare the next recording with the original.
+Echo Insights is a local graphics debugging workbench for rendering and engine developers. Spot a slow frame, isolate the GPU pass behind it, jump into your native graphics debugger with full context, and verify the fix by comparing two recordings side by side.
 
 ![Echo Insights comparing the same GBuffer pass across two recordings](docs/images/compare.en.png)
 
-## Try it with the included traces
+## Quick start
 
-From the repository root on Linux, enter the [Nix development shell](flake.nix) and build the desktop app. A graphical session is required for the UI. The examples use synthetic data and run without a vendor profiler.
+Build the desktop app and launch the included synthetic comparison. No vendor profiler is required.
+
+> **Prerequisites:** The desktop UI requires **Rust nightly**, a **C/C++20 compiler** (for the native Tracy and RGP readers), and desktop development libraries on Linux (listed in [`.github/actions/setup-linux-deps`](.github/actions/setup-linux-deps/action.yml)). For CLI-only usage on Linux or Windows, see [Build options](#build-options).
 
 ```sh
-nix develop --no-write-lock-file
 cargo build --locked -p insights-cli
 export PATH="$PWD/target/debug:$PATH"
 insights gui fixtures/tutorial/base.json --compare fixtures/tutorial/head.json
 ```
 
-Click **GBuffer** in **Regressions**. The two timelines align at the start of representative calls. The Inspector shows three calls per recording and a drop from **9 ms to 5 ms** per call. The [walkthrough](docs/getting-started.md) also covers frame spikes, copying debug context and sharing an offline report.
+Click **GBuffer** in **Regressions**. Both timelines align to the start of each recording's representative call, and the Inspector shows three calls per recording dropping from **9 ms to 5 ms** on average. Follow the [illustrated walkthrough](docs/getting-started.md) to trace frame-pacing spikes, copy debug context, export offline HTML reports, and link a real RenderDoc capture.
 
-The desktop follows the system language. Use **Settings → Language** (`Ctrl+,`) to select English or 简体中文. Human-readable CLI results default to English. Pass `--lang zh-CN` or `--lang system` to change them. Try `insights --lang zh-CN --help` for Chinese command descriptions. JSON fields, marker paths and event IDs stay the same.
+*Using Nix on Linux?* Enter the reproducible [development shell](flake.nix) before running Cargo:
 
-## Work with your captures
+```sh
+nix develop --no-write-lock-file
+```
+
+### Interface and CLI language
+
+The desktop app follows your system language and supports English and 简体中文 under **Settings → Appearance → Language** (`Ctrl+,`). Human-readable CLI output defaults to English; pass `--lang zh-CN` or `--lang system` to switch (including `--help`). JSON fields, marker paths, and event IDs are never translated.
+
+## Start from your own data
 
 | What you have | Where to start |
 | --- | --- |
-| Frame logs from PresentMon, MangoHud or an engine | Run `insights analyze PATH --fps 60` to find excursions and compare nearby counters. |
-| A Perfetto or Chrome trace | Open `insights gui PATH`, search with `Ctrl+F` and select a slice. `Ctrl+Shift+C` copies the debug context. |
-| A trace and a graphics capture | Open the folder, save its manifest and bind an attachment to a frame or pass. `Ctrl+Enter` opens a unique linked target. |
-| Two recordings | Run `insights compare BASE HEAD --domain gpu` or `insights compare BASE HEAD --format html -o comparison.html`. |
+| Frame logs (PresentMon, MangoHud, or engine CSV/JSON) | Run `insights analyze PATH --fps 60` to flag spikes and inspect counter changes against nearby normal frames. |
+| A Perfetto, Chrome Trace, Tracy, RGP, or SQLite timeline | Open `insights gui PATH`, search with `Ctrl+F`, select a slice, and press `Ctrl+Shift+C` to copy its debug context. |
+| A timeline alongside a native capture (`.rdc`, `.rgp`, `.tracy`, etc.) | Open the folder, click **Save manifest**, and bind the capture to a frame or pass. Press `Ctrl+Enter` to open a unique match. |
+| Before and after recordings | Run `insights compare BASE HEAD --domain gpu`, or generate a shareable report with `--format html -o comparison.html`. |
 
-Run `insights doctor` to check installed viewers, readers, and RenderDoc replay backends. Opening a primary `.rdc` directly replays it through local RenderDoc (preferring headless Python `renderdoc` and falling back to installed `qrenderdoc`) with local disk caching, so any selected pass or draw can jump straight to its EID in `qrenderdoc` via `Ctrl+Enter`. Linked `.rdc` assets inside a manifest remain fast header-only scans. Only replay trusted captures.
+Run `insights doctor` to inspect built-in readers, detected viewers, and RenderDoc replay backends. Opening an `.rdc` file directly replays it locally in an isolated subprocess (preferring headless Python `renderdoc` and falling back to `qrenderdoc`) and caches the extracted pass timings, counters, and EIDs on disk so any selected call jumps straight to its EID in `qrenderdoc` via `Ctrl+Enter`. Linked `.rdc` files inside a manifest remain fast header-only scans. Only replay or open trusted captures.
 
 ## Build options
 
-- Build the portable CLI with `cargo build --locked -p insights-cli --no-default-features`. The [CI workflow](.github/workflows/ci.yml) lists desktop packages for Ubuntu and tests headless builds on Linux and Windows.
-- Built-in readers include Perfetto, Chrome Trace, frame logs, timing CSV, pinned Tracy (0.9.0–0.11.1), AMD RGP queue timings, Nsight Systems SQLite, PIX Timing SQLite and RenderDoc `.rdc` (replayed locally with disk caching, falling back to header + thumbnail). Building requires a C/C++20 toolchain for the native readers.
-- To emit correlated frames, passes and submits from a custom engine, follow the [Chrome Trace JSON extension convention](docs/capture.zh-CN.md).
+- **Headless CLI (Linux & Windows, stable Rust 1.88+):**
+  ```sh
+  cargo build --locked -p insights-cli --no-default-features
+  ```
+- **Built-in readers:** Perfetto, Chrome Trace, CSV/JSON frame logs and timing exports, Tracy (0.9.0–0.11.1), AMD RGP queue timings, Nsight Systems SQLite, PIX Timing Capture SQLite, and RenderDoc `.rdc` (local replay with disk caching, falling back to header + thumbnail). A C/C++20 toolchain is required to compile the native readers. See the [CI workflow](.github/workflows/ci.yml) for tested Linux and Windows configurations.
 
-Further reading in Chinese includes the [workbench reference](docs/guide.zh-CN.md), [tool support](docs/tools.zh-CN.md), [collection and engine integration](docs/capture.zh-CN.md), [validation](docs/validation.zh-CN.md) and [project scope](docs/PLAN.md).
+## Documentation
+
+- [Getting Started](docs/getting-started.md) ([简体中文](docs/getting-started.zh-CN.md)) — Step-by-step illustrated walkthrough using checked-in examples, plus optional RenderDoc linking
+- [Workbench Guide](docs/guide.md) — Shortcuts, layout management, frame-pacing metrics, capture manifests, comparison workflows, and import filters
+- [CLI Reference](docs/cli.md) — Complete subcommands, flags, output formats, and environment variables
+- [Supported Formats and Tools](docs/tools.md) — Format capabilities, external viewer integration, and design trade-offs
+- [Engine Integration and RenderDoc Event Queries](docs/capture.md) — Custom engine Chrome Trace JSON schema and headless `insights replay`
+- [Validation and Reproduction](docs/validation.md) — Automated test suites, public trace reference numbers, and platform coverage
+- [Product Scope and Boundaries](docs/PLAN.md) — Project focus and acceptance criteria
 
 ## License
 
-Echo Insights is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. [Vendored components](third_party/README.md) retain their upstream licenses.
+Echo Insights is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. [Vendored third-party components](third_party/README.md) retain their upstream licenses.

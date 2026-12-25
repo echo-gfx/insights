@@ -1,0 +1,40 @@
+--- a/server/TracyWorker.cpp
++++ b/server/TracyWorker.cpp
+@@ -611,26 +611,26 @@
+     uint64_t sz;
+     {
+         f.Read( sz );
+-        assert( sz < 1024 );
++        if( sz >= 1024 ) throw LoadFailure( "Malformed Tracy capture: capture name exceeds 1024 bytes" );
+         char tmp[1024];
+         f.Read( tmp, sz );
+         m_captureName = std::string( tmp, tmp+sz );
+         if( m_captureName.empty() ) m_captureName = f.GetFilename();
+     }
+     {
+         f.Read( sz );
+-        assert( sz < 1024 );
++        if( sz >= 1024 ) throw LoadFailure( "Malformed Tracy capture: program name exceeds 1024 bytes" );
+         char tmp[1024];
+         f.Read( tmp, sz );
+         m_captureProgram = std::string( tmp, tmp+sz );
+         f.Read( m_captureTime );
+     }
+ 
+     f.Read( m_executableTime );
+ 
+     {
+         f.Read( sz );
+-        assert( sz < 1024 );
++        if( sz >= 1024 ) throw LoadFailure( "Malformed Tracy capture: host info exceeds 1024 bytes" );
+         char tmp[1024];
+         f.Read( tmp, sz );
+         m_hostInfo = std::string( tmp, tmp+sz );
+@@ -705,6 +705,7 @@
+         }
+         m_data.frames.Data()[i] = ptr;
+     }
++    if( m_data.frames.Data().empty() ) throw LoadFailure( "Malformed Tracy capture: missing base frame set" );
+     m_data.framesBase = m_data.frames.Data()[0];
+     assert( m_data.framesBase->name == 0 );
+ 

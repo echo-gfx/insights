@@ -409,3 +409,64 @@ class OpenCaptureFile:
     assert_eq!(replayed["actions"][0]["event"], 11);
     assert_eq!(replayed["actions"][0]["gpu_ns"], 4_000_000);
 }
+
+#[test]
+fn html_report_noscript_and_links_do_not_double_escape() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    fs::write(
+        d.join("trace.json"),
+        r#"[
+            {"ph":"X","name":"Frame","cat":"insights.frame","tid":1,"ts":0,"dur":10000,"args":{"frame_id":1}},
+            {"ph":"X","name":"Pass<A&B>","cat":"gpu","tid":2,"ts":100,"dur":9000},
+            {"ph":"X","name":"Frame","cat":"insights.frame","tid":1,"ts":10000,"dur":40000,"args":{"frame_id":2}},
+            {"ph":"X","name":"Pass<A&B>","cat":"gpu","tid":2,"ts":10100,"dur":39000}
+        ]"#,
+    )
+    .unwrap();
+    fs::write(d.join("a&b.rdc"), b"RDOC").unwrap();
+    fs::write(
+        d.join("insights.manifest.json"),
+        r#"{
+            "schema_version": 1,
+            "name": "escape-test",
+            "assets": [
+                {"kind": "chrome_trace", "path": "trace.json", "primary": true},
+                {"kind": "rdc", "path": "a&b.rdc"}
+            ]
+        }"#,
+    )
+    .unwrap();
+
+    let report_out = Command::new(env!("CARGO_BIN_EXE_insights"))
+        .current_dir(d)
+        .args(["analyze", "trace.json", "--format", "html"])
+        .output()
+        .unwrap();
+    assert!(report_out.status.success());
+    let report_html = String::from_utf8(report_out.stdout).unwrap();
+    let noscript = report_html
+        .split("<noscript><pre>")
+        .nth(1)
+        .and_then(|s| s.split("</pre></noscript>").next())
+        .expect("noscript fallback present");
+    assert!(noscript.contains("Pass&lt;A&amp;B&gt;"), "{noscript}");
+    assert!(!noscript.contains("&amp;lt;"), "double-escaped: {noscript}");
+    assert!(
+        !noscript.contains("&amp;amp;"),
+        "double-escaped: {noscript}"
+    );
+
+    let links_out = Command::new(env!("CARGO_BIN_EXE_insights"))
+        .current_dir(d)
+        .args(["links", "insights.manifest.json", "--format", "html"])
+        .output()
+        .unwrap();
+    assert!(links_out.status.success());
+    let links_html = String::from_utf8(links_out.stdout).unwrap();
+    assert!(links_html.contains("a&amp;b.rdc"), "{links_html}");
+    assert!(
+        !links_html.contains("&amp;amp;"),
+        "double-escaped links HTML: {links_html}"
+    );
+}

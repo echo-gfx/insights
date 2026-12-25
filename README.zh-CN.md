@@ -1,44 +1,66 @@
 # Echo Insights
 
-[English](README.md) · [图文入门](docs/getting-started.zh-CN.md) · [拉起原厂工具](docs/getting-started.zh-CN.md#选中帧或-pass-后打开对应抓包) · [工作台手册](docs/guide.zh-CN.md) · [工具支持](docs/tools.zh-CN.md)
+[English](README.md) · [图文入门](docs/getting-started.zh-CN.md) · [Workbench Guide](docs/guide.md) · [CLI Reference](docs/cli.md) · [Formats & Tools](docs/tools.md)
 
-Echo Insights 是面向渲染和引擎开发者的本地图形调试工作台。先从帧时间找到卡顿，再选中一次 GPU Pass，把帧号、队列和标记路径带到原厂工具中检查，最后用两份录制复查修复效果。
+Echo Insights 是面向渲染与引擎开发者的本地图形调试工作台。它帮助你串联完整的排查链路：先从帧时间定位卡顿，再在时间线上选中目标 GPU Pass，带着帧号、队列和标记路径跳转至原厂图形调试器，最后通过双录制对比验证优化效果。
 
-![在 Echo Insights 中对齐两次 GBuffer 调用并比较耗时](docs/images/compare.zh-CN.png)
+![在 Echo Insights 中对齐两次 GBuffer 调用并对比耗时](docs/images/compare.zh-CN.png)
 
-## 用仓库里的示例试一次
+## 快速上手
 
-在 Linux 图形会话中，从仓库根目录进入 [Nix 开发环境](flake.nix)，再依次执行构建和启动命令。示例使用模拟数据，无需安装显卡厂商的分析工具。
+使用仓库自带的模拟数据即可构建并体验双录制对比，无需安装任何显卡厂商工具。
+
+> **环境要求：** 构建桌面端需要 **Rust nightly**、**C/C++20 编译器**（用于内置 Tracy / RGP 原生读取器），Linux 还需图形界面开发库（依赖清单见 [`.github/actions/setup-linux-deps`](.github/actions/setup-linux-deps/action.yml)）。若只需无头命令行工具（支持 Linux 与 Windows 稳定版 Rust 1.88+），请参阅下方[构建选项](#构建选项)。
 
 ```sh
-nix develop --no-write-lock-file
 cargo build --locked -p insights-cli
 export PATH="$PWD/target/debug:$PATH"
 insights gui fixtures/tutorial/base.json --compare fixtures/tutorial/head.json
 ```
 
-点击下方「回归分析」中的 **GBuffer**。两条时间线会按代表调用的起点对齐。右侧显示两次录制各调用 3 次，平均每次从 **9 ms 降到 5 ms**。[图文教程](docs/getting-started.zh-CN.md)还会带你查找周期性卡顿、复制调试上下文并导出报告。
+打开后，点击下方「回归分析」中的 **GBuffer** 行。两条时间线会自动按各自代表调用的起点对齐，右侧检查器会显示两次录制各调用 3 次，单次平均耗时从 **9 ms 降至 5 ms**。完整操作请参考[图文入门教程](docs/getting-started.zh-CN.md)，涵盖周期性卡顿分析、复制调试上下文、导出离线报告以及关联真实的 RenderDoc 抓包。
 
-按 `Ctrl+,`，在 **Language / 语言** 里选择「跟随系统」、English 或简体中文。命令行默认输出英文，可加 `--lang zh-CN` 或 `--lang system`。运行 `insights --lang zh-CN --help` 查看中文命令说明。标记路径、事件号和 JSON 数据保持原样。
+*Linux 上使用 Nix？* 可先进入仓库提供的可复现[开发环境](flake.nix)，再执行上述 Cargo 命令：
+
+```sh
+nix develop --no-write-lock-file
+```
+
+### 界面与命令行语言
+
+桌面端默认跟随系统语言，可在 **设置 → 外观 → 语言**（`Ctrl+,`）中随时切换「跟随系统」、English 或简体中文。命令行输出默认使用英文，可通过 `--lang zh-CN` 或 `--lang system` 切换（包括 `--lang zh-CN --help`）。JSON 字段名、标记路径与事件号始终保持原样。
 
 ## 从自己的数据开始
 
-| 手头的数据 | 第一步 |
+| 手头的数据 | 推荐起步方式 |
 | --- | --- |
-| PresentMon、MangoHud 或引擎帧日志 | `insights analyze PATH --fps 60 --lang zh-CN`，对照正常帧查看计数器变化 |
-| Perfetto 或 Chrome Trace 时间线 | `insights gui PATH`，按 `Ctrl+F` 搜索，点选时间片后按 `Ctrl+Shift+C` 复制调试上下文 |
-| 时间线和原厂抓包 | 打开目录并保存清单，把附件绑定到帧或 Pass。仅有一个关联目标时按 `Ctrl+Enter` 打开 |
-| 修改前后的两份录制 | `insights compare BASE HEAD --domain gpu`，或用 `insights compare BASE HEAD --format html -o comparison.html --lang zh-CN` 分享结果 |
+| PresentMon、MangoHud 或引擎导出的帧日志 | 运行 `insights analyze PATH --fps 60 --lang zh-CN`，定位超预算帧并对照正常帧查看计数器变化。 |
+| Perfetto、Chrome Trace、Tracy、RGP 或 SQLite 时间线 | 运行 `insights gui PATH`，用 `Ctrl+F` 搜索并点选时间片，按 `Ctrl+Shift+C` 复制调试上下文。 |
+| 时间线与原厂抓包（`.rdc`、`.rgp`、`.tracy` 等） | 在工作台中打开所在目录并点击「保存清单」，将抓包绑定到目标帧或 Pass；唯一匹配时按 `Ctrl+Enter` 直接拉起查看器。 |
+| 修改前后的两份录制 | 运行 `insights compare BASE HEAD --domain gpu --lang zh-CN`，或加 `--format html -o comparison.html` 导出离线报告。 |
 
-用 `insights doctor --lang zh-CN` 检查本机工具与 RenderDoc 重放后端。直接打开 `.rdc` 时，Echo 会优先通过无头 RenderDoc Python 模块或已安装的 `qrenderdoc` 重放提取 Pass/Draw GPU 耗时、通用计数器与精确 EID 并本地缓存，选中任意调用即可直接 `Ctrl+Enter` 在 `qrenderdoc` 中定位；其他查看器使用带工具名的打开按钮，同时复制调试上下文。只在可信文件上执行重放。
+运行 `insights doctor --lang zh-CN` 可检查内置读取器、本机已检测到的外部查看器以及 RenderDoc 重放后端。直接打开主 `.rdc` 文件时，Echo 会在隔离进程中调用本机 RenderDoc 重放（优先无头 Python `renderdoc` 模块，回退已安装的 `qrenderdoc`）并缓存 Pass 耗时、通用计数器与精确 EID，选中任意调用后按 `Ctrl+Enter` 即可直接在 `qrenderdoc` 中定位。作为清单附件关联的 `.rdc` 仅执行快速文件头扫描，不会自动重放。请仅对可信文件执行重放或打开操作。
 
-## 构建与参考
+## 构建选项
 
-- 只用命令行时，执行 `cargo build --locked -p insights-cli --no-default-features`。[CI 配置](.github/workflows/ci.yml)列出了 Ubuntu 桌面构建依赖和 Linux、Windows 命令行测试。
-- 默认内置 Perfetto、Chrome Trace、帧日志、计时 CSV、Tracy（0.9.0–0.11.1）、RGP 队列计时、Nsight Systems / PIX Timing SQLite 与 RenderDoc `.rdc` 读取器（支持本机 RenderDoc 重放与缓存，不可重放时降级为文件头和缩略图）。构建原生读取器需要 C/C++20 工具链。
-- [工作台手册](docs/guide.zh-CN.md)介绍快捷键、统计口径、清单和绑定。[工具支持](docs/tools.zh-CN.md)列出不同格式能读取什么，以及哪些操作要回到原厂工具完成。
-- [引擎接入与事件查询](docs/capture.zh-CN.md)说明自定义引擎的 Chrome Trace JSON 扩展字段约定和 RenderDoc 无头事件查询。[验证记录](docs/validation.zh-CN.md)列出可复现的测试和设备覆盖范围。[产品边界](docs/PLAN.md)说明项目定位。
+- **无头命令行构建（Linux / Windows，稳定版 Rust 1.88+）：**
+  ```sh
+  cargo build --locked -p insights-cli --no-default-features
+  ```
+- **内置读取器：** 支持 Perfetto、Chrome Trace、CSV/JSON 帧日志与计时导出、Tracy（0.9.0–0.11.1）、AMD RGP 队列计时、Nsight Systems SQLite、PIX Timing Capture SQLite 以及 RenderDoc `.rdc`（支持本机重放与磁盘缓存，无重放环境时降级为文件头和缩略图）。编译原生读取器需要 C/C++20 工具链；已验证的 Linux / Windows 构建配置见 [CI 工作流](.github/workflows/ci.yml)。
+
+## 文档导航
+
+入门教程提供中英双语，其余深度参考文档统一以英文维护：
+
+- [图文入门](docs/getting-started.zh-CN.md)（[English](docs/getting-started.md)）— 基于仓库内置示例的五步完整演练，另附可选的 RenderDoc 实机关联指南
+- [Workbench Guide](docs/guide.md) — 快捷键、面板布局、帧时间与队列指标口径、抓包清单与绑定、对比工作流及导入筛选
+- [CLI Reference](docs/cli.md) — 全部命令行子命令、参数选项、输出格式与环境变量速查
+- [Supported Formats and Tools](docs/tools.md) — 各格式可提供的证据、外部查看器支持与工程取舍
+- [Engine Integration and RenderDoc Event Queries](docs/capture.md) — 自研引擎 Chrome Trace JSON 扩展约定与无头 `insights replay` 查询
+- [Validation and Reproduction](docs/validation.md) — 自动化测试、公开抓包对照基准与平台验收边界
+- [Product Scope and Boundaries](docs/PLAN.md) — 项目定位与接入验收标准
 
 ## 许可证
 
-Echo Insights 采用 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 双许可证，可任选其一。[随仓库分发的第三方代码](third_party/README.md)沿用各自的上游许可证。
+Echo Insights 采用 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 双许可证，可任选其一。[随仓库分发的第三方组件](third_party/README.md)保留各自的上游许可证。

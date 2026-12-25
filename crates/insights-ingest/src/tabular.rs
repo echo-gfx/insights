@@ -349,6 +349,7 @@ impl Stream {
 fn parse_rows(
     rows: impl Iterator<Item = Result<StringRecord>>,
     c: &Columns,
+    metadata: Option<&crate::manifest::ManifestMetadata>,
 ) -> Result<TraceSession> {
     let mut layout = None;
     let mut streams: BTreeMap<(String, String, String), Stream> = BTreeMap::new();
@@ -411,6 +412,9 @@ fn parse_rows(
             );
         }
     }
+    if let Some(metadata) = metadata {
+        crate::manifest::merge_metadata(s, metadata)?;
+    }
     stream.events.finish()
 }
 pub fn csv(reader: impl Read, c: &Columns) -> Result<TraceSession> {
@@ -419,34 +423,45 @@ pub fn csv(reader: impl Read, c: &Columns) -> Result<TraceSession> {
         .flexible(true)
         .trim(csv::Trim::All)
         .from_reader(reader);
-    parse_rows(r.records().map(|r| Ok(r?)), c)
+    parse_rows(r.records().map(|r| Ok(r?)), c, None)
 }
 pub fn json(value: Value, c: &Columns) -> Result<TraceSession> {
     let rows = value
         .as_array()
         .or_else(|| value.get("frames")?.as_array())
         .context("expected an array or a frames object")?;
-    let first = rows
-        .first()
-        .and_then(Value::as_object)
-        .context("empty or invalid frame log")?;
-    let headers: StringRecord = first.keys().map(String::as_str).collect();
+    let mut header_names: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for row in rows {
+        let obj = row.as_object().context("frame must be an object")?;
+        for k in obj.keys() {
+            if seen.insert(k.clone()) {
+                header_names.push(k.clone());
+            }
+        }
+    }
+    ensure!(!header_names.is_empty(), "empty or invalid frame log");
+    let headers: StringRecord = header_names.iter().map(String::as_str).collect();
     let records = rows.iter().map(|row| {
-        ensure!(row.is_object(), "frame must be an object");
+        let obj = row.as_object().context("frame must be an object")?;
         Ok(headers
             .iter()
-            .map(|name| match &row[name] {
-                Value::Null => String::new(),
-                Value::String(t) => t.clone(),
-                v => v.to_string(),
+            .map(|name| match obj.get(name) {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(t)) => t.clone(),
+                Some(v) => v.to_string(),
             })
             .collect())
     });
-    let mut session = parse_rows(std::iter::once(Ok(headers.clone())).chain(records), c)?;
-    if let Some(metadata) = value.get("insights") {
-        crate::manifest::merge_metadata(&mut session, &serde_json::from_value(metadata.clone())?)?;
-    }
-    Ok(session)
+    let metadata = value
+        .get("insights")
+        .map(|m| serde_json::from_value::<crate::manifest::ManifestMetadata>(m.clone()))
+        .transpose()?;
+    parse_rows(
+        std::iter::once(Ok(headers.clone())).chain(records),
+        c,
+        metadata.as_ref(),
+    )
 }
 
 #[cfg(test)]
@@ -513,5 +528,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.end_ns, 100);
+    }
+
+    #[test]
+    fn json_union_headers_and_insights_clock_origin_shift() {
+        let s = json(
+            serde_json::json!({
+                "insights": {
+                    "clock_id": "monotonic",
+                    "clock_origin_ns": 1000
+                },
+                "frames": [
+                    {"timestamp_ms": 2000.0, "FrameTimeMs": 10.0},
+                    {"timestamp_ms": 2010.0, "FrameTimeMs": 12.0, "gpu_load": 85.0}
+                ]
+            }),
+            &Columns::default(),
+        )
+        .unwrap();
+        assert_eq!(s.frames.len(), 2);
+        // gpu_load only appeared on row 2, yet must still be captured in the header union.
+        let gpu_load = s
+            .counters
+            .iter()
+            .find(|c| c.name == "gpu_load")
+            .expect("sparse column from later row preserved");
+        assert_eq!(gpu_load.samples.len(), 1);
+        assert!((gpu_load.samples[0].value - 85.0).abs() < 1e-6);
+        // clock_origin_ns must include the 2000ms (2_000_000_000 ns) first-frame shift.
+        assert_eq!(s.metadata.clock_origin_ns, Some(2_000_001_000));
     }
 }

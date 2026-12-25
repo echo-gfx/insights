@@ -862,3 +862,45 @@ fn primary_rdc_slice_exposes_direct_eid_without_manual_binding(cx: &mut TestAppC
     assert!(text.contains("direct.rdc"), "{text}");
     assert!(text.contains("EID 42"), "{text}");
 }
+
+#[gpui_kit::test]
+fn compare_hover_does_not_hijack_active_side_and_preset_clears_search_cursor(
+    cx: &mut TestAppContext,
+) {
+    let (ws, mut cx) = mount(cx, true);
+    assert_eq!(ws.read_with(&cx, |ws, _| ws.page), AppPage::Compare);
+
+    // Pure hover event (`activate: false`) on side 1 must NOT hijack `ws.pair.active` from side 0.
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, _| ws.pair.active = 0);
+        let side1 = ws.read(cx).pair.timelines[1].clone();
+        side1.update(cx, |_, cx| {
+            cx.emit(crate::panels::ViewportChanged { activate: false });
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(&cx, |ws, _| ws.pair.active), 0);
+
+    // Explicit interaction (`activate: true`) on side 1 MUST activate side 1.
+    cx.update(|_, cx| {
+        let side1 = ws.read(cx).pair.timelines[1].clone();
+        side1.update(cx, |_, cx| {
+            cx.emit(crate::panels::ViewportChanged { activate: true });
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(&cx, |ws, _| ws.pair.active), 1);
+
+    // Switching page via set_preset must route through navigate() and clear stale search_cursor.
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.search_cursor = Some(0);
+            ws.set_preset(Preset::Analysis, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    ws.read_with(&cx, |ws, _| {
+        assert_eq!(ws.page, AppPage::Workspace);
+        assert!(ws.search_cursor.is_none());
+    });
+}

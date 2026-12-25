@@ -205,12 +205,9 @@ pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> Trace
                 .get(name.as_str())
                 .and_then(|u| *u)
                 .map(str::to_owned);
-            CounterTrack {
-                name,
-                unit,
-                samples,
-            }
+            CounterTrack::new(name, unit, samples)
         })
+        .filter(|track| !track.samples.is_empty())
         .collect();
 
     let total_ns = cursor_ns;

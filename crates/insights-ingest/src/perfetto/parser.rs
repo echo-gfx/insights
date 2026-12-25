@@ -31,7 +31,7 @@ struct SequenceState {
 
 enum RawPendingSliceEvent {
     Begin {
-        stamp: RawClockStamp,
+        stamp_id: usize,
         name_id: StringId,
         category_id: StringId,
         annotations: Vec<RawAnnotation>,
@@ -39,12 +39,12 @@ enum RawPendingSliceEvent {
         terminating_flow_ids: Vec<u64>,
     },
     End {
-        stamp: RawClockStamp,
+        stamp_id: usize,
     },
 }
 
 struct RawDirectSlice {
-    stamp: RawClockStamp,
+    stamp_id: usize,
     dur_ns: u64,
     depth: u16,
     name_id: StringId,
@@ -53,11 +53,18 @@ struct RawDirectSlice {
 }
 
 struct RawCounterSample {
-    stamp: RawClockStamp,
+    stamp_id: usize,
     value: f64,
 }
 
+#[derive(Clone, Eq, Hash, PartialEq)]
+enum CounterKey {
+    TrackUuid(u64),
+    Named(String),
+}
+
 struct RawCounterTrack {
+    key: CounterKey,
     name: String,
     unit: Option<String>,
     samples: Vec<RawCounterSample>,
@@ -144,8 +151,9 @@ pub(super) struct StreamingParser {
     track_descriptors: FxHashMap<u64, TrackDescriptor>,
     counter_descriptors: FxHashMap<u64, (String, Option<String>)>,
     counter_tracks: Vec<RawCounterTrack>,
-    counter_indexes: FxHashMap<String, usize>,
+    counter_indexes: FxHashMap<CounterKey, usize>,
     clocks: GlobalClockState,
+    packet_stamps: Vec<RawClockStamp>,
     sequences: FxHashMap<u32, SequenceState>,
     next_gpu_uuid: u64,
     // Interned hardware queue IDs have packet sequence scope. Different
@@ -153,7 +161,6 @@ pub(super) struct StreamingParser {
     // Include the resolved name so an incremental reset can reassign an IID
     // without splitting a queue that is re-declared with the same name.
     gpu_track_uuids: FxHashMap<(u32, i32, u64, StringId), u64>,
-    event_order: u64,
 }
 
 impl StreamingParser {
@@ -174,10 +181,10 @@ impl StreamingParser {
             counter_tracks: Vec::new(),
             counter_indexes: FxHashMap::default(),
             clocks: GlobalClockState::default(),
+            packet_stamps: Vec::new(),
             sequences: FxHashMap::default(),
             next_gpu_uuid: u64::MAX,
             gpu_track_uuids: FxHashMap::default(),
-            event_order: 0,
         }
     }
 
@@ -214,8 +221,7 @@ impl StreamingParser {
         }
 
         if let Some(snapshot) = &packet.clock_snapshot {
-            self.clocks.update_from_snapshot(snapshot);
-            sequence.reset_epoch = sequence.reset_epoch.wrapping_add(1);
+            self.clocks.update_from_snapshot(sequence_id, snapshot);
         }
 
         if let Some(interned_data) = &packet.interned_data {
@@ -230,46 +236,28 @@ impl StreamingParser {
             return;
         };
 
+        // Record the packet timestamp once regardless of payload type or sample fan-out so
+        // incremental clocks advance exactly once per timestamped packet.
+        let stamp_id = self.packet_stamps.len();
+        self.packet_stamps.push(RawClockStamp {
+            raw_timestamp,
+            clock_id: packet.timestamp_clock_id,
+            default_clock_id,
+            sequence_id,
+            reset_epoch,
+            snapshot_epoch: self.clocks.snapshot_epoch(),
+        });
+
         if let Some(event) = &packet.track_event {
-            let order = self.event_order;
-            self.event_order += 1;
-            let stamp = RawClockStamp {
-                raw_timestamp,
-                clock_id: packet.timestamp_clock_id,
-                default_clock_id,
-                sequence_id,
-                reset_epoch,
-                order,
-            };
-            self.ingest_track_event(sequence_id, event, stamp, default_track_uuid);
+            self.ingest_track_event(sequence_id, event, stamp_id, default_track_uuid);
         }
 
         if let Some(event) = &packet.gpu_render_stage_event {
-            let order = self.event_order;
-            self.event_order += 1;
-            let stamp = RawClockStamp {
-                raw_timestamp,
-                clock_id: packet.timestamp_clock_id,
-                default_clock_id,
-                sequence_id,
-                reset_epoch,
-                order,
-            };
-            self.ingest_gpu_render_stage(sequence_id, event, stamp);
+            self.ingest_gpu_render_stage(sequence_id, event, stamp_id);
         }
 
         if let Some(event) = &packet.gpu_counter_event {
-            let order = self.event_order;
-            self.event_order += 1;
-            let stamp = RawClockStamp {
-                raw_timestamp,
-                clock_id: packet.timestamp_clock_id,
-                default_clock_id,
-                sequence_id,
-                reset_epoch,
-                order,
-            };
-            self.ingest_gpu_counter(sequence_id, event, stamp);
+            self.ingest_gpu_counter(sequence_id, event, stamp_id);
         }
     }
 
@@ -368,7 +356,7 @@ impl StreamingParser {
         &mut self,
         sequence_id: u32,
         event: &TrackEvent,
-        stamp: RawClockStamp,
+        stamp_id: usize,
         default_track_uuid: Option<u64>,
     ) {
         let uuid = event.track_uuid.or(default_track_uuid).unwrap_or(0);
@@ -405,7 +393,7 @@ impl StreamingParser {
                 self.tracks[track_index]
                     .pending_events
                     .push(RawPendingSliceEvent::Begin {
-                        stamp,
+                        stamp_id,
                         name_id,
                         category_id,
                         annotations,
@@ -427,13 +415,13 @@ impl StreamingParser {
                 let track_index = self.ensure_track(uuid);
                 self.tracks[track_index]
                     .pending_events
-                    .push(RawPendingSliceEvent::End { stamp });
+                    .push(RawPendingSliceEvent::End { stamp_id });
             }
             Ok(TrackEventType::Counter) => {
                 let value = event
                     .double_counter_value
                     .or_else(|| event.counter_value.map(|value| value as f64));
-                if let Some(value) = value {
+                if let Some(value) = value.filter(|v| v.is_finite()) {
                     let (name, unit) = self
                         .counter_descriptors
                         .get(&uuid)
@@ -442,9 +430,10 @@ impl StreamingParser {
                     add_raw_counter_sample(
                         &mut self.counter_tracks,
                         &mut self.counter_indexes,
+                        CounterKey::TrackUuid(uuid),
                         name,
                         unit,
-                        stamp,
+                        stamp_id,
                         value,
                     );
                 }
@@ -457,7 +446,7 @@ impl StreamingParser {
         &mut self,
         sequence_id: u32,
         event: &GpuRenderStageEvent,
-        stamp: RawClockStamp,
+        stamp_id: usize,
     ) {
         let queue_iid = event
             .hw_queue_iid
@@ -495,7 +484,7 @@ impl StreamingParser {
         let duration_ns = event.duration.unwrap_or_default();
         let track_index = self.ensure_gpu_track(gpu_uuid, queue_name_id);
         self.tracks[track_index].direct_slices.push(RawDirectSlice {
-            stamp,
+            stamp_id,
             dur_ns: duration_ns,
             depth: 0,
             name_id,
@@ -504,12 +493,7 @@ impl StreamingParser {
         });
     }
 
-    fn ingest_gpu_counter(
-        &mut self,
-        sequence_id: u32,
-        event: &GpuCounterEvent,
-        stamp: RawClockStamp,
-    ) {
+    fn ingest_gpu_counter(&mut self, sequence_id: u32, event: &GpuCounterEvent, stamp_id: usize) {
         let sequence = self.sequences.get(&sequence_id);
         let descriptor = event
             .counter_descriptor_iid
@@ -530,13 +514,14 @@ impl StreamingParser {
             let value = sample
                 .double_value
                 .or_else(|| sample.int_value.map(|value| value as f64));
-            if let Some(value) = value {
+            if let Some(value) = value.filter(|v| v.is_finite()) {
                 add_raw_counter_sample(
                     &mut self.counter_tracks,
                     &mut self.counter_indexes,
+                    CounterKey::Named(name.clone()),
                     name,
                     unit,
-                    stamp,
+                    stamp_id,
                     value,
                 );
             }
@@ -568,22 +553,81 @@ impl StreamingParser {
             uuid_to_new_id.insert(track.uuid, index as TrackId);
         }
 
-        let (min_timestamp, max_timestamp, built_tracks, track_flows, counters) =
-            if !self.clocks.has_incremental() {
-                finish_absolute(
-                    &self.clocks,
-                    active_tracks,
-                    self.counter_tracks,
-                    &uuid_to_new_id,
-                )
+        let resolved_ts = self.clocks.resolve_all(&self.packet_stamps);
+        let mut min_timestamp = u64::MAX;
+        let mut max_timestamp = 0_u64;
+        let mut total_items = 0usize;
+
+        for track in &active_tracks {
+            total_items += track.pending_events.len() + track.direct_slices.len();
+            for ev in &track.pending_events {
+                let stamp_id = match ev {
+                    RawPendingSliceEvent::Begin { stamp_id, .. }
+                    | RawPendingSliceEvent::End { stamp_id } => *stamp_id,
+                };
+                let ts = resolved_ts[stamp_id];
+                min_timestamp = min_timestamp.min(ts);
+                max_timestamp = max_timestamp.max(ts);
+            }
+            for slice in &track.direct_slices {
+                let ts = resolved_ts[slice.stamp_id];
+                min_timestamp = min_timestamp.min(ts);
+                max_timestamp = max_timestamp.max(ts.saturating_add(slice.dur_ns));
+            }
+        }
+        for counter in &self.counter_tracks {
+            for sample in &counter.samples {
+                let ts = resolved_ts[sample.stamp_id];
+                min_timestamp = min_timestamp.min(ts);
+                max_timestamp = max_timestamp.max(ts);
+            }
+        }
+        if min_timestamp == u64::MAX {
+            min_timestamp = 0;
+        }
+
+        let build_one = |(index, acc): (usize, TrackAccumulator)| {
+            let track_id = index as TrackId;
+            let parent_id = acc
+                .parent_uuid
+                .and_then(|parent_uuid| uuid_to_new_id.get(&parent_uuid).copied());
+            build_track(track_id, parent_id, acc, min_timestamp, &resolved_ts)
+        };
+
+        let (built_tracks, track_flows): (Vec<Track>, Vec<Vec<FlowEndpoint>>) =
+            if active_tracks.len() >= 2 && total_items >= PARALLEL_TRACK_EVENTS {
+                active_tracks
+                    .into_par_iter()
+                    .enumerate()
+                    .map(build_one)
+                    .unzip()
             } else {
-                finish_incremental(
-                    &self.clocks,
-                    active_tracks,
-                    self.counter_tracks,
-                    &uuid_to_new_id,
-                )
+                active_tracks.into_iter().enumerate().map(build_one).unzip()
             };
+
+        let counter_descriptors = &self.counter_descriptors;
+        let counters: Vec<CounterTrack> = self
+            .counter_tracks
+            .into_iter()
+            .map(|counter| {
+                let (name, unit) = match counter.key {
+                    CounterKey::TrackUuid(uuid) => counter_descriptors
+                        .get(&uuid)
+                        .cloned()
+                        .unwrap_or((counter.name, counter.unit)),
+                    CounterKey::Named(_) => (counter.name, counter.unit),
+                };
+                let samples = counter
+                    .samples
+                    .into_iter()
+                    .map(|sample| CounterSample {
+                        timestamp_ns: resolved_ts[sample.stamp_id].saturating_sub(min_timestamp),
+                        value: sample.value,
+                    })
+                    .collect();
+                CounterTrack::new(name, unit, samples)
+            })
+            .collect();
 
         let mut flow_endpoints: FxHashMap<u64, Vec<FlowEndpoint>> = FxHashMap::default();
         for endpoints in track_flows {
@@ -601,6 +645,7 @@ impl StreamingParser {
                 (
                     ep.start_ns,
                     ep.end_ns,
+                    ep.is_terminating,
                     ep.track_id,
                     ep.depth,
                     ep.slice_index,
@@ -610,7 +655,7 @@ impl StreamingParser {
                 let src = &pair[0];
                 let dst = &pair[1];
                 if src.is_terminating {
-                    break;
+                    continue;
                 }
                 if (src.track_id, src.depth, src.slice_index)
                     == (dst.track_id, dst.depth, dst.slice_index)
@@ -659,286 +704,12 @@ impl StreamingParser {
     }
 }
 
-fn finish_absolute(
-    clocks: &GlobalClockState,
-    active_tracks: Vec<TrackAccumulator>,
-    counter_tracks: Vec<RawCounterTrack>,
-    uuid_to_new_id: &FxHashMap<u64, TrackId>,
-) -> (
-    u64,
-    u64,
-    Vec<Track>,
-    Vec<Vec<FlowEndpoint>>,
-    Vec<CounterTrack>,
-) {
-    let mut min_timestamp = u64::MAX;
-    let mut max_timestamp = 0_u64;
-    let mut total_items = 0usize;
-
-    for track in &active_tracks {
-        total_items += track.pending_events.len() + track.direct_slices.len();
-        for ev in &track.pending_events {
-            let stamp = match ev {
-                RawPendingSliceEvent::Begin { stamp, .. } | RawPendingSliceEvent::End { stamp } => {
-                    *stamp
-                }
-            };
-            let ts = clocks.convert_absolute(stamp);
-            min_timestamp = min_timestamp.min(ts);
-            max_timestamp = max_timestamp.max(ts);
-        }
-        for slice in &track.direct_slices {
-            let ts = clocks.convert_absolute(slice.stamp);
-            min_timestamp = min_timestamp.min(ts);
-            max_timestamp = max_timestamp.max(ts.saturating_add(slice.dur_ns));
-        }
-    }
-    for counter in &counter_tracks {
-        for sample in &counter.samples {
-            let ts = clocks.convert_absolute(sample.stamp);
-            min_timestamp = min_timestamp.min(ts);
-            max_timestamp = max_timestamp.max(ts);
-        }
-    }
-    if min_timestamp == u64::MAX {
-        min_timestamp = 0;
-    }
-
-    let build_one = |(index, acc): (usize, TrackAccumulator)| {
-        let track_id = index as TrackId;
-        let parent_id = acc
-            .parent_uuid
-            .and_then(|parent_uuid| uuid_to_new_id.get(&parent_uuid).copied());
-        build_track(
-            track_id,
-            parent_id,
-            acc,
-            min_timestamp,
-            |_, stamp| clocks.convert_absolute(stamp),
-            |_, stamp| clocks.convert_absolute(stamp),
-        )
-    };
-
-    let (built_tracks, track_flows): (Vec<Track>, Vec<Vec<FlowEndpoint>>) =
-        if active_tracks.len() >= 2 && total_items >= PARALLEL_TRACK_EVENTS {
-            active_tracks
-                .into_par_iter()
-                .enumerate()
-                .map(build_one)
-                .unzip()
-        } else {
-            active_tracks.into_iter().enumerate().map(build_one).unzip()
-        };
-
-    let counters = counter_tracks
-        .into_iter()
-        .map(|counter| {
-            let mut samples: Vec<CounterSample> = counter
-                .samples
-                .into_iter()
-                .map(|sample| CounterSample {
-                    timestamp_ns: clocks
-                        .convert_absolute(sample.stamp)
-                        .saturating_sub(min_timestamp),
-                    value: sample.value,
-                })
-                .collect();
-            samples.sort_unstable_by_key(|s| s.timestamp_ns);
-            CounterTrack {
-                name: counter.name,
-                unit: counter.unit,
-                samples,
-            }
-        })
-        .collect();
-
-    (
-        min_timestamp,
-        max_timestamp,
-        built_tracks,
-        track_flows,
-        counters,
-    )
-}
-
-fn finish_incremental(
-    clocks: &GlobalClockState,
-    active_tracks: Vec<TrackAccumulator>,
-    counter_tracks: Vec<RawCounterTrack>,
-    uuid_to_new_id: &FxHashMap<u64, TrackId>,
-) -> (
-    u64,
-    u64,
-    Vec<Track>,
-    Vec<Vec<FlowEndpoint>>,
-    Vec<CounterTrack>,
-) {
-    enum StampRef {
-        Pending {
-            track_idx: usize,
-            event_idx: usize,
-        },
-        Direct {
-            track_idx: usize,
-            slice_idx: usize,
-        },
-        Counter {
-            counter_idx: usize,
-            sample_idx: usize,
-        },
-    }
-
-    let mut ordered_stamps: Vec<(u64, RawClockStamp, StampRef)> = Vec::new();
-    for (track_idx, track) in active_tracks.iter().enumerate() {
-        for (event_idx, ev) in track.pending_events.iter().enumerate() {
-            let stamp = match ev {
-                RawPendingSliceEvent::Begin { stamp, .. } | RawPendingSliceEvent::End { stamp } => {
-                    *stamp
-                }
-            };
-            ordered_stamps.push((
-                stamp.order,
-                stamp,
-                StampRef::Pending {
-                    track_idx,
-                    event_idx,
-                },
-            ));
-        }
-        for (slice_idx, slice) in track.direct_slices.iter().enumerate() {
-            ordered_stamps.push((
-                slice.stamp.order,
-                slice.stamp,
-                StampRef::Direct {
-                    track_idx,
-                    slice_idx,
-                },
-            ));
-        }
-    }
-    for (counter_idx, counter) in counter_tracks.iter().enumerate() {
-        for (sample_idx, sample) in counter.samples.iter().enumerate() {
-            ordered_stamps.push((
-                sample.stamp.order,
-                sample.stamp,
-                StampRef::Counter {
-                    counter_idx,
-                    sample_idx,
-                },
-            ));
-        }
-    }
-    ordered_stamps.sort_unstable_by_key(|(order, _, _)| *order);
-
-    let mut resolved_pending: Vec<Vec<u64>> = active_tracks
-        .iter()
-        .map(|t| vec![0_u64; t.pending_events.len()])
-        .collect();
-    let mut resolved_direct: Vec<Vec<u64>> = active_tracks
-        .iter()
-        .map(|t| vec![0_u64; t.direct_slices.len()])
-        .collect();
-    let mut resolved_counter: Vec<Vec<u64>> = counter_tracks
-        .iter()
-        .map(|c| vec![0_u64; c.samples.len()])
-        .collect();
-
-    let mut incremental_state: FxHashMap<(u32, u32, u32), u64> = FxHashMap::default();
-    let mut min_timestamp = u64::MAX;
-    let mut max_timestamp = 0_u64;
-
-    for (_, stamp, target) in ordered_stamps {
-        let ts = clocks.convert(stamp, &mut incremental_state);
-        min_timestamp = min_timestamp.min(ts);
-        match target {
-            StampRef::Pending {
-                track_idx,
-                event_idx,
-            } => {
-                resolved_pending[track_idx][event_idx] = ts;
-                max_timestamp = max_timestamp.max(ts);
-            }
-            StampRef::Direct {
-                track_idx,
-                slice_idx,
-            } => {
-                resolved_direct[track_idx][slice_idx] = ts;
-                let dur = active_tracks[track_idx].direct_slices[slice_idx].dur_ns;
-                max_timestamp = max_timestamp.max(ts.saturating_add(dur));
-            }
-            StampRef::Counter {
-                counter_idx,
-                sample_idx,
-            } => {
-                resolved_counter[counter_idx][sample_idx] = ts;
-                max_timestamp = max_timestamp.max(ts);
-            }
-        }
-    }
-    if min_timestamp == u64::MAX {
-        min_timestamp = 0;
-    }
-
-    let (built_tracks, track_flows): (Vec<Track>, Vec<Vec<FlowEndpoint>>) = active_tracks
-        .into_iter()
-        .enumerate()
-        .map(|(index, acc)| {
-            let track_id = index as TrackId;
-            let parent_id = acc
-                .parent_uuid
-                .and_then(|parent_uuid| uuid_to_new_id.get(&parent_uuid).copied());
-            let direct_ts = &resolved_direct[index];
-            let pending_ts = &resolved_pending[index];
-            build_track(
-                track_id,
-                parent_id,
-                acc,
-                min_timestamp,
-                |slice_idx, _| direct_ts[slice_idx],
-                |event_idx, _| pending_ts[event_idx],
-            )
-        })
-        .unzip();
-
-    let counters = counter_tracks
-        .into_iter()
-        .enumerate()
-        .map(|(counter_idx, counter)| {
-            let mut samples: Vec<CounterSample> = counter
-                .samples
-                .into_iter()
-                .enumerate()
-                .map(|(sample_idx, sample)| CounterSample {
-                    timestamp_ns: resolved_counter[counter_idx][sample_idx]
-                        .saturating_sub(min_timestamp),
-                    value: sample.value,
-                })
-                .collect();
-            samples.sort_unstable_by_key(|s| s.timestamp_ns);
-            CounterTrack {
-                name: counter.name,
-                unit: counter.unit,
-                samples,
-            }
-        })
-        .collect();
-
-    (
-        min_timestamp,
-        max_timestamp,
-        built_tracks,
-        track_flows,
-        counters,
-    )
-}
-
 fn build_track(
     track_id: TrackId,
     parent_id: Option<TrackId>,
     acc: TrackAccumulator,
     min_timestamp: u64,
-    resolve_direct: impl Fn(usize, RawClockStamp) -> u64,
-    resolve_pending: impl Fn(usize, RawClockStamp) -> u64,
+    resolved_ts: &[u64],
 ) -> (Track, Vec<FlowEndpoint>) {
     let mut raw_slices: Vec<RawSlice> =
         Vec::with_capacity(acc.direct_slices.len() + acc.pending_events.len() / 2);
@@ -946,8 +717,8 @@ fn build_track(
     let mut raw_flow_refs: Vec<(usize, u64, bool)> = Vec::new();
     let mut track_end_ns = 0_u64;
 
-    for (slice_idx, direct) in acc.direct_slices.into_iter().enumerate() {
-        let start_ns = resolve_direct(slice_idx, direct.stamp);
+    for direct in acc.direct_slices {
+        let start_ns = resolved_ts[direct.stamp_id];
         track_end_ns = track_end_ns.max(start_ns.saturating_add(direct.dur_ns));
         raw_slices.push(RawSlice {
             start_ns,
@@ -963,27 +734,26 @@ fn build_track(
         let mut pending: Vec<PendingSliceEvent> = acc
             .pending_events
             .into_iter()
-            .enumerate()
-            .map(|(event_idx, ev)| match ev {
+            .map(|ev| match ev {
                 RawPendingSliceEvent::Begin {
-                    stamp,
+                    stamp_id,
                     name_id,
                     category_id,
                     annotations,
                     flow_ids,
                     terminating_flow_ids,
                 } => PendingSliceEvent::Begin {
-                    timestamp_ns: resolve_pending(event_idx, stamp),
-                    order: stamp.order,
+                    timestamp_ns: resolved_ts[stamp_id],
+                    order: stamp_id as u64,
                     name_id,
                     category_id,
                     annotations,
                     flow_ids,
                     terminating_flow_ids,
                 },
-                RawPendingSliceEvent::End { stamp } => PendingSliceEvent::End {
-                    timestamp_ns: resolve_pending(event_idx, stamp),
-                    order: stamp.order,
+                RawPendingSliceEvent::End { stamp_id } => PendingSliceEvent::End {
+                    timestamp_ns: resolved_ts[stamp_id],
+                    order: stamp_id as u64,
                 },
             })
             .collect();
@@ -1074,7 +844,7 @@ fn build_track(
     let domain = track.domain();
     let mut endpoints = Vec::with_capacity(raw_flow_refs.len());
     for (raw_idx, flow_id, is_terminating) in raw_flow_refs {
-        if let Some(&(depth, slice_index)) = placements.get(raw_idx)
+        if let Some(&Some((depth, slice_index))) = placements.get(raw_idx)
             && let Some(slice) = track.slice(depth, slice_index as usize)
         {
             endpoints.push(FlowEndpoint {
@@ -1138,18 +908,20 @@ fn descriptor_metadata(descriptor: &TrackDescriptor, uuid: u64) -> (String, Trac
 
 fn add_raw_counter_sample(
     counters: &mut Vec<RawCounterTrack>,
-    indexes: &mut FxHashMap<String, usize>,
+    indexes: &mut FxHashMap<CounterKey, usize>,
+    key: CounterKey,
     name: String,
     unit: Option<String>,
-    stamp: RawClockStamp,
+    stamp_id: usize,
     value: f64,
 ) {
-    let index = if let Some(&idx) = indexes.get(&name) {
+    let index = if let Some(&idx) = indexes.get(&key) {
         idx
     } else {
         let idx = counters.len();
-        indexes.insert(name.clone(), idx);
+        indexes.insert(key.clone(), idx);
         counters.push(RawCounterTrack {
+            key,
             name,
             unit,
             samples: Vec::new(),
@@ -1158,7 +930,7 @@ fn add_raw_counter_sample(
     };
     counters[index]
         .samples
-        .push(RawCounterSample { stamp, value });
+        .push(RawCounterSample { stamp_id, value });
 }
 
 fn gpu_counter_specs(

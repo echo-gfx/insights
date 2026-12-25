@@ -60,7 +60,15 @@ impl TimelineViewport {
         self.set_axis(self.visible.0 + shift, self.visible.1 + shift);
     }
     pub fn pan_fraction(&mut self, fraction: f64) {
-        self.pan_pixels((fraction * self.width_px as f64) as f32);
+        if fraction == 0.0 || !fraction.is_finite() {
+            return;
+        }
+        let duration = self.visible.1 - self.visible.0;
+        let mut shift = (fraction * duration as f64).round() as i128;
+        if shift == 0 {
+            shift = if fraction > 0.0 { 1 } else { -1 };
+        }
+        self.set_axis(self.visible.0 + shift, self.visible.1 + shift);
     }
     pub fn pan_to_start(&mut self, start: u64) {
         self.set_axis(
@@ -79,8 +87,16 @@ impl TimelineViewport {
     }
     pub(crate) fn zoom_at_ratio(&mut self, ratio: f64, factor: f64) {
         let duration = self.visible.1 - self.visible.0;
-        let next = ((duration as f64 * factor.clamp(0.1, 10.)).round() as i128)
-            .clamp(1, self.limits.1 - self.limits.0);
+        let clamped_factor = factor.clamp(0.1, 10.);
+        let raw = (duration as f64 * clamped_factor).round() as i128;
+        let stepped = if clamped_factor > 1.0 {
+            raw.max(duration + 1)
+        } else if clamped_factor < 1.0 {
+            raw.min(duration.saturating_sub(1))
+        } else {
+            raw
+        };
+        let next = stepped.clamp(1, self.limits.1 - self.limits.0);
         let start = self.visible.0 + ((duration - next) as f64 * ratio).round() as i128;
         self.set_axis(start, start + next);
     }
@@ -196,5 +212,29 @@ mod tests {
         assert_eq!(a.x_at(20), b.x_at(380));
         a.set_limits(None);
         assert_eq!(a.axis().0, 0);
+    }
+
+    #[test]
+    fn zoom_and_pan_fraction_make_progress_at_single_nanosecond_window() {
+        let mut vp = TimelineViewport::new(0, 100, 1000.0);
+        vp.focus_range(50, 51, 0.0);
+        assert_eq!(vp.visible_duration(), 1);
+
+        // Zooming out from 1 ns / 2 ns / 3 ns with standard 1.18 wheel factor must never get stuck.
+        vp.zoom_centered(1.18);
+        assert!(vp.visible_duration() >= 2, "stuck at 1 ns");
+        let after_first = vp.visible_duration();
+        vp.zoom_centered(1.18);
+        assert!(
+            vp.visible_duration() > after_first,
+            "stuck at {after_first} ns"
+        );
+
+        // Panning by a small fraction at 1 ns width must still move by at least 1 ns.
+        vp.focus_range(50, 51, 0.0);
+        vp.pan_fraction(0.2);
+        assert_eq!(vp.visible_range(), (51, 52));
+        vp.pan_fraction(-0.2);
+        assert_eq!(vp.visible_range(), (50, 51));
     }
 }

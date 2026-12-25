@@ -256,12 +256,13 @@ fn accumulate_track(
         let mut parent_idx = 0;
         for child in children {
             let child_end = child.end_ns();
-            while parent_idx < parents.len() && parents[parent_idx].end_ns() <= child.start_ns {
+            while parent_idx < parents.len()
+                && insights_model::DepthLane::parent_precedes_child(&parents[parent_idx], child)
+            {
                 parent_idx += 1;
             }
             if parent_idx < parents.len()
-                && parents[parent_idx].start_ns <= child.start_ns
-                && parents[parent_idx].end_ns() >= child_end
+                && insights_model::DepthLane::contains_child(&parents[parent_idx], child)
             {
                 let (cs, ce) = clipped_span(child.start_ns, child_end);
                 let dur = ce.saturating_sub(cs);
@@ -300,12 +301,13 @@ fn accumulate_track(
             let mut parent_idx = 0;
             for (index, slice) in slices.iter().enumerate() {
                 let slice_end = slice.end_ns();
-                while parent_idx < parents.len() && parents[parent_idx].end_ns() <= slice.start_ns {
+                while parent_idx < parents.len()
+                    && insights_model::DepthLane::parent_precedes_child(&parents[parent_idx], slice)
+                {
                     parent_idx += 1;
                 }
                 let node_id = if parent_idx < parents.len()
-                    && parents[parent_idx].start_ns <= slice.start_ns
-                    && parents[parent_idx].end_ns() >= slice_end
+                    && insights_model::DepthLane::contains_child(&parents[parent_idx], slice)
                 {
                     trie.child(parent_nodes[parent_idx], domain, slice.name_id)
                 } else {

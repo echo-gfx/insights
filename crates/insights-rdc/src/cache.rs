@@ -16,16 +16,12 @@ pub fn cache_dir() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    let base = env::var_os("XDG_CACHE_HOME")
-        .or_else(|| env::var_os("LOCALAPPDATA"))
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
-    Some(base.join("echo-insights").join("rdc"))
+    Some(insights_tools::cache_dir()?.join("rdc"))
 }
 
 /// Deterministic key combining schema version, canonical path, file size, mtime, and 4 KiB header hash.
 pub fn cache_key(path: &Path, fingerprint: &HeaderFingerprint, include_counters: bool) -> String {
-    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let canonical = insights_tools::canonical_path(path).unwrap_or_else(|_| path.to_path_buf());
     let path_str = canonical.to_string_lossy();
     let mut hash: u128 = 0x6c62272e07bb014262b821756295c58d;
     const PRIME: u128 = 0x0000000001000000000000000000013b;

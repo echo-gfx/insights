@@ -1,4 +1,4 @@
-use crate::output::Output;
+use crate::output::{Format, Output};
 use anyhow::Result;
 use base64::Engine;
 use insights_i18n::{locale, t, tf, tr};
@@ -16,6 +16,9 @@ use std::fmt::Write;
 
 fn ms(n: u64) -> f64 {
     n as f64 / 1e6
+}
+fn plain(s: &str) -> String {
+    s.replace(['\n', '\r'], " ")
 }
 pub(crate) fn md(s: &str) -> String {
     escape(s)
@@ -47,6 +50,10 @@ fn stats(f: &FrameStats) -> String {
     )
 }
 pub fn analysis(a: &Analysis) -> String {
+    analysis_with(a, md)
+}
+
+fn analysis_with(a: &Analysis, fmt_cell: fn(&str) -> String) -> String {
     let mut out = a.frames.as_ref().map(stats).unwrap_or_default();
     let _ = writeln!(
         out,
@@ -67,7 +74,7 @@ pub fn analysis(a: &Analysis) -> String {
                 p1 = format!("{:.3}", ms(e.duration_ns)),
                 p2 = tr(e.kind),
                 p3 = e.length,
-                p4 = md(e.phase.as_deref().unwrap_or(t!("cli.report.unlabelled")))
+                p4 = fmt_cell(e.phase.as_deref().unwrap_or(t!("cli.report.unlabelled")))
             )
         );
         if let Some(id) = e.evidence.reference_frame {
@@ -80,7 +87,7 @@ pub fn analysis(a: &Analysis) -> String {
                 tf!(
                     "cli.report.ms_self_calls",
                     p0 = m.domain.label(),
-                    p1 = md(&m.path.join(" / ")),
+                    p1 = fmt_cell(&m.path.join(" / ")),
                     p2 = format!("{:+.3}", m.self_delta_ns as f64 / 1e6),
                     p3 = format!("{:+}", m.calls_delta)
                 )
@@ -90,9 +97,9 @@ pub fn analysis(a: &Analysis) -> String {
             let _ = writeln!(
                 out,
                 "  - {} {:+.2} {}",
-                md(&c.name),
+                fmt_cell(&c.name),
                 c.delta,
-                md(c.unit.as_deref().unwrap_or(""))
+                fmt_cell(c.unit.as_deref().unwrap_or(""))
             );
         }
         for h in &e.evidence.checks {
@@ -129,15 +136,19 @@ pub fn analysis(a: &Analysis) -> String {
             "{}",
             tf!(
                 "cli.report.longest_explicit_sequential_chain",
-                v = md(&s.longest_linked_chain.join(" → "))
+                v = fmt_cell(&s.longest_linked_chain.join(" → "))
             )
         );
     }
     for (label, duration) in s.waits_ns.iter().chain(&s.queue_overlap_ns) {
-        let _ = writeln!(out, "{} {:.3} ms", md(label), ms(*duration));
+        let _ = writeln!(out, "{} {:.3} ms", fmt_cell(label), ms(*duration));
     }
     for warning in &a.warnings {
-        let _ = writeln!(out, "{}", tf!("cli.report.warning", v = md(tr(warning))));
+        let _ = writeln!(
+            out,
+            "{}",
+            tf!("cli.report.warning", v = fmt_cell(tr(warning)))
+        );
     }
     out
 }
@@ -277,12 +288,17 @@ fn assets(b: &SessionBundle, inline: bool) -> Vec<Value> {
 }
 pub fn links(b: &SessionBundle, output: &Output) -> Result<()> {
     let rows = assets(b, false);
+    let fmt_cell: fn(&str) -> String = if output.format == Format::Html {
+        plain
+    } else {
+        md
+    };
     output.write(&rows, || {
         rows.iter()
             .map(|r| {
                 format!(
                     "- {} · {}",
-                    md(r["path"].as_str().unwrap_or("")),
+                    fmt_cell(r["path"].as_str().unwrap_or("")),
                     tr(r["resolution"]["reason"].as_str().unwrap_or("Unbound"))
                 )
             })
@@ -363,7 +379,7 @@ pub fn html(b: &SessionBundle, a: &Analysis, comparison: Option<&Comparison>) ->
         &b.name,
         &format!(
             r#"<div id="overview"></div>{diff}<div id="evidence"></div><noscript><pre>{}</pre></noscript><script type="application/json" id="data">{payload}</script><script>{}</script>"#,
-            escape(&analysis(a)),
+            escape(&analysis_with(a, plain)),
             include_str!("../assets/report.js")
         ),
     )

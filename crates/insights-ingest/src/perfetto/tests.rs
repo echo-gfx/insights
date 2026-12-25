@@ -553,3 +553,334 @@ fn parses_flows_debug_annotations_and_process_parent_grouping() {
     assert_eq!(flow.src_ts_ns, 500);
     assert_eq!(flow.dst_ts_ns, 1_000);
 }
+
+#[test]
+fn rejects_oversized_or_corrupt_wire_packets_without_oom() {
+    // 1. Field 1 (TracePacket) claiming 8 GiB payload must be rejected immediately without OOM.
+    let mut huge_len = vec![0x0a]; // tag 1, length-delimited
+    prost::encoding::encode_varint(8_u64 * 1024 * 1024 * 1024, &mut huge_len);
+    assert!(parse_reader(Cursor::new(&huge_len)).is_err());
+    assert!(parse_bytes(&huge_len).is_err());
+
+    // 2. Field number 0 (key = 0x00) must be rejected.
+    assert!(parse_reader(Cursor::new(&[0x00, 0x00])).is_err());
+
+    // 3. Truncated unknown length-delimited field (tag 2, len 100, only 3 bytes present).
+    let truncated_skip = [0x12, 100, 1, 2, 3];
+    assert!(parse_reader(Cursor::new(&truncated_skip)).is_err());
+
+    // 4. 10th-byte varint overflow (shift=63 with byte=0x02 > 1).
+    let overflow_varint = [
+        0x08, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02,
+    ];
+    assert!(parse_reader(Cursor::new(&overflow_varint)).is_err());
+}
+
+#[test]
+fn incremental_clocks_advance_once_per_packet_respect_base_and_epochs() {
+    let trace = Trace {
+        packet: vec![
+            // Snapshot 1: clock 64 is incremental, base = 500, Boottime = 10_000.
+            // Delta d after snapshot 1 => timestamp 10_000 + d.
+            TracePacket {
+                trusted_packet_sequence_id: Some(1),
+                clock_snapshot: Some(ClockSnapshot {
+                    primary_trace_clock: Some(BuiltinClock::Boottime as i32),
+                    clocks: vec![
+                        ClockReading {
+                            clock_id: Some(BuiltinClock::Boottime as u32),
+                            timestamp: Some(10_000),
+                            is_incremental: Some(false),
+                            unit_multiplier_ns: Some(1),
+                        },
+                        ClockReading {
+                            clock_id: Some(64),
+                            timestamp: Some(500),
+                            is_incremental: Some(true),
+                            unit_multiplier_ns: Some(1),
+                        },
+                    ],
+                }),
+                trace_packet_defaults: Some(TracePacketDefaults {
+                    timestamp_clock_id: Some(64),
+                    track_event_defaults: Some(TrackEventDefaults {
+                        track_uuid: Some(10),
+                    }),
+                }),
+                ..Default::default()
+            },
+            // Packet 1 (delta +100 => 10_100): GpuCounterEvent with TWO counters in one packet!
+            // Both counters MUST get timestamp 10_100 (NOT 10_100 and 10_200!).
+            TracePacket {
+                trusted_packet_sequence_id: Some(1),
+                timestamp: Some(100),
+                gpu_counter_event: Some(GpuCounterEvent {
+                    counter_descriptor: Some(GpuCounterDescriptor {
+                        specs: vec![
+                            GpuCounterSpec {
+                                counter_id: Some(1),
+                                name: Some("GPU A".into()),
+                            },
+                            GpuCounterSpec {
+                                counter_id: Some(2),
+                                name: Some("GPU B".into()),
+                            },
+                        ],
+                    }),
+                    counters: vec![
+                        GpuCounter {
+                            counter_id: Some(1),
+                            double_value: Some(1.0),
+                            ..Default::default()
+                        },
+                        GpuCounter {
+                            counter_id: Some(2),
+                            double_value: Some(2.0),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            // Packet 2 (delta +50 => 10_150): dropped Instant event — its delta MUST still advance!
+            TracePacket {
+                trusted_packet_sequence_id: Some(1),
+                timestamp: Some(50),
+                track_event: Some(TrackEvent {
+                    event_type: Some(TrackEventType::Instant as i32),
+                    name: Some("IgnoredInstant".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            // Packet 3 (delta +50 => 10_200): SliceBegin
+            TracePacket {
+                trusted_packet_sequence_id: Some(1),
+                timestamp: Some(50),
+                track_event: Some(TrackEvent {
+                    event_type: Some(TrackEventType::SliceBegin as i32),
+                    name: Some("Work".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            // Packet 4 (delta +300 => 10_500): SliceEnd (dur = 300)
+            TracePacket {
+                trusted_packet_sequence_id: Some(1),
+                timestamp: Some(300),
+                track_event: Some(TrackEvent {
+                    event_type: Some(TrackEventType::SliceEnd as i32),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            // Snapshot 2: re-syncs clock 64 to base = 900, Boottime = 11_000.
+            // Must NOT retroactively overwrite packets from Snapshot 1!
+            TracePacket {
+                trusted_packet_sequence_id: Some(1),
+                clock_snapshot: Some(ClockSnapshot {
+                    primary_trace_clock: Some(BuiltinClock::Boottime as i32),
+                    clocks: vec![
+                        ClockReading {
+                            clock_id: Some(BuiltinClock::Boottime as u32),
+                            timestamp: Some(11_000),
+                            is_incremental: Some(false),
+                            unit_multiplier_ns: Some(1),
+                        },
+                        ClockReading {
+                            clock_id: Some(64),
+                            timestamp: Some(900),
+                            is_incremental: Some(true),
+                            unit_multiplier_ns: Some(1),
+                        },
+                    ],
+                }),
+                ..Default::default()
+            },
+            // Packet 5 (delta +200 => 11_200): SliceBegin after snapshot 2
+            TracePacket {
+                trusted_packet_sequence_id: Some(1),
+                timestamp: Some(200),
+                track_event: Some(TrackEvent {
+                    event_type: Some(TrackEventType::SliceBegin as i32),
+                    name: Some("AfterResync".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            // Packet 6 (delta +100 => 11_300): SliceEnd
+            TracePacket {
+                trusted_packet_sequence_id: Some(1),
+                timestamp: Some(100),
+                track_event: Some(TrackEvent {
+                    event_type: Some(TrackEventType::SliceEnd as i32),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let session = parse_bytes(&trace.encode_to_vec()).unwrap();
+    // Min timestamp is 10_100 (GpuCounterEvent).
+    let a = session.counters.iter().find(|c| c.name == "GPU A").unwrap();
+    let b = session.counters.iter().find(|c| c.name == "GPU B").unwrap();
+    assert_eq!(a.samples[0].timestamp_ns, 0);
+    assert_eq!(b.samples[0].timestamp_ns, 0);
+
+    let track = &session.tracks[0];
+    assert_eq!(track.lanes[0].slices.len(), 2);
+    // Work starts at 10_200 - 10_100 = 100 (preserving +50 Instant delta!), dur = 300.
+    assert_eq!(track.lanes[0].slices[0].start_ns, 100);
+    assert_eq!(track.lanes[0].slices[0].dur_ns, 300);
+    // AfterResync starts at 11_200 - 10_100 = 1_100, dur = 100.
+    assert_eq!(track.lanes[0].slices[1].start_ns, 1_100);
+    assert_eq!(track.lanes[0].slices[1].dur_ns, 100);
+}
+
+#[test]
+fn reused_flow_id_and_late_counter_descriptor() {
+    let trace = Trace {
+        packet: vec![
+            // Counter sample arrives BEFORE its TrackDescriptor, plus a NaN sample to filter.
+            TracePacket {
+                timestamp: Some(100),
+                track_event: Some(TrackEvent {
+                    event_type: Some(TrackEventType::Counter as i32),
+                    track_uuid: Some(900),
+                    double_counter_value: Some(12.5),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            TracePacket {
+                timestamp: Some(150),
+                track_event: Some(TrackEvent {
+                    event_type: Some(TrackEventType::Counter as i32),
+                    track_uuid: Some(900),
+                    double_counter_value: Some(f64::NAN),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            // Late TrackDescriptor for counter 900.
+            TracePacket {
+                track_descriptor: Some(TrackDescriptor {
+                    uuid: Some(900),
+                    name: Some("Memory MB".into()),
+                    counter: Some(CounterDescriptor {
+                        unit_name: Some("MB".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            TracePacket {
+                timestamp: Some(200),
+                track_event: Some(TrackEvent {
+                    event_type: Some(TrackEventType::Counter as i32),
+                    track_uuid: Some(900),
+                    double_counter_value: Some(25.0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            // Reused flow_id = 7 across two independent chains separated by a terminating endpoint.
+            TracePacket {
+                timestamp: Some(100),
+                track_event: Some(TrackEvent {
+                    event_type: Some(TrackEventType::SliceBegin as i32),
+                    track_uuid: Some(1),
+                    name: Some("Src1".into()),
+                    flow_ids: vec![7],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            TracePacket {
+                timestamp: Some(120),
+                track_event: Some(TrackEvent {
+                    event_type: Some(TrackEventType::SliceEnd as i32),
+                    track_uuid: Some(1),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            TracePacket {
+                timestamp: Some(130),
+                track_event: Some(TrackEvent {
+                    event_type: Some(TrackEventType::SliceBegin as i32),
+                    track_uuid: Some(2),
+                    name: Some("Dst1".into()),
+                    terminating_flow_ids: vec![7],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            TracePacket {
+                timestamp: Some(150),
+                track_event: Some(TrackEvent {
+                    event_type: Some(TrackEventType::SliceEnd as i32),
+                    track_uuid: Some(2),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            TracePacket {
+                timestamp: Some(200),
+                track_event: Some(TrackEvent {
+                    event_type: Some(TrackEventType::SliceBegin as i32),
+                    track_uuid: Some(1),
+                    name: Some("Src2".into()),
+                    flow_ids: vec![7],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            TracePacket {
+                timestamp: Some(220),
+                track_event: Some(TrackEvent {
+                    event_type: Some(TrackEventType::SliceEnd as i32),
+                    track_uuid: Some(1),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            TracePacket {
+                timestamp: Some(230),
+                track_event: Some(TrackEvent {
+                    event_type: Some(TrackEventType::SliceBegin as i32),
+                    track_uuid: Some(2),
+                    name: Some("Dst2".into()),
+                    terminating_flow_ids: vec![7],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            TracePacket {
+                timestamp: Some(250),
+                track_event: Some(TrackEvent {
+                    event_type: Some(TrackEventType::SliceEnd as i32),
+                    track_uuid: Some(2),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let session = parse_bytes(&trace.encode_to_vec()).unwrap();
+    // Single merged counter track with final name, unit, and NaN filtered out.
+    assert_eq!(session.counters.len(), 1);
+    assert_eq!(session.counters[0].name, "Memory MB");
+    assert_eq!(session.counters[0].unit.as_deref(), Some("MB"));
+    assert_eq!(session.counters[0].samples.len(), 2);
+    // Both flow chains emitted (Src1->Dst1 and Src2->Dst2, no Dst1->Src2 bridge).
+    assert_eq!(session.flows.len(), 2);
+    assert_eq!(session.flows[0].src_ts_ns, 20);
+    assert_eq!(session.flows[0].dst_ts_ns, 30);
+    assert_eq!(session.flows[1].src_ts_ns, 120);
+    assert_eq!(session.flows[1].dst_ts_ns, 130);
+}

@@ -142,12 +142,9 @@ pub(crate) fn save_preferences(prefs: &UserPreferences) -> anyhow::Result<()> {
 }
 
 pub(crate) fn preference_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("echo-insights").join("settings.json")
+    insights_tools::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("settings.json")
 }
 
 #[cfg(test)]

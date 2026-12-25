@@ -112,6 +112,7 @@ void emit_cpu_zone(
 void emit_gpu_zone(
     tracy::Worker& worker,
     const tracy::GpuEvent& ev,
+    uint64_t cpu_tid,
     uint16_t depth,
     const InsightsTracyCallbacks* cb,
     void* ctx
@@ -123,7 +124,6 @@ void emit_gpu_zone(
         const char* name = safe_cstr(worker.GetZoneName(ev));
         const char* function_name = srcloc.function.active ? safe_cstr(worker.GetString(srcloc.function)) : "";
         const char* file_name = srcloc.file.active ? safe_cstr(worker.GetString(srcloc.file)) : "";
-        const uint64_t cpu_tid = worker.DecompressThread(ev.Thread());
         cb->on_gpu_zone(
             ctx,
             gpu_start,
@@ -143,11 +143,11 @@ void emit_gpu_zone(
         if (children.is_magic()) {
             const auto& vec = *reinterpret_cast<const tracy::Vector<tracy::GpuEvent>*>(&children);
             for (const auto& child : vec) {
-                emit_gpu_zone(worker, child, static_cast<uint16_t>(depth + 1), cb, ctx);
+                emit_gpu_zone(worker, child, cpu_tid, static_cast<uint16_t>(depth + 1), cb, ctx);
             }
         } else {
             for (const auto& child_ptr : children) {
-                emit_gpu_zone(worker, *child_ptr, static_cast<uint16_t>(depth + 1), cb, ctx);
+                emit_gpu_zone(worker, *child_ptr, cpu_tid, static_cast<uint16_t>(depth + 1), cb, ctx);
             }
         }
     }
@@ -182,7 +182,11 @@ extern "C" int32_t insights_tracy_parse_file(
             meta.capture_program = worker.GetCaptureProgram().c_str();
             meta.host_info = worker.GetHostInfo().c_str();
             meta.pid = worker.GetPid();
-            meta.first_time = worker.GetFirstTime();
+            const auto* base_frames = worker.GetFramesBase();
+            meta.first_time = (!worker.IsOnDemand()
+                || (base_frames && worker.GetFrameCount(*base_frames) > 2))
+                ? worker.GetFirstTime()
+                : 0;
             meta.last_time = worker.GetLastTime();
             meta.trace_version = worker.GetTraceVersion();
             cb->on_meta(ctx, &meta);
@@ -261,14 +265,17 @@ extern "C" int32_t insights_tracy_parse_file(
                 if (timeline.empty()) {
                     continue;
                 }
+                // OpenGL/D3D11 contexts store the owning CPU thread on `gpu->thread` and leave
+                // `ev.Thread()` at 0; Vulkan/D3D12/OpenCL key `gpu->threadData` by uncompressed TID.
+                const uint64_t cpu_tid = gpu->thread != 0 ? gpu->thread : entry.first;
                 if (timeline.is_magic()) {
                     const auto& vec = *reinterpret_cast<const tracy::Vector<tracy::GpuEvent>*>(&timeline);
                     for (const auto& ev : vec) {
-                        emit_gpu_zone(worker, ev, 0, cb, ctx);
+                        emit_gpu_zone(worker, ev, cpu_tid, 0, cb, ctx);
                     }
                 } else {
                     for (const auto& ev_ptr : timeline) {
-                        emit_gpu_zone(worker, *ev_ptr, 0, cb, ctx);
+                        emit_gpu_zone(worker, *ev_ptr, cpu_tid, 0, cb, ctx);
                     }
                 }
             }

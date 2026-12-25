@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use hashbrown::HashTable;
 use rustc_hash::FxHasher;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Centralized product identity used by the application and command-line interface.
 pub struct Branding;
@@ -59,11 +59,19 @@ fn contains_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -> bool {
 ///
 /// Stores each unique string once in `strings` and indexes it via a `hashbrown::HashTable<StringId>`
 /// with `FxHasher` to avoid duplicating string heap allocations.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default)]
 pub struct StringInterner {
     strings: Vec<String>,
-    #[serde(skip)]
     ids: HashTable<StringId>,
+}
+
+impl Serialize for StringInterner {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.strings.serialize(serializer)
+    }
 }
 
 impl<'de> Deserialize<'de> for StringInterner {
@@ -74,9 +82,16 @@ impl<'de> Deserialize<'de> for StringInterner {
         let strings = Vec::<String>::deserialize(deserializer)?;
         let mut ids = HashTable::with_capacity(strings.len());
         for (index, value) in strings.iter().enumerate() {
-            let id = index as StringId;
+            let Ok(id) = StringId::try_from(index) else {
+                return Err(serde::de::Error::custom("string table exceeds u32::MAX"));
+            };
             let hash = hash_str(value);
-            ids.insert_unique(hash, id, |&existing| hash_str(&strings[existing as usize]));
+            if ids
+                .find(hash, |&existing| strings[existing as usize] == *value)
+                .is_none()
+            {
+                ids.insert_unique(hash, id, |&existing| hash_str(&strings[existing as usize]));
+            }
         }
         Ok(Self { strings, ids })
     }
@@ -339,7 +354,45 @@ impl DepthLane {
             .copied()
     }
 
-    /// Returns the exact index range of slices overlapping `[start_ns, end_ns)` in O(log N).
+    /// True when `slice` lies strictly before `timestamp_ns` (a zero-duration
+    /// point slice `[t, t]` is considered at `t`, not before `t`).
+    #[inline]
+    pub fn slice_precedes_time(slice: &Slice, timestamp_ns: u64) -> bool {
+        slice.end_ns() < timestamp_ns || (slice.end_ns() == timestamp_ns && slice.dur_ns > 0)
+    }
+
+    /// True when `parent` ends before `child` and cannot contain it.
+    ///
+    /// Monotonic across a non-overlapping sorted [`DepthLane`], so callers may
+    /// advance linearly or binary-search with `partition_point`.
+    #[inline]
+    pub fn parent_precedes_child(parent: &Slice, child: &Slice) -> bool {
+        parent.end_ns() < child.end_ns() || (parent.end_ns() == child.start_ns && parent.dur_ns > 0)
+    }
+
+    /// True when `parent` contains `child` (including `[t, t]` inside `[t, t]`,
+    /// while excluding an adjacent positive-duration sibling ending at `child.start_ns`).
+    #[inline]
+    pub fn contains_child(parent: &Slice, child: &Slice) -> bool {
+        parent.start_ns <= child.start_ns
+            && parent.end_ns() >= child.end_ns()
+            && !(parent.end_ns() == child.start_ns && parent.dur_ns > 0)
+    }
+
+    /// Finds the slice index in this lane that contains `child` in O(log N).
+    #[inline]
+    pub fn find_parent_of(&self, child: &Slice) -> Option<usize> {
+        let idx = self
+            .slices
+            .partition_point(|parent| Self::parent_precedes_child(parent, child));
+        self.slices
+            .get(idx)
+            .is_some_and(|parent| Self::contains_child(parent, child))
+            .then_some(idx)
+    }
+
+    /// Returns the exact index range of slices overlapping `[start_ns, end_ns)`
+    /// (including zero-duration slices at `start_ns`) in O(log N).
     #[inline]
     pub fn interval_range(&self, start_ns: u64, end_ns: u64) -> Range<usize> {
         if start_ns >= end_ns || self.slices.is_empty() {
@@ -347,7 +400,7 @@ impl DepthLane {
         }
         let start = self
             .slices
-            .partition_point(|slice| slice.end_ns() <= start_ns);
+            .partition_point(|slice| Self::slice_precedes_time(slice, start_ns));
         let end = start + self.slices[start..].partition_point(|slice| slice.start_ns < end_ns);
         start..end
     }
@@ -359,7 +412,7 @@ impl DepthLane {
         }
         let idx = self
             .slices
-            .partition_point(|slice| slice.end_ns() <= timestamp_ns);
+            .partition_point(|slice| Self::slice_precedes_time(slice, timestamp_ns));
         if let Some(slice) = self.slices.get(idx)
             && slice.start_ns <= timestamp_ns
             && timestamp_ns <= slice.end_ns()
@@ -564,7 +617,7 @@ impl Track {
 
     /// Builds a depth-partitioned track with optional sparse debug annotations, returning both
     /// the constructed [`Track`] and a table mapping each original `raw_slices` index to its
-    /// final `(depth, slice_index)` placement.
+    /// final `Some((depth, slice_index))` placement (`None` if depth/index exceeded `u16`/`u32`).
     pub fn from_raw_slices_detailed(
         id: TrackId,
         name_id: StringId,
@@ -572,7 +625,7 @@ impl Track {
         parent_id: Option<TrackId>,
         raw_slices: Vec<RawSlice>,
         raw_annotations: Vec<(usize, RawAnnotation)>,
-    ) -> (Self, Vec<(u16, u32)>) {
+    ) -> (Self, Vec<Option<(u16, u32)>>) {
         let count = raw_slices.len();
         let mut indexed: Vec<(usize, RawSlice)> = raw_slices.into_iter().enumerate().collect();
         let indexed_order = |(_, a): &(usize, RawSlice), (_, b): &(usize, RawSlice)| {
@@ -588,7 +641,7 @@ impl Track {
         let mut lane_slices: Vec<Vec<Slice>> = Vec::new();
         let mut lane_ends: Vec<u64> = Vec::new();
         let mut correlations = Vec::new();
-        let mut placements = vec![(0_u16, 0_u32); count];
+        let mut placements = vec![None; count];
 
         for (orig_idx, raw) in indexed {
             let mut target_depth = raw.depth as usize;
@@ -611,7 +664,7 @@ impl Track {
             if let (Ok(depth), Ok(index)) =
                 (u16::try_from(target_depth), u32::try_from(slice_index))
             {
-                placements[orig_idx] = (depth, index);
+                placements[orig_idx] = Some((depth, index));
                 if let Some(key) = raw.correlation_key {
                     correlations.push(SliceCorrelation {
                         depth,
@@ -626,7 +679,7 @@ impl Track {
 
         let mut annotations = Vec::with_capacity(raw_annotations.len());
         for (orig_idx, ann) in raw_annotations {
-            if let Some(&(depth, slice_index)) = placements.get(orig_idx) {
+            if let Some(&Some((depth, slice_index))) = placements.get(orig_idx) {
                 annotations.push(SliceAnnotation {
                     depth,
                     slice_index,
@@ -697,17 +750,6 @@ impl Track {
             .ok()
             .map(|pos| self.correlations[pos].key)
     }
-
-    pub fn shift_timestamps_left(&mut self, offset_ns: u64) {
-        if offset_ns == 0 {
-            return;
-        }
-        for lane in &mut self.lanes {
-            for slice in &mut lane.slices {
-                slice.start_ns = slice.start_ns.saturating_sub(offset_ns);
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -716,11 +758,49 @@ pub struct CounterSample {
     pub value: f64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct CounterTrack {
     pub name: String,
     pub unit: Option<String>,
     pub samples: Vec<CounterSample>,
+}
+
+impl CounterTrack {
+    /// Builds a normalized [`CounterTrack`] whose samples are strictly finite and
+    /// sorted by `timestamp_ns` (preserving relative order for equal timestamps).
+    pub fn new(name: String, unit: Option<String>, samples: Vec<CounterSample>) -> Self {
+        let mut track = Self {
+            name,
+            unit,
+            samples,
+        };
+        track.normalize();
+        track
+    }
+
+    /// Drops non-finite samples and ensures `samples` is sorted by `timestamp_ns`.
+    pub fn normalize(&mut self) {
+        self.samples.retain(|sample| sample.value.is_finite());
+        if !self.samples.is_sorted_by_key(|sample| sample.timestamp_ns) {
+            self.samples.sort_by_key(|sample| sample.timestamp_ns);
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CounterTrack {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct CounterTrackData {
+            name: String,
+            unit: Option<String>,
+            samples: Vec<CounterSample>,
+        }
+        let data = CounterTrackData::deserialize(deserializer)?;
+        Ok(Self::new(data.name, data.unit, data.samples))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1036,8 +1116,8 @@ mod tests {
         );
 
         // Slice 1 starts earlier (10..70) -> depth 0, index 0; slice 0 overlaps (50..90) -> spills to depth 1, index 0.
-        assert_eq!(placements[1], (0, 0));
-        assert_eq!(placements[0], (1, 0));
+        assert_eq!(placements[1], Some((0, 0)));
+        assert_eq!(placements[0], Some((1, 0)));
         assert_eq!(track.annotations_for(0, 0).len(), 1);
         assert_eq!(
             track.annotations_for(0, 0)[0].value,
@@ -1049,5 +1129,108 @@ mod tests {
             AnnotationValue::Uint(42)
         );
         assert!(track.annotations_for(2, 0).is_empty());
+    }
+
+    #[test]
+    fn trace_session_and_string_interner_round_trip_json() {
+        let mut session = TraceSession::empty();
+        let name_id = session.strings.intern("ShadowPass");
+        let cat_id = session.strings.intern("gpu");
+        let track_name = session.strings.intern("Graphics Queue");
+        session.tracks.push(Track::from_raw_slices(
+            0,
+            track_name,
+            TrackKind::GpuQueue {
+                queue_name: "Graphics Queue".into(),
+            },
+            None,
+            vec![RawSlice {
+                start_ns: 100,
+                dur_ns: 250,
+                depth: 0,
+                name_id,
+                category_id: cat_id,
+                correlation_key: None,
+            }],
+        ));
+        session.counters.push(CounterTrack::new(
+            "VRAM".into(),
+            Some("MB".into()),
+            vec![
+                CounterSample {
+                    timestamp_ns: 200,
+                    value: 128.0,
+                },
+                CounterSample {
+                    timestamp_ns: 100,
+                    value: f64::NAN,
+                },
+                CounterSample {
+                    timestamp_ns: 50,
+                    value: 64.0,
+                },
+                CounterSample {
+                    timestamp_ns: 150,
+                    value: f64::INFINITY,
+                },
+            ],
+        ));
+
+        let json = serde_json::to_string(&session).expect("serialize TraceSession");
+        let decoded: TraceSession = serde_json::from_str(&json).expect("deserialize TraceSession");
+
+        assert_eq!(decoded.strings.get(name_id), Some("ShadowPass"));
+        assert_eq!(decoded.strings.get(cat_id), Some("gpu"));
+        assert_eq!(decoded.tracks.len(), 1);
+        assert_eq!(decoded.tracks[0].lanes[0].slices[0].dur_ns, 250);
+        assert_eq!(decoded.counters[0].samples.len(), 2);
+        assert_eq!(decoded.counters[0].samples[0].timestamp_ns, 50);
+        assert_eq!(decoded.counters[0].samples[1].timestamp_ns, 200);
+    }
+
+    #[test]
+    fn depth_lane_handles_zero_duration_slices_and_parent_lookup() {
+        let parents = DepthLane::new(vec![
+            Slice {
+                start_ns: 0,
+                dur_ns: 0,
+                name_id: 1,
+                category_id: 0,
+            },
+            Slice {
+                start_ns: 100,
+                dur_ns: 0,
+                name_id: 2,
+                category_id: 0,
+            },
+        ]);
+        let child_at_zero = Slice {
+            start_ns: 0,
+            dur_ns: 0,
+            name_id: 3,
+            category_id: 0,
+        };
+        let child_at_100 = Slice {
+            start_ns: 100,
+            dur_ns: 0,
+            name_id: 4,
+            category_id: 0,
+        };
+
+        assert_eq!(parents.interval_range(0, 50), 0..1);
+        assert_eq!(parents.interval_range(100, 150), 1..2);
+        assert_eq!(parents.find_slice_at(0, 0), Some(0));
+        assert_eq!(parents.find_slice_at(100, 0), Some(1));
+        assert_eq!(parents.find_parent_of(&child_at_zero), Some(0));
+        assert_eq!(parents.find_parent_of(&child_at_100), Some(1));
+    }
+
+    #[test]
+    fn counter_track_deserialize_normalizes_unsorted_and_non_finite_samples() {
+        let raw = r#"{"name":"Temp","unit":"C","samples":[{"timestamp_ns":30,"value":70.0},{"timestamp_ns":10,"value":60.0}]}"#;
+        let track: CounterTrack = serde_json::from_str(raw).unwrap();
+        assert_eq!(track.samples.len(), 2);
+        assert_eq!(track.samples[0].timestamp_ns, 10);
+        assert_eq!(track.samples[1].timestamp_ns, 30);
     }
 }

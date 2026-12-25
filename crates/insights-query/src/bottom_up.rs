@@ -44,17 +44,20 @@ pub fn summarize_bottom_up(markers: &[MarkerSummary]) -> Vec<BottomUpEntry> {
                 mean_self_ns: 0.0,
                 callers: Vec::new(),
             });
-        entry.self_time_ns = entry.self_time_ns.saturating_add(marker.self_time_ns);
-        entry.inclusive_time_ns = entry
-            .inclusive_time_ns
-            .saturating_add(marker.inclusive_time_ns);
-        entry.call_count = entry.call_count.saturating_add(marker.stats.call_count);
-
         let caller_path = if marker.path.len() > 1 {
             marker.path[..marker.path.len() - 1].to_vec()
         } else {
             Vec::new()
         };
+        entry.self_time_ns = entry.self_time_ns.saturating_add(marker.self_time_ns);
+        // Avoid double-counting inclusive time when a function calls itself recursively.
+        if !caller_path.iter().any(|ancestor| ancestor == leaf_name) {
+            entry.inclusive_time_ns = entry
+                .inclusive_time_ns
+                .saturating_add(marker.inclusive_time_ns);
+        }
+        entry.call_count = entry.call_count.saturating_add(marker.stats.call_count);
+
         entry.callers.push(BottomUpCaller {
             caller_path,
             full_path: marker.path.clone(),

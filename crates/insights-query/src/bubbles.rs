@@ -216,8 +216,21 @@ pub(crate) fn gpu_coverage(
     // A queue gap is only a gap in observed work if no other queue covers it.
     let mut endpoints = BinaryHeap::with_capacity(lanes.len());
     let (lo, hi) = time_range.unwrap_or((0, u64::MAX));
+    let next_nonzero = |slices: &[insights_model::Slice], mut idx: usize| {
+        while let Some(slice) = slices.get(idx) {
+            let s = slice.start_ns.max(lo);
+            let e = slice.end_ns().min(hi);
+            if e > s {
+                return Some((idx, s, e));
+            }
+            idx += 1;
+        }
+        None
+    };
     for (idx, lane) in lanes.iter().enumerate() {
-        endpoints.push(Reverse((lane[0].start_ns.max(lo), idx, 0usize, false)));
+        if let Some((slice_idx, s, _)) = next_nonzero(lane, 0) {
+            endpoints.push(Reverse((s, idx, slice_idx, false)));
+        }
     }
     let first = endpoints.peek().map_or(0, |e| e.0.0);
     let mut last = first;
@@ -253,11 +266,11 @@ pub(crate) fn gpu_coverage(
         last = ts;
         if end {
             active -= 1;
-            if let Some(next) = lanes[lane].get(i + 1) {
-                if next.start_ns > ts && next.start_ns - ts >= min_gap_ns {
+            if let Some((next_idx, next_start, _)) = next_nonzero(lanes[lane], i + 1) {
+                if next_start > ts && next_start - ts >= min_gap_ns {
                     track_gap_count += 1;
                 }
-                endpoints.push(Reverse((next.start_ns.max(lo), lane, i + 1, false)));
+                endpoints.push(Reverse((next_start, lane, next_idx, false)));
             }
         } else {
             active += 1;

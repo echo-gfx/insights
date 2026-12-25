@@ -245,7 +245,7 @@ impl Collector {
             );
 
             for pending in gpu.pending_flows {
-                let Some(&(dst_depth, dst_slice_index)) =
+                let Some(&Some((dst_depth, dst_slice_index))) =
                     placements.get(pending.gpu_slice_orig_idx)
                 else {
                     continue;
@@ -634,7 +634,7 @@ unsafe extern "C" fn on_plot_begin(ctx: *mut c_void, name: *const c_char, unit: 
 }
 
 unsafe extern "C" fn on_plot_sample(ctx: *mut c_void, time_ns: i64, value: f64) {
-    if ctx.is_null() || time_ns < 0 {
+    if ctx.is_null() || time_ns < 0 || !value.is_finite() {
         return;
     }
     let collector = unsafe { &mut *(ctx as *mut Collector) };
@@ -653,10 +653,11 @@ unsafe extern "C" fn on_plot_end(ctx: *mut c_void) {
         return;
     }
     let collector = unsafe { &mut *(ctx as *mut Collector) };
-    if let Some(counter) = collector.current_counter.take()
-        && !counter.samples.is_empty()
-    {
-        collector.counters.push(counter);
+    if let Some(mut counter) = collector.current_counter.take() {
+        counter.normalize();
+        if !counter.samples.is_empty() {
+            collector.counters.push(counter);
+        }
     }
 }
 
@@ -808,5 +809,59 @@ mod tests {
             .expect("VRAM Usage plot");
         assert_eq!(vram.unit.as_deref(), Some("bytes"));
         assert_eq!(vram.samples.len(), 2);
+    }
+
+    #[test]
+    fn rejects_malformed_tracy_header_with_oversized_string_without_crash() {
+        unsafe extern "C" {
+            fn ZSTD_compressBound(src_size: usize) -> usize;
+            fn ZSTD_compress(
+                dst: *mut u8,
+                dst_capacity: usize,
+                src: *const u8,
+                src_size: usize,
+                compression_level: i32,
+            ) -> usize;
+        }
+
+        // Construct a Zstd-framed Tracy capture (version 0.11.1) whose `captureName`
+        // length is 2048 (>= 1024) to verify the build-time bounds patch fires cleanly.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"tracy"); // FileHeader magic
+        raw.extend_from_slice(&[0, 11, 1]); // Version 0.11.1
+        raw.extend_from_slice(&0_i64.to_le_bytes()); // m_delay
+        // Read8: resolution(8), timerMul(8), lastTime(8), frameOffset(8), pid(8), samplingPeriod(8), cpuArch(1), cpuId(4)
+        raw.extend_from_slice(&[0_u8; 8 * 6 + 1 + 4]);
+        raw.extend_from_slice(&[0_u8; 12]); // cpuManufacturer[12]
+        raw.push(0); // m_onDemand
+        raw.extend_from_slice(&2048_u64.to_le_bytes()); // oversized captureName length
+        raw.extend_from_slice(&vec![b'A'; 2048]);
+
+        let bound = unsafe { ZSTD_compressBound(raw.len()) };
+        let mut compressed = vec![0_u8; bound];
+        let written = unsafe {
+            ZSTD_compress(
+                compressed.as_mut_ptr(),
+                compressed.len(),
+                raw.as_ptr(),
+                raw.len(),
+                1,
+            )
+        };
+        compressed.truncate(written);
+
+        let mut framed = Vec::new();
+        framed.extend_from_slice(b"tZst");
+        framed.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        framed.extend_from_slice(&compressed);
+
+        let path = unique_temp_path("-oversized-name.tracy");
+        std::fs::write(&path, &framed).unwrap();
+        let err = parse_file(&path).expect_err("oversized Tracy captureName must fail cleanly");
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            err.to_string().contains("exceeds 1024 bytes"),
+            "unexpected error: {err}"
+        );
     }
 }

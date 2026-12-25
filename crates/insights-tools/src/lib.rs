@@ -1,9 +1,13 @@
 //! Discovery and launching of vendor GPU analysis tools.
 
+pub mod paths;
+
 use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+
+pub use paths::{cache_dir, canonical_path, config_dir};
 
 macro_rules! tools {
     ($($kind:ident => ($title:literal, $var:literal, [$($name:literal),+], $role:literal)),+ $(,)?) => {
@@ -40,12 +44,8 @@ tools! {
 }
 
 fn preference(kind: ToolKind) -> Option<PathBuf> {
-    let base = env::var_os("XDG_CONFIG_HOME")
-        .or_else(|| env::var_os("APPDATA"))
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
     Some(
-        base.join("echo-insights")
+        config_dir()?
             .join("tools")
             .join(kind.environment_variable()),
     )
@@ -99,14 +99,13 @@ pub struct ToolInstallation {
 
 pub fn discover(kind: ToolKind) -> Option<ToolInstallation> {
     let installation = |executable| ToolInstallation { kind, executable };
-    if let Some(path) = env::var_os(kind.environment_variable())
-        .map(PathBuf::from)
-        .or_else(|| {
-            preference(kind)
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .map(PathBuf::from)
-        })
-    {
+    if let Some(path) = paths::non_empty_env(kind.environment_variable()).or_else(|| {
+        preference(kind)
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }) {
         return (path.is_absolute() && is_executable(&path)).then(|| installation(path));
     }
     // Generic system Python rarely ships the `renderdoc` module; require an
@@ -263,18 +262,26 @@ impl Launch {
     /// RenderDoc can prompt for initial settings or a replay device. A timeout
     /// means the location is unknown. It must not terminate the viewer.
     pub fn confirmation(&mut self) -> io::Result<Option<u32>> {
-        let Some((dir, event)) = &self.receipt else {
+        let Some((dir, event)) = self.receipt.as_ref() else {
             return Ok(None);
         };
+        let event = *event;
+        let receipt_path = dir.path().join("result");
         let start = std::time::Instant::now();
         loop {
-            match std::fs::read_to_string(dir.path().join("result")) {
-                Ok(text) if text == format!("selected {event}") => return Ok(Some(*event)),
-                Ok(text) => return Err(io::Error::other(text)),
+            match std::fs::read_to_string(&receipt_path) {
+                Ok(text) => {
+                    self.receipt = None;
+                    if text == format!("selected {event}") {
+                        return Ok(Some(event));
+                    }
+                    return Err(io::Error::other(text));
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
             }
             if self.child.as_mut().unwrap().try_wait()?.is_some() {
+                self.receipt = None;
                 return Err(io::Error::other(
                     "Viewer exited before confirming the event",
                 ));
@@ -292,9 +299,12 @@ impl Launch {
 
 impl Drop for Launch {
     fn drop(&mut self) {
+        let receipt = self.receipt.take();
         if let Some(mut child) = self.child.take() {
-            // Reap the viewer without blocking the UI or tying its lifetime to the session.
+            // Reap the viewer without blocking the UI, keeping any unconfirmed
+            // locate script directory alive until the viewer exits.
             std::thread::spawn(move || {
+                let _keep_receipt_alive = receipt;
                 let _ = child.wait();
             });
         }
@@ -306,7 +316,7 @@ pub fn launch(
     capture_path: &Path,
     event: Option<u32>,
 ) -> io::Result<Launch> {
-    let path = capture_path.canonicalize()?;
+    let path = canonical_path(capture_path)?;
     let kind = installation.kind;
     if !path.is_file() || ToolKind::viewer(&path) != Some(kind) || !kind.supported() {
         return Err(io::Error::new(
@@ -396,5 +406,46 @@ mod tests {
                 .executable_names()
                 .contains(&"RadeonGPUProfiler")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn xdg_paths_ignore_empty_and_relative_values() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap();
+
+        let prev_cfg = std::env::var_os("XDG_CONFIG_HOME");
+        let prev_cache = std::env::var_os("XDG_CACHE_HOME");
+        let prev_home = std::env::var_os("HOME");
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+
+        // SAFETY: serialized via ENV_LOCK in this unit test.
+        unsafe {
+            std::env::set_var("HOME", home);
+            std::env::set_var("XDG_CONFIG_HOME", "");
+            std::env::set_var("XDG_CACHE_HOME", "relative/cache");
+        }
+        assert_eq!(
+            config_dir(),
+            Some(home.join(".config").join("echo-insights"))
+        );
+        assert_eq!(cache_dir(), Some(home.join(".cache").join("echo-insights")));
+
+        unsafe {
+            match prev_cfg {
+                Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
+            match prev_cache {
+                Some(v) => std::env::set_var("XDG_CACHE_HOME", v),
+                None => std::env::remove_var("XDG_CACHE_HOME"),
+            }
+            match prev_home {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+        }
     }
 }

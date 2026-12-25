@@ -481,3 +481,93 @@ fn misconfigured_python_without_renderdoc_falls_back_to_qrenderdoc() {
         })
     );
 }
+
+#[test]
+fn counters_only_without_timings_and_sint_u64_fallback() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let Some(python) = find_python() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().join("cache");
+    let rdc_path = dir.path().join("counters_only.rdc");
+    write_dummy_rdc(&rdc_path);
+
+    let fake_rd = r#"
+from types import SimpleNamespace as Data
+
+ResultCode = Data(Succeeded=0)
+GlobalEnvironment = ReplayOptions = Data
+ActionFlags = Data(Drawcall=1, PushMarker=128)
+GPUCounter = Data(EventGPUDuration=1, VSInvocations=2)
+CompType = Data(Float=1, UInt=2, SInt=3)
+
+def InitialiseReplay(*args): pass
+def ShutdownReplay(): pass
+
+def _a(eid, name, flags, children=None):
+    return Data(eventId=eid, children=children or [], GetName=lambda _: name,
+                flags=flags, numIndices=0, numInstances=0)
+
+class Controller:
+    def GetStructuredFile(self): return None
+    def GetAPIProperties(self): return Data(pipelineType="GraphicsAPI.Vulkan", vendor="GPUVendor.AMD")
+    def GetRootActions(self):
+        return [_a(10, "Pass", ActionFlags.PushMarker, [_a(11, "Draw", ActionFlags.Drawcall)])]
+    def EnumerateCounters(self): return [GPUCounter.EventGPUDuration, GPUCounter.VSInvocations]
+    def DescribeCounter(self, cid):
+        if cid == GPUCounter.EventGPUDuration:
+            return Data(name="Duration", resultType=CompType.Float, resultByteWidth=8, unit="CounterUnit.Seconds")
+        # SInt counter whose CounterValue only exposes `.u64` (two's-complement -42)
+        return Data(name="SignedDelta", resultType=CompType.SInt, resultByteWidth=8, unit="CounterUnit.Absolute")
+    def FetchCounters(self, cids):
+        out = []
+        if GPUCounter.VSInvocations in cids:
+            out.append(Data(eventId=10, counter=GPUCounter.VSInvocations, value=Data(u64=(1 << 64) - 42)))
+            out.append(Data(eventId=11, counter=GPUCounter.VSInvocations, value=Data(u64=10)))
+        return out
+    def Shutdown(self): pass
+
+class OpenCaptureFile:
+    def OpenFile(self, *args): return 0
+    def LocalReplaySupport(self): return True
+    def DriverName(self): return "Vulkan"
+    def OpenCapture(self, *args): return 0, Controller()
+    def Shutdown(self): pass
+"#;
+    fs::write(dir.path().join("renderdoc.py"), fake_rd).unwrap();
+
+    let _env = EnvGuard::set(&[
+        ("PYTHONPATH", Some(dir.path().to_str().unwrap())),
+        ("INSIGHTS_RDC_CACHE_DIR", Some(cache_dir.to_str().unwrap())),
+    ]);
+    let opts = ReplayOptions {
+        python: Some(python),
+        use_cache: false,
+        include_timings: false,
+        include_counters: true,
+        ..ReplayOptions::default()
+    };
+    let session = open_session(&rdc_path, &opts).unwrap();
+    let counter = session
+        .counters
+        .iter()
+        .find(|c| c.name == "VSInvocations")
+        .expect("counters must still be extracted when include_timings=false");
+    assert_eq!(counter.samples.len(), 2);
+    assert!(
+        counter
+            .samples
+            .windows(2)
+            .all(|w| w[0].timestamp_ns <= w[1].timestamp_ns),
+        "counter samples must be timestamp-sorted"
+    );
+    assert!(
+        counter
+            .samples
+            .iter()
+            .any(|s| (s.value - (-42.0)).abs() < 1e-6),
+        "expected SInt two's-complement -42, got {:?}",
+        counter.samples
+    );
+}

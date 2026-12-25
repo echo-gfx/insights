@@ -85,18 +85,26 @@ pub fn counter_stats(s: &TraceSession, start: u64, end: u64) -> Vec<CounterStats
             let left = c.samples.partition_point(|p| p.timestamp_ns < start);
             let right = c.samples.partition_point(|p| p.timestamp_ns < end);
             let values = c.samples.get(left..right)?;
-            if values.is_empty() {
+            let mut count = 0usize;
+            let mut sum = 0.0_f64;
+            let mut min = f64::INFINITY;
+            let mut peak = f64::NEG_INFINITY;
+            for v in values {
+                if v.value.is_finite() {
+                    count += 1;
+                    sum += v.value;
+                    min = min.min(v.value);
+                    peak = peak.max(v.value);
+                }
+            }
+            if count == 0 {
                 return None;
             }
-            let (sum, min, peak) = values.iter().fold(
-                (0., f64::INFINITY, f64::NEG_INFINITY),
-                |(sum, min, max), v| (sum + v.value, min.min(v.value), max.max(v.value)),
-            );
             Some(CounterStats {
                 name: c.name.clone(),
                 unit: c.unit.clone(),
-                count: values.len(),
-                mean: sum / values.len() as f64,
+                count,
+                mean: sum / count as f64,
                 peak,
                 min,
             })
@@ -148,7 +156,7 @@ pub struct Evidence {
     pub checks: Vec<String>,
     pub resources: ResourceActivity,
 }
-fn signed(head: u64, base: u64) -> i64 {
+pub(crate) fn signed(head: u64, base: u64) -> i64 {
     (head as i128 - base as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64
 }
 
@@ -317,21 +325,22 @@ fn linked_chain(s: &TraceSession, lo: u64, hi: u64) -> Vec<String> {
         .flows
         .iter()
         .filter(|f| f.src_ts_ns >= lo && f.dst_ts_ns < hi && f.dst_ts_ns >= f.src_ts_ns)
+        .filter_map(|e| {
+            let a = (e.src_track_id, e.src_depth, e.src_slice_index);
+            let b = (e.dst_track_id, e.dst_depth, e.dst_slice_index);
+            let (src, dst) = (slice(a)?, slice(b)?);
+            if src.end_ns() > dst.start_ns
+                || src.start_ns >= dst.start_ns
+                || dst.start_ns >= hi
+                || src.end_ns() <= lo
+            {
+                return None;
+            }
+            Some((a, b, src, dst))
+        })
         .collect();
-    links.sort_by_key(|f| f.dst_ts_ns);
-    for e in links {
-        let a = (e.src_track_id, e.src_depth, e.src_slice_index);
-        let b = (e.dst_track_id, e.dst_depth, e.dst_slice_index);
-        let (Some(src), Some(dst)) = (slice(a), slice(b)) else {
-            continue;
-        };
-        if src.end_ns() > dst.start_ns
-            || src.start_ns >= dst.start_ns
-            || dst.start_ns >= hi
-            || src.end_ns() <= lo
-        {
-            continue;
-        }
+    links.sort_by_key(|(_, _, src, dst)| (dst.start_ns, src.start_ns));
+    for (a, b, src, dst) in links {
         let weight = costs
             .entry(a)
             .or_insert((src.end_ns() - src.start_ns.max(lo), None))

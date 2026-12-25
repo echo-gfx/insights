@@ -86,13 +86,13 @@ pub(crate) fn build_diff(
         .map(|(before, after)| (after.mean_ns - before.mean_ns) / before.mean_ns * 100.0);
     let p95_delta_ns = base
         .zip(head)
-        .map(|(before, after)| after.p95_ns as i64 - before.p95_ns as i64);
+        .map(|(before, after)| crate::analysis::signed(after.p95_ns, before.p95_ns));
     let p99_delta_ns = base
         .zip(head)
-        .map(|(before, after)| after.p99_ns as i64 - before.p99_ns as i64);
+        .map(|(before, after)| crate::analysis::signed(after.p99_ns, before.p99_ns));
     let call_count_delta = base
         .zip(head)
-        .map(|(before, after)| after.call_count as i64 - before.call_count as i64);
+        .map(|(before, after)| crate::analysis::signed(after.call_count, before.call_count));
     MarkerDiff {
         domain,
         path,

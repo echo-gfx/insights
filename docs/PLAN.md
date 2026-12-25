@@ -1,31 +1,35 @@
-# Echo Insights 产品边界
+# Product Scope and Boundaries
 
-Echo Insights 是面向图形和引擎开发者的本地调试工作台，以时间线上的一帧或一次 Pass 调用为中心。目标平台是 Windows 和 Linux，优先 Vulkan 与 D3D12。
+[Home](../README.md) · [Getting Started](getting-started.md) · [Workbench Guide](guide.md) · [CLI Reference](cli.md) · [Formats & Tools](tools.md) · [Validation](validation.md)
 
-## 调试流程
+Echo Insights is a local graphics debugging workbench for rendering and engine developers, centered on a single frame or GPU pass on a timeline. Target platforms are **Windows** and **Linux**, prioritizing **Vulkan** and **D3D12**.
 
-1. 用帧日志或时间线识别卡顿，在检查器中选择异常帧。
-2. 沿时间线、调用树、提交关系和队列定位具体调用。分析结果提供证据，由开发者判断原因。
-3. 从当前选择打开对应的原厂抓包。能够验证事件号时定位到事件，否则交接文件、帧、队列和标记路径。
-4. 用双录制对比复查修复。两侧分别保留选择、视口、文件和事件号。
-5. 以本地清单或离线报告交接问题。
+## Core debugging workflow
 
-## 技术边界
+1. **Detect:** Spot frame-pacing spikes or slow runs in a frame log or timeline and pick a worst frame in the Inspector.
+2. **Isolate:** Trace the call across timeline tracks, call tree, submission flows, and GPU queues. Echo presents objective evidence and leaves root-cause judgment to the developer.
+3. **Inspect:** Jump from the active selection into the linked native capture—navigating directly to a verified EID when available, or handing off the file along with frame, queue, and marker context.
+4. **Verify:** Compare Base and Head recordings side by side, keeping selection, viewport, linked files, and EIDs independent on each side.
+5. **Share:** Hand off findings as a local workspace manifest or a standalone offline HTML report.
 
-| 模块 | 职责 |
+## Architectural boundaries
+
+| Layer | Responsibility |
 | --- | --- |
-| IR 和查询 | 紧凑切片、按需聚合、选区、帧统计、按域和路径比较两份录制 |
-| 导入与关联 | 读取主时间线、关联附件、校验录制身份和时钟、列出歧义候选 |
-| 桌面与工具桥接 | 单录制和对比共用调试上下文。查看器、采集器和导出器按角色分组 |
-| CLI | 单录制分析、双录制对比、清单关联、RDC 事件查询和离线 HTML 报告。引擎通过约定的 Chrome Trace JSON 或原厂时间线提供稳定 ID 与已校准时间 |
+| **IR & Query** | Compact slice representation, on-demand aggregation, range selection, frame-pacing statistics, and domain/path regression diffs. |
+| **Ingest & Association** | Primary timeline ingestion, manifest attachment tracking, run-identity and clock validation, and ambiguous-candidate reporting. |
+| **Desktop & Tool Bridge** | Shared debug context across Timeline and Compare views; external tools organized by role (viewers, collectors, exporters). |
+| **CLI** | Single-recording analysis, before/after comparison, manifest bundling/binding, RenderDoc event queries, and standalone HTML/Markdown/JSON output. |
 
-原厂工具负责管线、资源、着色器和硬件级调试。项目的测试系统负责性能合格判定、重复跑分、历史统计和版本二分。Echo 保留问题级别的文件组织，多个来源之间只使用有证据的关联。
+**Explicitly outside Echo Insights:**
 
-## 接入验收
+- **Low-level graphics debugging** (pipeline state, descriptors, resources, shader stepping, wave occupancy, ISA) remains in native vendor tools.
+- **Performance gating and fleet analytics** (pass/fail budgets, repeated benchmark runs, historical trend tracking, automated bisection) belong in the project's CI and test harness.
+- **Speculative cross-file linking** is avoided—Echo preserves issue-level file bundles and correlates sources only when backed by explicit IDs or calibrated clocks.
 
-- 新工具应减少排查中的重复查找，或提供已有数据无法说明的证据。优先复用现有导出格式和原厂查看器。
-- 从已经选中的 Pass 到打开唯一匹配的查看器，最多两次操作。多候选需明确选择，工具缺失时给出原因。回到工作台应保留原来的视口与选区。
-- 原厂启动和事件定位分别验收。未经对应平台和工具版本实测的能力须标明限制。
-- 直接打开主 `.rdc` 时通过本机 RenderDoc（优先无头 Python 模块，回退 `qrenderdoc`）隔离重放并缓存结果；作为清单附件关联的 `.rdc` 仅读取文件头。只在可信文件上执行重放与查看器操作。
+## Integration acceptance criteria
 
-[图文入门](docs/getting-started.zh-CN.md) · [工作台手册](docs/guide.zh-CN.md) · [工具清单](docs/tools.zh-CN.md) · [验证记录](docs/validation.zh-CN.md)
+- **Clear value:** Every new tool or format must either eliminate manual lookup during triage or supply evidence unavailable from existing readers. Prefer official exports and native viewers over duplicating proprietary decoders.
+- **Fast handoff:** Opening a uniquely matched viewer from an already-selected pass takes at most two actions. Ambiguous matches require explicit selection, missing tools report actionable reasons, and returning to Echo preserves the active viewport and selection.
+- **Honest verification:** Viewer launch and automated event navigation are validated separately. Capabilities not verified on target hardware or OS versions must document their boundaries explicitly.
+- **Safe `.rdc` handling:** Opening a primary `.rdc` replays it locally in an isolated subprocess (preferring headless Python `renderdoc` and falling back to `qrenderdoc`) with disk caching; `.rdc` files linked inside a manifest stay header-only. Replay and viewer launches are strictly for trusted captures.

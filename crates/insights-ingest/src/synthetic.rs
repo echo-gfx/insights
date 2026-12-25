@@ -141,7 +141,9 @@ pub fn generate(config: &SyntheticConfig) -> Result<TraceSession, SyntheticError
                 } else {
                     baseline
                 };
-                let pass_end = (pass_cursor + pass_dur).min(frame_start + frame_dur);
+                let pass_end = pass_cursor
+                    .saturating_add(pass_dur)
+                    .min(frame_start + frame_dur);
                 let actual_pass_dur = pass_end.saturating_sub(pass_cursor);
                 if actual_pass_dur == 0 {
                     continue;
@@ -269,26 +271,28 @@ pub fn generate(config: &SyntheticConfig) -> Result<TraceSession, SyntheticError
         .zip(graphics_pass_raw_indices)
         .enumerate()
     {
-        if let (Some(src_raw), Some(dst_raw)) = (src_raw, dst_raw) {
-            let (src_depth, src_slice_index) = placements_by_track[1][src_raw];
-            let (dst_depth, dst_slice_index) = placements_by_track[2][dst_raw];
-            if let (Some(src_slice), Some(dst_slice)) = (
+        if let (Some(src_raw), Some(dst_raw)) = (src_raw, dst_raw)
+            && let (Some((src_depth, src_slice_index)), Some((dst_depth, dst_slice_index))) = (
+                placements_by_track[1][src_raw],
+                placements_by_track[2][dst_raw],
+            )
+            && let (Some(src_slice), Some(dst_slice)) = (
                 tracks[1].slice(src_depth, src_slice_index as usize),
                 tracks[2].slice(dst_depth, dst_slice_index as usize),
-            ) {
-                flows.push(FlowEdge {
-                    flow_id: (slot as u64) + 1,
-                    kind: FlowKind::CpuToGpu,
-                    src_track_id: 1,
-                    src_depth,
-                    src_slice_index,
-                    src_ts_ns: src_slice.end_ns(),
-                    dst_track_id: 2,
-                    dst_depth,
-                    dst_slice_index,
-                    dst_ts_ns: dst_slice.start_ns,
-                });
-            }
+            )
+        {
+            flows.push(FlowEdge {
+                flow_id: (slot as u64) + 1,
+                kind: FlowKind::CpuToGpu,
+                src_track_id: 1,
+                src_depth,
+                src_slice_index,
+                src_ts_ns: src_slice.end_ns(),
+                dst_track_id: 2,
+                dst_depth,
+                dst_slice_index,
+                dst_ts_ns: dst_slice.start_ns,
+            });
         }
     }
 

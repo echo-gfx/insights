@@ -31,23 +31,41 @@ impl TimelinePanel {
                 let x = f32::from(event.position.x - bounds.origin.x);
                 let y = f32::from(event.position.y - bounds.origin.y);
                 this.viewport.set_crosshair(Some(x));
+                let mut activate = false;
                 match this.drag {
-                    Some(DragMode::Pan { last_x, moved }) => {
-                        let dx = x - last_x;
-                        if dx.abs() > 1.0 {
-                            this.viewport.pan_pixels(-dx);
-                            this.drag = Some(DragMode::Pan {
-                                last_x: x,
-                                moved: moved || dx.abs() > 2.0,
-                            });
+                    Some(DragMode::Pan {
+                        anchor_x,
+                        initial_vis_start,
+                        moved,
+                    }) => {
+                        if event.pressed_button.is_none() {
+                            this.drag = None;
+                        } else {
+                            let dx = x - anchor_x;
+                            let next_moved = moved || dx.abs() > 2.0;
+                            if next_moved {
+                                let width = f32::from(bounds.size.width).max(1.0) as f64;
+                                let vis_dur = this.viewport.visible_duration();
+                                let shift = (-dx as f64 / width * vis_dur as f64).round() as i128;
+                                let next_start = initial_vis_start + shift;
+                                this.viewport
+                                    .set_axis(next_start, next_start + vis_dur as i128);
+                                this.drag = Some(DragMode::Pan {
+                                    anchor_x,
+                                    initial_vis_start,
+                                    moved: true,
+                                });
+                            }
+                            this.hovered = None;
+                            activate = true;
                         }
-                        this.hovered = None;
                     }
                     Some(DragMode::Measure { anchor_ns }) => {
                         let current_ns = this.viewport.timestamp_at(x);
                         this.viewport
                             .set_measure_range(Some((anchor_ns, current_ns)));
                         this.hovered = None;
+                        activate = true;
                     }
                     None => {
                         let row = (y / ROW_PITCH).floor().max(0.0) as usize;
@@ -70,14 +88,26 @@ impl TimelinePanel {
                         this.hovered = hovered;
                     }
                 }
-                this.viewport_changed(cx);
+                if activate {
+                    this.viewport_changed(cx);
+                } else {
+                    this.viewport_hover_changed(cx);
+                }
             }))
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 if !*hovered {
                     this.viewport.set_crosshair(None);
-                    this.drag = None;
+                    if matches!(this.drag.take(), Some(DragMode::Measure { .. }))
+                        && this.side.is_none()
+                    {
+                        let range = this.viewport.measure_range();
+                        let ws = this.workspace.clone();
+                        cx.defer(move |cx| {
+                            let _ = ws.update(cx, |ws, cx| ws.set_active_time_range(range, cx));
+                        });
+                    }
                     this.hovered = None;
-                    this.viewport_changed(cx);
+                    this.viewport_hover_changed(cx);
                 }
             }))
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
@@ -92,7 +122,9 @@ impl TimelinePanel {
                     this.hovered = None;
                     cx.stop_propagation();
                     this.viewport_changed(cx);
-                } else if event.modifiers.control || (wheel_zoom && !event.modifiers.shift) {
+                } else if dy != 0.0
+                    && (event.modifiers.control || (wheel_zoom && !event.modifiers.shift))
+                {
                     let anchor = this
                         .lane_bounds
                         .get()
@@ -107,7 +139,7 @@ impl TimelinePanel {
                     this.hovered = None;
                     cx.stop_propagation();
                     this.viewport_changed(cx);
-                } else if !wheel_zoom && event.modifiers.shift {
+                } else if dy != 0.0 && !wheel_zoom && event.modifiers.shift {
                     this.viewport.pan_pixels(-dy);
                     this.hovered = None;
                     cx.stop_propagation();
@@ -122,7 +154,8 @@ impl TimelinePanel {
                     };
                     let x = f32::from(event.position.x - bounds.origin.x);
                     this.drag = Some(DragMode::Pan {
-                        last_x: x,
+                        anchor_x: x,
+                        initial_vis_start: this.viewport.axis().0,
                         moved: true,
                     });
                     this.viewport_changed(cx);
@@ -170,7 +203,8 @@ impl TimelinePanel {
                             });
                         }
                         this.drag = Some(DragMode::Pan {
-                            last_x: x,
+                            anchor_x: x,
+                            initial_vis_start: this.viewport.axis().0,
                             moved: false,
                         });
                     }

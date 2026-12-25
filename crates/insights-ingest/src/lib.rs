@@ -89,7 +89,7 @@ fn open_with(path: &Path, reader: Reader<'_>) -> anyhow::Result<SessionBundle> {
     })
 }
 
-fn input(path: &Path) -> anyhow::Result<BufReader<Box<dyn Read>>> {
+pub(crate) fn input(path: &Path) -> anyhow::Result<BufReader<Box<dyn Read>>> {
     let mut r = BufReader::new(std::fs::File::open(path)?);
     let stream: Box<dyn Read> = if r.fill_buf()?.starts_with(&[31, 139]) {
         Box::new(flate2::read::MultiGzDecoder::new(r))

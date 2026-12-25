@@ -19,6 +19,7 @@ pub(super) struct EvidenceState {
     preview: Option<(PathBuf, Arc<gpui_kit::Image>)>,
     edit: Option<Edit>,
     launch_id: u64,
+    preview_id: u64,
 }
 
 impl EvidenceState {
@@ -33,6 +34,7 @@ impl EvidenceState {
     pub(super) fn reset(&mut self) {
         *self = Self {
             launch_id: self.launch_id + 1,
+            preview_id: self.preview_id + 1,
             ..Default::default()
         };
     }
@@ -419,6 +421,8 @@ impl Workspace {
     }
 
     fn preview_capture(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.evidence.preview_id = self.evidence.preview_id.wrapping_add(1);
+        let ticket = self.evidence.preview_id;
         if self
             .evidence
             .preview
@@ -435,6 +439,9 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |ws, cx| {
+                if ws.evidence.preview_id != ticket {
+                    return;
+                }
                 if let Ok((path, Some(jpeg))) = result {
                     ws.evidence.preview = Some((
                         path,

@@ -79,8 +79,14 @@ pub(in crate::panels::timeline) struct LaneRow {
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::panels) enum DragMode {
-    Pan { last_x: f32, moved: bool },
-    Measure { anchor_ns: u64 },
+    Pan {
+        anchor_x: f32,
+        initial_vis_start: i128,
+        moved: bool,
+    },
+    Measure {
+        anchor_ns: u64,
+    },
 }
 
 /// Parameters for computing the visible window of LoD lane rows.

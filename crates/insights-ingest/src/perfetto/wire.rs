@@ -11,6 +11,7 @@ use super::PerfettoError;
 use super::parser::StreamingParser;
 
 pub(super) const READER_CAPACITY: usize = 64 * 1024;
+pub(super) const MAX_TRACE_PACKET_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(super) fn unframed<R: Read>(mut reader: R) -> Result<TraceSession, PerfettoError> {
     let mut first_bytes = [0_u8; 2];
@@ -31,15 +32,28 @@ fn parse_plain_reader<R: BufRead>(mut reader: R) -> Result<TraceSession, Perfett
     let mut parser = StreamingParser::new();
     let mut packet_buf = Vec::new();
     while let Some(key) = read_varint_opt(&mut reader)? {
-        let tag = (key >> 3) as u32;
+        let raw_tag = key >> 3;
+        if raw_tag == 0 || raw_tag > u64::from(u32::MAX) {
+            return Err(PerfettoError::WireFormat("invalid protobuf field number"));
+        }
+        let tag = raw_tag as u32;
         let wire_type = WireType::try_from(key & 0x7)
             .map_err(|_| PerfettoError::WireFormat("invalid protobuf wire type"))?;
         match (tag, wire_type) {
             (1, WireType::LengthDelimited) => {
-                let len = read_varint(&mut reader)? as usize;
+                let len = read_varint(&mut reader)?;
+                if len > MAX_TRACE_PACKET_BYTES {
+                    return Err(PerfettoError::WireFormat(
+                        "TracePacket exceeds maximum allowed size",
+                    ));
+                }
+                let len_usize = usize::try_from(len)
+                    .map_err(|_| PerfettoError::WireFormat("TracePacket length overflow"))?;
                 packet_buf.clear();
-                packet_buf.resize(len, 0);
-                reader.read_exact(&mut packet_buf)?;
+                let read = reader.by_ref().take(len).read_to_end(&mut packet_buf)?;
+                if read != len_usize {
+                    return Err(PerfettoError::WireFormat("truncated TracePacket payload"));
+                }
                 let packet = TracePacket::decode(packet_buf.as_slice())?;
                 parser.ingest_packet(packet);
             }
@@ -56,7 +70,12 @@ fn parse_plain_reader<R: BufRead>(mut reader: R) -> Result<TraceSession, Perfett
             }
             (_, WireType::LengthDelimited) => {
                 let len = read_varint(&mut reader)?;
-                std::io::copy(&mut reader.by_ref().take(len), &mut std::io::sink())?;
+                let skipped = std::io::copy(&mut reader.by_ref().take(len), &mut std::io::sink())?;
+                if skipped != len {
+                    return Err(PerfettoError::WireFormat(
+                        "truncated length-delimited field",
+                    ));
+                }
             }
             _ => {
                 return Err(PerfettoError::WireFormat(
@@ -96,7 +115,7 @@ fn read_varint_opt<R: BufRead>(reader: &mut R) -> Result<Option<u64>, PerfettoEr
         let mut consumed = 0;
         for &byte in buf {
             consumed += 1;
-            if shift >= 64 {
+            if shift >= 64 || (shift == 63 && byte > 1) {
                 reader.consume(consumed);
                 return Err(PerfettoError::WireFormat("varint overflow"));
             }

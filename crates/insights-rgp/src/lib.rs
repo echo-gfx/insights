@@ -150,8 +150,105 @@ unsafe extern "C" fn on_chunk(
     });
 }
 
+/// Maximum permitted RDF index table size (64 MiB -> ~1M chunk entries).
+const MAX_RDF_INDEX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Maximum permitted RDF chunk header or payload size (compressed or uncompressed).
+const MAX_RDF_CHUNK_BYTES: u64 = 256 * 1024 * 1024;
+
+const RDF_HEADER_SIZE: u64 = 32;
+const RDF_INDEX_ENTRY_SIZE: usize = 64;
+
+fn validate_rdf_container(path: &Path) -> Result<(), RgpError> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path).map_err(queue::io_err)?;
+    let file_len = file.metadata().map_err(queue::io_err)?.len();
+    if file_len < RDF_HEADER_SIZE {
+        return Err(RgpError::ParseFailed("truncated RDF header".into()));
+    }
+
+    let mut header = [0_u8; RDF_HEADER_SIZE as usize];
+    file.read_exact(&mut header).map_err(queue::io_err)?;
+    if &header[..8] != b"AMD_RDF " && &header[..8] != b"RTA_DATA" {
+        return Err(RgpError::ParseFailed("invalid RDF header magic".into()));
+    }
+    let version = u32::from_le_bytes(header[8..12].try_into().unwrap());
+    if version != 3 {
+        return Err(RgpError::ParseFailed(format!(
+            "unsupported RDF version {version}"
+        )));
+    }
+    let index_offset = i64::from_le_bytes(header[16..24].try_into().unwrap());
+    let index_size = i64::from_le_bytes(header[24..32].try_into().unwrap());
+    if index_offset < RDF_HEADER_SIZE as i64 || index_size < 0 {
+        return Err(RgpError::ParseFailed("invalid RDF index bounds".into()));
+    }
+    let index_offset = index_offset as u64;
+    let index_size = index_size as u64;
+    if index_size > MAX_RDF_INDEX_BYTES
+        || !index_size.is_multiple_of(RDF_INDEX_ENTRY_SIZE as u64)
+        || index_offset
+            .checked_add(index_size)
+            .is_none_or(|end| end > file_len)
+    {
+        return Err(RgpError::ParseFailed(
+            "RDF index exceeds file bounds or size limit".into(),
+        ));
+    }
+
+    file.seek(SeekFrom::Start(index_offset))
+        .map_err(queue::io_err)?;
+    let mut index_bytes = vec![0_u8; index_size as usize];
+    file.read_exact(&mut index_bytes).map_err(queue::io_err)?;
+
+    for entry in index_bytes.as_chunks::<RDF_INDEX_ENTRY_SIZE>().0 {
+        let compression = entry[16];
+        if compression > 1 {
+            return Err(RgpError::ParseFailed(format!(
+                "unsupported RDF chunk compression {compression}"
+            )));
+        }
+        let check_span =
+            |offset_off: usize, size_off: usize, label: &str| -> Result<u64, RgpError> {
+                let offset =
+                    i64::from_le_bytes(entry[offset_off..offset_off + 8].try_into().unwrap());
+                let size = i64::from_le_bytes(entry[size_off..size_off + 8].try_into().unwrap());
+                if offset < 0 || size < 0 {
+                    return Err(RgpError::ParseFailed(format!(
+                        "negative RDF chunk {label} offset or size"
+                    )));
+                }
+                let offset = offset as u64;
+                let size = size as u64;
+                if size > MAX_RDF_CHUNK_BYTES {
+                    return Err(RgpError::ParseFailed(format!(
+                        "RDF chunk {label} size {size} exceeds {MAX_RDF_CHUNK_BYTES}-byte limit"
+                    )));
+                }
+                if size > 0 && offset.checked_add(size).is_none_or(|end| end > file_len) {
+                    return Err(RgpError::ParseFailed(format!(
+                        "RDF chunk {label} exceeds file bounds"
+                    )));
+                }
+                Ok(size)
+            };
+
+        let _ = check_span(24, 32, "header")?;
+        let _ = check_span(40, 48, "data")?;
+        let uncompressed = i64::from_le_bytes(entry[56..64].try_into().unwrap());
+        if uncompressed < 0 || (uncompressed as u64) > MAX_RDF_CHUNK_BYTES {
+            return Err(RgpError::ParseFailed(
+                "RDF uncompressed chunk size exceeds limit".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Reads all chunks (transparently Zstd-decompressed by `libamdrdf`) from an `.rgp` RDF container.
 pub fn read_chunks(path: &Path) -> Result<Vec<RdfChunk>, RgpError> {
+    validate_rdf_container(path)?;
     let c_path = path_to_cstring(path)?;
 
     let mut chunks = Vec::new();
@@ -528,19 +625,24 @@ fn decode_chunks(chunks: &[RdfChunk]) -> TraceSession {
 
     let mut counters = Vec::new();
     if !clock_samples.is_empty() {
-        counters.push(CounterTrack {
-            name: "GPU Shader Core Clock".to_owned(),
-            unit: Some("MHz".to_owned()),
-            samples: clock_samples,
-        });
+        let track = CounterTrack::new(
+            "GPU Shader Core Clock".to_owned(),
+            Some("MHz".to_owned()),
+            clock_samples,
+        );
+        if !track.samples.is_empty() {
+            counters.push(track);
+        }
     }
     if !sqtt_samples.is_empty() {
-        sqtt_samples.sort_unstable_by_key(|sample| sample.timestamp_ns);
-        counters.push(CounterTrack {
-            name: "SQTT Shader Engine Bytes".to_owned(),
-            unit: Some("bytes".to_owned()),
-            samples: sqtt_samples,
-        });
+        let track = CounterTrack::new(
+            "SQTT Shader Engine Bytes".to_owned(),
+            Some("bytes".to_owned()),
+            sqtt_samples,
+        );
+        if !track.samples.is_empty() {
+            counters.push(track);
+        }
     }
 
     TraceSession {
@@ -565,7 +667,8 @@ fn ticks_to_ns(ticks: u64, freq_hz: u64) -> u64 {
     if freq_hz == 0 || freq_hz == 1_000_000_000 {
         return ticks;
     }
-    ((ticks as u128).saturating_mul(1_000_000_000) / (freq_hz as u128)) as u64
+    u64::try_from((ticks as u128).saturating_mul(1_000_000_000) / (freq_hz as u128))
+        .unwrap_or(u64::MAX)
 }
 
 fn read_u16_le(bytes: &[u8], offset: usize) -> Option<u16> {
@@ -930,5 +1033,56 @@ mod tests {
                 .any(|c| c.name == "SQTT Shader Engine Bytes"
                     && (c.samples[0].value - 4096.0).abs() < 0.1)
         );
+    }
+
+    #[test]
+    fn rejects_corrupt_rdf_headers_and_oversized_chunks_without_oom() {
+        // 32-byte RDF header: identifier[8], version(4), reserved(4), indexOffset(8), indexSize(8).
+        let header = |index_offset: i64, index_size: i64| -> Vec<u8> {
+            let mut header = Vec::new();
+            header.extend_from_slice(b"AMD_RDF ");
+            header.extend_from_slice(&3_u32.to_le_bytes()); // version
+            header.extend_from_slice(&0_u32.to_le_bytes()); // reserved
+            header.extend_from_slice(&index_offset.to_le_bytes());
+            header.extend_from_slice(&index_size.to_le_bytes());
+            header
+        };
+
+        // 1. Huge indexSize beyond file length must be rejected before libamdrdf allocates.
+        let huge_index = header(32, 100 * 1024 * 1024 * 1024); // indexSize = 100 GiB
+        let path1 = unique_temp_path("-huge-index.rgp");
+        std::fs::write(&path1, &huge_index).unwrap();
+        let err1 = parse_file(&path1).expect_err("huge index must fail cleanly");
+        let _ = std::fs::remove_file(&path1);
+        assert!(
+            err1.to_string()
+                .contains("RDF index exceeds file bounds or size limit"),
+            "unexpected error: {err1}"
+        );
+
+        // 2. Single chunk entry claiming >256 MiB uncompressed size must be rejected.
+        let mut bad_chunk = header(32, 64); // indexOffset = 32, indexSize = 1 entry
+        // 64-byte IndexEntry: identifier[16], compression(1), reserved(3), version(4),
+        // headerOffset(8), headerSize(8), chunkOffset(8), chunkSize(8), uncompressedSize(8)
+        let mut entry = [0_u8; 64];
+        entry[..8].copy_from_slice(b"SQTTDATA");
+        entry[20..24].copy_from_slice(&1_u32.to_le_bytes()); // version
+        entry[40..48].copy_from_slice(&96_i64.to_le_bytes()); // chunkOffset
+        entry[48..56].copy_from_slice(&16_i64.to_le_bytes()); // chunkSize
+        entry[56..64].copy_from_slice(&(512_i64 * 1024 * 1024).to_le_bytes()); // uncompressedSize = 512 MiB
+        bad_chunk.extend_from_slice(&entry);
+        bad_chunk.extend_from_slice(&[0_u8; 16]); // backing bytes for the declared chunk span
+        let path2 = unique_temp_path("-huge-chunk.rgp");
+        std::fs::write(&path2, &bad_chunk).unwrap();
+        let err2 = parse_file(&path2).expect_err("oversized chunk must fail cleanly");
+        let _ = std::fs::remove_file(&path2);
+        assert!(
+            err2.to_string()
+                .contains("RDF uncompressed chunk size exceeds limit"),
+            "unexpected error: {err2}"
+        );
+
+        // 3. ticks_to_ns must saturate instead of wrapping on extreme tick counts.
+        assert_eq!(ticks_to_ns(u64::MAX, 1), u64::MAX);
     }
 }
