@@ -1,0 +1,294 @@
+//! Assemble already-timed events while preserving track identity and sparse data.
+use anyhow::{Result, ensure};
+use insights_ir::*;
+use std::collections::{BTreeMap, HashMap};
+
+#[derive(Default)]
+struct Lane {
+    slices: Vec<RawSlice>,
+    annotations: Vec<(usize, RawAnnotation)>,
+    label: Option<String>,
+}
+
+pub(crate) struct Events {
+    pub session: TraceSession,
+    lanes: BTreeMap<(TrackDomain, String), Lane>,
+    first: u64,
+    counters: HashMap<(String, Option<String>), usize>,
+    points: Vec<(String, u64, String, u8)>,
+}
+
+impl Events {
+    pub fn new(source_format: SourceFormat) -> Self {
+        Self {
+            session: TraceSession {
+                source_format,
+                ..TraceSession::empty()
+            },
+            lanes: BTreeMap::new(),
+            first: u64::MAX,
+            points: vec![],
+            counters: HashMap::new(),
+        }
+    }
+
+    pub fn label(&mut self, domain: TrackDomain, track: &str, label: String) {
+        self.lanes
+            .entry((domain, track.to_owned()))
+            .or_default()
+            .label = Some(label);
+    }
+
+    pub fn record(&mut self, start: u64, end: u64) {
+        self.first = self.first.min(start);
+        self.session.end_ns = self.session.end_ns.max(end);
+    }
+
+    pub fn counter(&mut self, name: &str, unit: Option<&str>, timestamp_ns: u64, value: f64) {
+        if !value.is_finite() {
+            return;
+        }
+        self.record(timestamp_ns, timestamp_ns);
+        let i = *self
+            .counters
+            .entry((name.to_owned(), unit.map(String::from)))
+            .or_insert_with(|| {
+                self.session.counters.push(CounterTrack {
+                    name: name.to_owned(),
+                    unit: unit.map(String::from),
+                    samples: vec![],
+                });
+                self.session.counters.len() - 1
+            });
+        self.session.counters[i].samples.push(CounterSample {
+            timestamp_ns,
+            value,
+        });
+    }
+
+    pub fn checkpoint(&mut self, ts: u64, name: String) {
+        self.record(ts, ts);
+        self.session.checkpoints.push(Checkpoint {
+            timestamp_ns: ts,
+            name,
+        });
+    }
+
+    pub fn frame(&mut self, id: u64, start: u64, end: u64) {
+        self.record(start, end);
+        self.session.frames.push(FrameRecord {
+            frame_number: id,
+            start_ns: start,
+            end_ns: end,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn zone(
+        &mut self,
+        domain: TrackDomain,
+        track: &str,
+        name: &str,
+        category: &str,
+        start: u64,
+        end: u64,
+        key: Option<u64>,
+        annotations: Vec<RawAnnotation>,
+    ) {
+        if end <= start {
+            return;
+        }
+        self.record(start, end);
+        let lane = self.lanes.entry((domain, track.to_owned())).or_default();
+        let i = lane.slices.len();
+        lane.slices.push(RawSlice {
+            start_ns: start,
+            dur_ns: end - start,
+            depth: 0,
+            name_id: self.session.strings.intern(name),
+            category_id: self.session.strings.intern(category),
+            correlation_key: key,
+        });
+        lane.annotations
+            .extend(annotations.into_iter().map(|ann| (i, ann)));
+    }
+
+    pub fn attach_flows(&mut self, points: Vec<(String, u64, String, u8)>) {
+        self.points = points;
+    }
+    pub fn finish(mut self) -> Result<TraceSession> {
+        let s = &mut self.session;
+        ensure!(self.first != u64::MAX, "no supported timestamps in input");
+        s.end_ns -= self.first;
+        if s.metadata.clock_id.is_some() {
+            s.metadata.clock_origin_ns = Some(
+                s.metadata
+                    .clock_origin_ns
+                    .unwrap_or_default()
+                    .saturating_add(self.first),
+            );
+        }
+        for f in &mut s.frames {
+            f.start_ns -= self.first;
+            f.end_ns -= self.first;
+        }
+        s.frames.sort_by_key(|f| f.start_ns);
+        let mut ids = std::collections::HashSet::new();
+        ensure!(
+            s.frames.iter().all(|f| ids.insert(f.frame_number)),
+            "duplicate frame number"
+        );
+        for c in &mut s.counters {
+            for p in &mut c.samples {
+                p.timestamp_ns -= self.first;
+            }
+            c.samples.sort_by_key(|p| p.timestamp_ns);
+        }
+        for p in &mut s.checkpoints {
+            p.timestamp_ns -= self.first;
+        }
+        s.checkpoints.sort_by_key(|p| p.timestamp_ns);
+        for p in &mut s.resources {
+            p.timestamp_ns -= self.first;
+        }
+        s.resources.sort_by_key(|p| p.timestamp_ns);
+        let mut track_ids = HashMap::new();
+        for ((domain, id), mut lane) in self.lanes {
+            if lane.slices.is_empty() {
+                continue;
+            }
+            for slice in &mut lane.slices {
+                slice.start_ns -= self.first;
+            }
+            let label = lane.label.unwrap_or_else(|| id.clone());
+            let index = s.tracks.len() as TrackId;
+            track_ids
+                .entry(id.clone())
+                .or_insert_with(Vec::new)
+                .push(index);
+            let kind = match domain {
+                TrackDomain::Cpu => TrackKind::Thread {
+                    tid: id
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("")
+                        .parse()
+                        .unwrap_or(index as u64),
+                },
+                TrackDomain::Gpu => TrackKind::GpuQueue {
+                    queue_name: label.clone(),
+                },
+                TrackDomain::Other => TrackKind::Generic,
+            };
+            let (track, _) = Track::from_raw_slices_detailed(
+                index,
+                s.strings.intern(label),
+                kind,
+                None,
+                lane.slices,
+                lane.annotations,
+            );
+            s.tracks.push(track);
+        }
+        if s.frames.is_empty() {
+            crate::perfetto::detect_frames(s);
+        } else if s.metadata.frame_source.is_none() {
+            s.metadata.frame_source = Some("explicit_frame_id".into());
+        }
+        // Only explicit source correlations can link CPU submissions to GPU work.
+        let mut submits = HashMap::new();
+        for t in s.tracks.iter().filter(|t| t.domain() == TrackDomain::Cpu) {
+            for c in &t.correlations {
+                if let Some(slice) = t.slice(c.depth, c.slice_index as usize) {
+                    submits
+                        .entry(c.key)
+                        .and_modify(|v| *v = None)
+                        .or_insert(Some((t.id, c, slice.end_ns())));
+                }
+            }
+        }
+        for t in s.tracks.iter().filter(|t| t.domain() == TrackDomain::Gpu) {
+            for c in &t.correlations {
+                if let Some(Some((src, a, ts))) = submits.get(&c.key)
+                    && let Some(slice) = t.slice(c.depth, c.slice_index as usize)
+                {
+                    s.flows.push(FlowEdge {
+                        flow_id: c.key,
+                        kind: FlowKind::CpuToGpu,
+                        src_track_id: *src,
+                        src_depth: a.depth,
+                        src_slice_index: a.slice_index,
+                        src_ts_ns: *ts,
+                        dst_track_id: t.id,
+                        dst_depth: c.depth,
+                        dst_slice_index: c.slice_index,
+                        dst_ts_ns: slice.start_ns,
+                    });
+                }
+            }
+        }
+        self.points.sort_by_key(|p| p.1);
+        let mut last = HashMap::new();
+        let mut next_id = s.flows.iter().map(|f| f.flow_id).max().unwrap_or_default();
+        for (id, time, flow, phase) in self.points {
+            // An ID may be reused after a finish or a new start.
+            let previous = last.remove(&flow);
+            let Some(t) = time.checked_sub(self.first) else {
+                continue;
+            };
+            let Some(tracks) = track_ids.get(&id) else {
+                continue;
+            };
+            let Some(point) = tracks.iter().find_map(|&n| {
+                let track = &s.tracks[n as usize];
+                track
+                    .lanes
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(depth, lane)| {
+                        lane.find_slice_at(t, 1)
+                            .map(|i| (n, depth as u16, i as u32, t, track.domain()))
+                    })
+            }) else {
+                continue;
+            };
+            if phase == b's' {
+                next_id = next_id.wrapping_add(1);
+                last.insert(flow, (next_id, point));
+            } else if let Some((fid, (src, depth, idx, ts, domain))) = previous {
+                if phase == b't' {
+                    last.insert(flow, (fid, point));
+                }
+                let kind = if domain == TrackDomain::Cpu && point.4 == TrackDomain::Gpu {
+                    FlowKind::CpuToGpu
+                } else {
+                    FlowKind::CrossTrack
+                };
+                s.flows.push(FlowEdge {
+                    flow_id: fid,
+                    kind,
+                    src_track_id: src,
+                    src_depth: depth,
+                    src_slice_index: idx,
+                    src_ts_ns: ts,
+                    dst_track_id: point.0,
+                    dst_depth: point.1,
+                    dst_slice_index: point.2,
+                    dst_ts_ns: t,
+                });
+            }
+        }
+        s.flows.sort_by_key(|f| f.src_ts_ns);
+        Ok(self.session)
+    }
+}
+
+pub(crate) fn ns(value: f64, scale: f64) -> Result<u64> {
+    let n = (value * scale).round();
+    ensure!(
+        n.is_finite() && n >= 0.0 && n < u64::MAX as f64,
+        "invalid timestamp or duration {value}"
+    );
+    Ok(n as u64)
+}

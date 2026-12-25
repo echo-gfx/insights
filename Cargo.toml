@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/insights-i18n",
+    "crates/insights-ir",
+    "crates/insights-query",
+    "crates/insights-ingest",
+    "crates/insights-bridge",
+    "crates/insights-zstd-sys",
+    "crates/insights-tracy",
+    "crates/insights-rgp",
+    "crates/insights-ui",
+    "crates/insights-cli",
+    "crates/insights-sdk",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+flate2 = "1"
+prost = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+insights-i18n = { path = "crates/insights-i18n" }
+insights-ir = { path = "crates/insights-ir" }
+insights-ingest = { path = "crates/insights-ingest" }
+insights-query = { path = "crates/insights-query" }
+insights-tracy = { path = "crates/insights-tracy" }
+insights-rgp = { path = "crates/insights-rgp" }
+toml = "1"

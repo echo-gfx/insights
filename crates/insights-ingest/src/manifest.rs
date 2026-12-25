@@ -1,0 +1,633 @@
+//! JSON workspace manifests that associate captures from different tools.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use insights_ir::TraceSession;
+use serde::{Deserialize, Serialize};
+
+use crate::Ingestor;
+use crate::rdc::{RdcMetadata, scan_path};
+use crate::tabular::Columns;
+pub use insights_ir::CaptureMetadata as ManifestMetadata;
+
+pub const MANIFEST_FILE_NAME: &str = "insights.manifest.json";
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InsightsManifest {
+    pub schema_version: u32,
+    pub name: String,
+    #[serde(default)]
+    pub metadata: ManifestMetadata,
+    pub assets: Vec<ManifestAsset>,
+}
+
+/// Explicit association for a capture or event. Relative times alone are
+/// not comparable across different runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Binding {
+    pub run_id: Option<String>,
+    pub frame_id: Option<u64>,
+    pub pass_id: Option<u64>,
+    pub checkpoint: Option<String>,
+    pub domain: Option<insights_ir::TrackDomain>,
+    pub marker_path: Vec<String>,
+    pub occurrence: Option<usize>,
+    pub queue: Option<String>,
+    pub timestamp_ns: Option<u64>,
+    pub clock_id: Option<String>,
+    pub clock_error_ns: Option<u64>,
+    pub manual: bool,
+    pub event_id: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ManifestAsset {
+    pub kind: ManifestAssetKind,
+    pub path: PathBuf,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub primary: bool,
+    #[serde(default)]
+    pub columns: Columns,
+    #[serde(default)]
+    pub binding: Option<Binding>,
+}
+impl ManifestAsset {
+    fn priority(&self) -> u8 {
+        let ext = self
+            .path
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        match self.kind {
+            ManifestAssetKind::Perfetto => 0,
+            ManifestAssetKind::ChromeTrace => 1,
+            ManifestAssetKind::Csv
+            | ManifestAssetKind::FrameLog
+            | ManifestAssetKind::MangoHud
+            | ManifestAssetKind::PresentMon => 2,
+            ManifestAssetKind::Unreal if ext == "csv" => 2,
+            ManifestAssetKind::Tracy => 3,
+            ManifestAssetKind::NsightSystems if matches!(ext.as_str(), "sqlite" | "sqlite3") => 4,
+            ManifestAssetKind::Pix => 5,
+            ManifestAssetKind::RadeonGpuProfiler => 6,
+            ManifestAssetKind::Attachment => 8,
+            _ => 7,
+        }
+    }
+    pub fn new(kind: ManifestAssetKind, path: PathBuf) -> Self {
+        Self {
+            kind,
+            path,
+            label: None,
+            primary: false,
+            columns: Columns::default(),
+            binding: None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManifestAssetKind {
+    Perfetto,
+    Tracy,
+    #[serde(alias = "rgp")]
+    RadeonGpuProfiler,
+    #[serde(alias = "renderdoc", alias = "rdc")]
+    RenderDoc,
+    ChromeTrace,
+    Csv,
+    FrameLog,
+    #[serde(alias = "presentmon")]
+    PresentMon,
+    #[serde(alias = "mangohud")]
+    MangoHud,
+    Unreal,
+    NsightSystems,
+    NsightGraphics,
+    Pix,
+    Attachment,
+}
+impl ManifestAssetKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Perfetto => "Perfetto trace",
+            Self::Tracy => "Tracy trace",
+            Self::RadeonGpuProfiler => "RGP trace",
+            Self::RenderDoc => "RenderDoc capture",
+            Self::ChromeTrace => "Chrome Trace",
+            Self::Csv => "CSV",
+            Self::FrameLog => "Frame log",
+            Self::PresentMon => "PresentMon",
+            Self::MangoHud => "MangoHud",
+            Self::Unreal => "Unreal Insights",
+            Self::NsightSystems => "Nsight Systems",
+            Self::NsightGraphics => "Nsight Graphics",
+            Self::Pix => "PIX",
+            Self::Attachment => "Attachment",
+        }
+    }
+    pub fn from_path(path: &Path) -> Self {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        match name
+            .trim_end_matches(".gz")
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+        {
+            "pftrace" | "perfetto-trace" | "pb" => Self::Perfetto,
+            "tracy" => Self::Tracy,
+            "rgp" => Self::RadeonGpuProfiler,
+            "rdc" => Self::RenderDoc,
+            "json" => Self::ChromeTrace,
+            "csv" => Self::Csv,
+            "nsys-rep" | "sqlite" | "sqlite3" => Self::NsightSystems,
+            "wpix" | "pix3" => Self::Pix,
+            "ngfx-gputrace" | "ngfx-capture" | "ngfx-bincap" => Self::NsightGraphics,
+            "utrace" => Self::Unreal,
+            _ => Self::Attachment,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct LinkedAsset {
+    pub kind: ManifestAssetKind,
+    pub path: PathBuf,
+    pub label: Option<String>,
+    pub rdc_metadata: Option<RdcMetadata>,
+    pub binding: Option<Binding>,
+}
+
+/// Complete workspace session loaded from a manifest, preserving metadata and linked captures.
+#[derive(Clone, Debug)]
+pub struct SessionBundle {
+    pub name: String,
+    pub manifest_path: Option<PathBuf>,
+    pub metadata: ManifestMetadata,
+    pub session: TraceSession,
+    pub primary: LinkedAsset,
+    pub linked_assets: Vec<LinkedAsset>,
+}
+
+impl InsightsManifest {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.schema_version == CURRENT_SCHEMA_VERSION,
+            "unsupported manifest schema version {}",
+            self.schema_version
+        );
+        anyhow::ensure!(
+            !self.name.trim().is_empty(),
+            "manifest name cannot be empty"
+        );
+        anyhow::ensure!(
+            !self.assets.is_empty(),
+            "manifest must contain at least one asset"
+        );
+        anyhow::ensure!(
+            self.assets.iter().filter(|a| a.primary).count() <= 1,
+            "only one primary asset is allowed"
+        );
+        Ok(())
+    }
+
+    fn primary(&self) -> anyhow::Result<&ManifestAsset> {
+        self.assets
+            .iter()
+            .find(|a| a.primary)
+            .or_else(|| {
+                self.assets
+                    .iter()
+                    .find(|a| a.kind == ManifestAssetKind::Perfetto)
+            })
+            .or_else(|| {
+                self.assets.iter().find(|a| {
+                    !matches!(
+                        a.kind,
+                        ManifestAssetKind::RenderDoc
+                            | ManifestAssetKind::Attachment
+                            | ManifestAssetKind::NsightGraphics
+                            | ManifestAssetKind::RadeonGpuProfiler
+                    )
+                })
+            })
+            .or_else(|| self.assets.first())
+            .context("missing primary asset")
+    }
+
+    pub fn resolve_asset_path(&self, manifest_path: &Path, asset: &ManifestAsset) -> PathBuf {
+        if asset.path.is_absolute() {
+            asset.path.clone()
+        } else {
+            manifest_path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(&asset.path)
+        }
+    }
+
+    pub fn rdc_metadata(
+        &self,
+        manifest_path: &Path,
+    ) -> anyhow::Result<Vec<(ManifestAsset, RdcMetadata)>> {
+        self.validate()?;
+        self.assets
+            .iter()
+            .filter(|asset| asset.kind == ManifestAssetKind::RenderDoc)
+            .map(|asset| {
+                let path = self.resolve_asset_path(manifest_path, asset);
+                let metadata = scan_path(&path).with_context(|| {
+                    format!("failed to scan RenderDoc asset '{}'", path.display())
+                })?;
+                Ok((asset.clone(), metadata))
+            })
+            .collect()
+    }
+}
+
+pub fn load(path: &Path) -> anyhow::Result<InsightsManifest> {
+    let contents = fs::read_to_string(path)
+        .with_context(|| format!("failed to read manifest '{}'", path.display()))?;
+    let manifest: InsightsManifest = serde_json::from_str(&contents)
+        .with_context(|| format!("failed to decode manifest '{}'", path.display()))?;
+    manifest.validate()?;
+    Ok(manifest)
+}
+
+/// Loads a manifest into a [`SessionBundle`], preserving metadata and linked tool captures.
+pub fn load_bundle(path: &Path) -> anyhow::Result<SessionBundle> {
+    let manifest = load(path)?;
+    assemble(path, manifest)
+}
+pub fn assemble(path: &Path, manifest: InsightsManifest) -> anyhow::Result<SessionBundle> {
+    assemble_with(path, manifest, crate::read_asset)
+}
+
+pub(crate) fn assemble_with(
+    path: &Path,
+    manifest: InsightsManifest,
+    reader: crate::Reader,
+) -> anyhow::Result<SessionBundle> {
+    manifest.validate()?;
+    let primary = manifest.primary()?;
+    let trace_path = manifest.resolve_asset_path(path, primary);
+    let mut session = reader(&trace_path, primary.kind, &primary.columns).with_context(|| {
+        format!(
+            "reading primary {} '{}'",
+            primary.kind.label(),
+            trace_path.display()
+        )
+    })?;
+    merge_metadata(&mut session, &manifest.metadata)?;
+
+    let original = LinkedAsset {
+        kind: primary.kind,
+        path: trace_path.clone(),
+        label: primary.label.clone(),
+        rdc_metadata: (primary.kind == ManifestAssetKind::RenderDoc)
+            .then(|| scan_path(&trace_path))
+            .transpose()?,
+        binding: None,
+    };
+    let linked_assets = manifest
+        .assets
+        .iter()
+        .filter(|asset| !std::ptr::eq(*asset, primary) && asset.path != primary.path)
+        .map(|asset| {
+            let resolved = manifest.resolve_asset_path(path, asset);
+            let rdc_metadata = if asset.kind == ManifestAssetKind::RenderDoc {
+                match scan_path(&resolved) {
+                    Ok(meta) => Some(meta),
+                    Err(err) => {
+                        session
+                            .warnings
+                            .push(format!("{}: {err}", resolved.display()));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            LinkedAsset {
+                kind: asset.kind,
+                path: resolved,
+                label: asset.label.clone(),
+                binding: asset.binding.clone(),
+                rdc_metadata,
+            }
+        })
+        .collect();
+
+    Ok(SessionBundle {
+        name: manifest.name,
+        manifest_path: Some(path.to_path_buf()),
+        primary: original,
+        metadata: session.metadata.clone(),
+        session,
+        linked_assets,
+    })
+}
+
+pub fn merge_metadata(
+    session: &mut TraceSession,
+    metadata: &ManifestMetadata,
+) -> anyhow::Result<()> {
+    let m = &mut session.metadata;
+    macro_rules! merge {
+        ($($field:ident),*) => {$(if let Some(value)=metadata.$field.as_ref(){
+            if m.$field.as_ref().is_some_and(|existing|existing!=value){
+                bail!("conflicting {} in trace and manifest",stringify!($field));
+            }
+            m.$field=Some(value.clone());
+        })*};
+    }
+    merge!(
+        application,
+        backend,
+        commit_hash,
+        branch,
+        baseline_frame,
+        marker_namespace,
+        run_id,
+        scenario,
+        phase,
+        gpu,
+        driver,
+        resolution,
+        quality,
+        seed,
+        capture_mode,
+        frame_source,
+        clock_id,
+        clock_origin_ns,
+        clock_error_ns
+    );
+    if metadata.warmup_frames > 0 {
+        m.warmup_frames = m.warmup_frames.max(metadata.warmup_frames);
+    }
+    if let (Some(a), Some(b)) = (&session.device.backend, &m.backend) {
+        anyhow::ensure!(
+            a.eq_ignore_ascii_case(b),
+            "conflicting graphics APIs in trace and manifest"
+        );
+    }
+    session.device.backend = session.device.backend.clone().or_else(|| m.backend.clone());
+    if let Some(gpu) = &m.gpu {
+        session.device.name = Some(gpu.clone());
+    }
+    Ok(())
+}
+
+pub struct ManifestIngestor;
+
+impl Ingestor for ManifestIngestor {
+    fn can_ingest(&self, path: &Path) -> bool {
+        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        let lower = file_name.to_ascii_lowercase();
+        lower == MANIFEST_FILE_NAME
+            || lower.ends_with(".manifest.json")
+            || lower.ends_with(".insights.json")
+    }
+
+    fn ingest(&self, path: &Path) -> anyhow::Result<TraceSession> {
+        Ok(load_bundle(path)?.session)
+    }
+}
+
+/// Enumerate direct children only. Never execute files from an imported directory.
+pub fn discover_directory(
+    folder: &Path,
+    primary: Option<&Path>,
+) -> anyhow::Result<InsightsManifest> {
+    let mut assets = vec![];
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let path = PathBuf::from(entry.file_name());
+        let kind = ManifestAssetKind::from_path(&path);
+        if kind == ManifestAssetKind::Attachment
+            || ManifestIngestor.can_ingest(&path)
+            || matches!(
+                path.to_str(),
+                Some("summary.json" | "analysis.json" | "comparison.json")
+            )
+        {
+            continue;
+        }
+        assets.push(ManifestAsset::new(kind, path));
+    }
+    assets.sort_by(|a, b| a.path.cmp(&b.path));
+    let selected = if let Some(path) = primary {
+        assets.iter_mut().find(|a| a.path == path)
+    } else {
+        assets.iter_mut().min_by_key(|a| a.priority())
+    }
+    .context("no matching capture in directory")?;
+    selected.primary = true;
+    Ok(InsightsManifest {
+        schema_version: CURRENT_SCHEMA_VERSION,
+        name: folder
+            .canonicalize()?
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        metadata: Default::default(),
+        assets,
+    })
+}
+
+/// Persist a newly discovered directory, protecting any existing associations.
+pub fn save_directory(folder: &Path, primary: Option<&Path>) -> anyhow::Result<PathBuf> {
+    let manifest = discover_directory(folder, primary)?;
+    manifest.validate()?;
+    let path = folder.join(MANIFEST_FILE_NAME);
+    let mut temp = tempfile::NamedTempFile::new_in(folder)?;
+    serde_json::to_writer_pretty(&mut temp, &manifest)?;
+    temp.persist_noclobber(&path)?;
+    Ok(path)
+}
+
+/// Update only the requested association. Retain fields written by other
+/// producers, including extensions unknown to this version.
+pub fn save_binding(
+    file: &Path,
+    asset: &Path,
+    session: &TraceSession,
+    binding: &Binding,
+) -> anyhow::Result<Binding> {
+    anyhow::ensure!(
+        !session.metadata.ambiguous_stream,
+        "select one application stream before binding a frame or pass"
+    );
+    let original = fs::read(file)?;
+    let manifest: InsightsManifest = serde_json::from_slice(&original)?;
+    manifest.validate()?;
+    let mut matching = manifest
+        .assets
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.path == asset || manifest.resolve_asset_path(file, a) == asset);
+    let (idx, linked) = matching.next().context("asset not found in manifest")?;
+    anyhow::ensure!(
+        !std::ptr::eq(linked, manifest.primary()?),
+        "the primary trace cannot be bound to itself"
+    );
+    anyhow::ensure!(matching.next().is_none(), "ambiguous asset path");
+    if linked.kind == ManifestAssetKind::RenderDoc
+        && let Some(eid) = binding.event_id
+    {
+        anyhow::ensure!(
+            (1..=u64::from(u32::MAX)).contains(&eid),
+            "RenderDoc event ID must be between 1 and 4294967295"
+        );
+    }
+    let mut json: serde_json::Value = serde_json::from_slice(&original)?;
+    let mut updated = binding.clone();
+    // Preserve the capture's provenance when re-binding. A new selection does not
+    // make a diagnostic re-run part of the original recording.
+    if let Some(run) = linked.binding.as_ref().and_then(|b| b.run_id.clone()) {
+        updated.run_id = Some(run);
+    }
+    let result = crate::binding::resolve(session, &updated);
+    anyhow::ensure!(
+        result.total == 1,
+        "binding must be unique: {}",
+        result.reason
+    );
+    anyhow::ensure!(
+        updated.event_id.is_none() || result.kind != crate::binding::MatchKind::Logical,
+        "cannot bind an event ID across recordings"
+    );
+    let target = &mut json["assets"][idx]["binding"];
+    let fields = serde_json::to_value(&updated)?;
+    if let Some(object) = target.as_object_mut() {
+        object.extend(fields.as_object().unwrap().clone());
+    } else {
+        *target = fields;
+    }
+    let folder = file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(folder)?;
+    serde_json::to_writer_pretty(&mut tmp, &json)?;
+    anyhow::ensure!(
+        fs::read(file)? == original,
+        "manifest changed during update"
+    );
+    tmp.persist(file)?;
+    Ok(updated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_relative_assets_from_manifest_directory() {
+        let manifest = InsightsManifest {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            name: "Scene".to_owned(),
+            metadata: ManifestMetadata::default(),
+            assets: vec![ManifestAsset::new(
+                ManifestAssetKind::Perfetto,
+                "captures/frame.pftrace".into(),
+            )],
+        };
+        assert_eq!(
+            manifest.resolve_asset_path(
+                Path::new("/tmp/session/insights.manifest.json"),
+                &manifest.assets[0]
+            ),
+            PathBuf::from("/tmp/session/captures/frame.pftrace")
+        );
+    }
+
+    #[test]
+    fn primary_and_links_round_trip_without_rebinding_the_primary() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join(MANIFEST_FILE_NAME);
+        fs::write(root.path().join("trace.csv"), "FrameTime\n12\n14\n").unwrap();
+        let original = r#"{"schema_version":1,"name":"v1","vendor":"intact","assets":[
+            {"kind":"csv","path":"trace.csv","primary":true},
+            {"kind":"rdc","path":"missing.rdc","binding":{"frame_id":0,"run_id":"rerun","event_id":17,"vendor_id":24}}
+        ]}"#;
+        fs::write(&file, original).unwrap();
+        let bundle = load_bundle(&file).unwrap();
+        assert!(bundle.primary.path.ends_with("trace.csv"));
+        assert_eq!(bundle.linked_assets.len(), 1);
+        let b = Binding {
+            manual: true,
+            frame_id: Some(1),
+            ..Default::default()
+        };
+        assert!(save_binding(&file, &bundle.primary.path, &bundle.session, &b).is_err());
+        let asset = &bundle.linked_assets[0].path;
+        let mut wrong = b.clone();
+        wrong.event_id = Some(29);
+        assert!(save_binding(&file, asset, &bundle.session, &wrong).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        let stored = save_binding(&file, asset, &bundle.session, &b).unwrap();
+        assert_eq!(stored.run_id.as_deref(), Some("rerun"));
+        let updated: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(updated["vendor"], "intact");
+        assert_eq!(updated["assets"][1]["binding"]["vendor_id"], 24);
+        assert_eq!(updated["assets"][1]["binding"]["frame_id"], 1);
+        assert!(updated["assets"][1]["binding"]["event_id"].is_null());
+        assert_eq!(
+            crate::open(&root.path().join("trace.csv"))
+                .unwrap()
+                .linked_assets
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn native_files_open_as_originals_without_fabricating_timing_data() {
+        let root = tempfile::tempdir().unwrap();
+        for file in [
+            "demo.nsys-rep",
+            "demo.utrace",
+            "demo.ngfx-bincap",
+            "demo.ngfx-gputrace",
+            "demo.wpix",
+        ] {
+            let path = root.path().join(file);
+            fs::write(&path, b"native viewer fixture").unwrap();
+            let opened = crate::open(&path).unwrap();
+            assert_eq!(opened.primary.path, path);
+            assert!(opened.session.frames.is_empty());
+            assert!(opened.linked_assets.is_empty());
+        }
+        fs::write(root.path().join("timing.csv"), "FrameTime\n10\n").unwrap();
+        let preview = crate::open(root.path()).unwrap();
+        assert!(preview.primary.path.ends_with("timing.csv"));
+        assert_eq!(preview.linked_assets.len(), 5);
+        assert!(!root.path().join(MANIFEST_FILE_NAME).exists());
+    }
+
+    #[test]
+    fn manifest_ingestor_rejects_arbitrary_json_files() {
+        assert!(ManifestIngestor.can_ingest(Path::new("insights.manifest.json")));
+        assert!(ManifestIngestor.can_ingest(Path::new("scene.insights.json")));
+        assert!(!ManifestIngestor.can_ingest(Path::new("package.json")));
+        assert!(!ManifestIngestor.can_ingest(Path::new("themes/echo.json")));
+    }
+}

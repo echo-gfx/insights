@@ -1,0 +1,14 @@
+# Linux with a graphical display, Vulkan tools and MangoHud on PATH.
+# Use a workload long enough for logging to start on the target machine.
+command = "vkcube"
+args = ["--wsi", "xcb", "--c", "4800", "--width", "920", "--height", "690"]
+output = "../target/mangohud-check"
+timeout_seconds = 120
+
+[metadata]
+scenario = "Vulkan cube"
+resolution = "920x690"
+backend = "Vulkan"
+
+[capture]
+kind = "mangohud"

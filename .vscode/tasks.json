@@ -1,0 +1,70 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "run gui",
+            "type": "shell",
+            "command": "cargo",
+            "args": ["run", "-p", "insights-cli", "--", "gui"],
+            "problemMatcher": ["$rustc"],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated",
+                "clear": true
+            }
+        },
+        {
+            "label": "run gui with trace",
+            "type": "shell",
+            "command": "cargo",
+            "args": ["run", "-p", "insights-cli", "--", "gui", "${input:tracePath}"],
+            "problemMatcher": ["$rustc"],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated",
+                "clear": true
+            }
+        },
+        {
+            "label": "run gui release",
+            "type": "shell",
+            "command": "cargo",
+            "args": ["run", "-p", "insights-cli", "--release", "--", "gui"],
+            "problemMatcher": ["$rustc"],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated",
+                "clear": true
+            }
+        },
+        {
+            "label": "check workspace",
+            "type": "shell",
+            "command": "cargo",
+            "args": ["check", "--workspace"],
+            "problemMatcher": ["$rustc"]
+        },
+        {
+            "label": "test workspace",
+            "type": "shell",
+            "command": "cargo",
+            "args": ["test", "--workspace"],
+            "problemMatcher": ["$rustc"],
+            "group": {
+                "kind": "test",
+                "isDefault": true
+            }
+        }
+    ],
+    "inputs": [
+        {
+            "id": "tracePath",
+            "type": "promptString",
+            "description": "Path to a .pftrace or manifest JSON (leave empty for synthetic)"
+        }
+    ]
+}

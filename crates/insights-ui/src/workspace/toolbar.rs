@@ -1,0 +1,375 @@
+//! Three independent regions. Only the middle one fixes a width. Session
+//! names and window controls must never push search out of its center slot.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    Icon, Sizable, TitleBar, WindowExt,
+    button::{Button, ButtonVariants},
+    input::Input,
+    theme::ActiveTheme,
+};
+use gpui_kit::{
+    Context, Focusable, IntoElement, Pixels, TestSupportExt, Window, div, prelude::*, px,
+};
+use insights_i18n::tr;
+
+use super::{AppPage, Workspace};
+use crate::style::{self, ChromeStyle, RAIL_WIDTH, SEARCH, TITLE_BUTTON};
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ToolbarLayout {
+    pub search: Pixels,
+    pub filename: Pixels,
+    pub compact: bool,
+}
+
+impl ToolbarLayout {
+    fn new(available: Pixels) -> Self {
+        let width = f32::from(available);
+        let (search, filename) = if width >= 1440. {
+            (360., 420.)
+        } else if width >= 1120. {
+            (320., 320.)
+        } else if width >= 880. {
+            (272., 220.)
+        } else {
+            (224., 140.)
+        };
+        // Allow for the rail toggle, file icon, chevron and a draggable gap.
+        let space = (available - px(search)) / 2. - RAIL_WIDTH - px(64.);
+        Self {
+            search: px(search),
+            filename: px(filename).min(space.max(px(32.))),
+            compact: width < 880.,
+        }
+    }
+}
+
+fn icon_button(id: &'static str, icon: IconName, label: &'static str) -> Button {
+    style::button(id)
+        .ghost()
+        .size(TITLE_BUTTON)
+        .p_0()
+        .accessibility_label(label)
+        .tooltip(label)
+        .child(Icon::new(icon).size_4())
+}
+
+fn panel_button(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    active: bool,
+    colors: ChromeStyle,
+) -> Button {
+    icon_button(id, icon, label)
+        .toggled(active)
+        .text_color(colors.secondary)
+        .when(active, |this| {
+            this.bg(colors.selected).text_color(colors.accent)
+        })
+}
+
+fn shortcut(label: &'static str, colors: ChromeStyle) -> impl IntoElement {
+    div()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .text_size(style::DETAIL)
+        .text_color(colors.secondary)
+        .child(label)
+}
+
+impl Workspace {
+    pub(super) fn render_toolbar(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let colors = ChromeStyle::new(cx.theme());
+        let inset = self.title_inset;
+        let layout = ToolbarLayout::new(window.viewport_size().width - inset);
+        let analysis = self.analysis_visible();
+        let (bottom, inspector) = self.panel_visibility(cx);
+        let workspace = cx.weak_entity();
+        let side = || div().flex_1().min_w_0().flex().items_center();
+        let left = side()
+            .child(
+                div()
+                    .w(RAIL_WIDTH)
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        panel_button(
+                            "toggle-sidebar",
+                            IconName::PanelLeft,
+                            tr("Toggle sidebar (Ctrl+B)"),
+                            self.sidebar_visible,
+                            colors,
+                        )
+                        .on_click(cx.listener(|ws, _, _, cx| ws.toggle_sidebar(cx))),
+                    ),
+            )
+            .child(self.session_menu(layout, cx));
+        let right = side().justify_end().gap_0p5().when(analysis, |this| {
+            this.child(
+                panel_button(
+                    "toggle-bottom-drawer",
+                    IconName::PanelBottom,
+                    tr("Toggle analysis panels (Ctrl+J)"),
+                    bottom,
+                    colors,
+                )
+                .on_click(cx.listener(|ws, _, window, cx| ws.toggle_bottom_drawer(window, cx))),
+            )
+            .child(
+                panel_button(
+                    "toggle-inspector",
+                    IconName::PanelRight,
+                    tr("Toggle inspector (Ctrl+I)"),
+                    inspector || window.has_active_sheet(cx),
+                    colors,
+                )
+                .mr_2()
+                .on_click(cx.listener(|ws, _, window, cx| ws.toggle_inspector(window, cx))),
+            )
+        });
+
+        TitleBar::new()
+            .h(style::TITLE_HEIGHT)
+            .bg(colors.bar)
+            .border_color(colors.border)
+            // Keep the platform's traffic light inset on macOS. Elsewhere the
+            // rail supplies its own padding and TitleBar places native buttons.
+            .when(!cfg!(target_os = "macos"), |bar| bar.pl_0())
+            .child(
+                div()
+                    .size_full()
+                    .on_children_prepainted(move |bounds, window, _| {
+                        // Use the space TitleBar actually granted us, including
+                        // desktop-specific button layouts and fullscreen insets.
+                        let Some(content) = bounds.first() else {
+                            return;
+                        };
+                        let measured =
+                            (window.viewport_size().width - content.size.width).max(px(0.));
+                        if (measured - inset).abs() >= px(1.) {
+                            let workspace = workspace.clone();
+                            window.on_next_frame(move |_, cx| {
+                                let _ = workspace.update(cx, |ws, cx| {
+                                    ws.title_inset = measured;
+                                    cx.notify();
+                                });
+                            });
+                        }
+                    })
+                    .child(
+                        div()
+                            .id("toolbar-content")
+                            .test_support()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .text_color(colors.text)
+                            .child(left)
+                            .child(self.search_center(layout, window, cx))
+                            .child(right),
+                    ),
+            )
+    }
+
+    fn search_center(
+        &self,
+        layout: ToolbarLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let colors = ChromeStyle::new(cx.theme());
+        let open = cx.listener(|ws, _, window, cx| ws.open_commands(window, cx));
+        let search_icon = || {
+            Icon::new(IconName::Search)
+                .size_3p5()
+                .text_color(colors.secondary)
+        };
+
+        if !self.analysis_visible() {
+            return Button::new("commands")
+                .ghost()
+                .small()
+                .flex_shrink_0()
+                .w(layout.search)
+                .h(SEARCH)
+                .p_0()
+                .rounded(px(7.))
+                .bg(colors.field)
+                .border_1()
+                .border_color(colors.border)
+                .accessibility_label(tr("Search commands"))
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .px_2()
+                        .items_center()
+                        .gap_2()
+                        .child(search_icon())
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(style::TEXT)
+                                .text_color(colors.secondary)
+                                .child(tr("Search commands…")),
+                        )
+                        .child(shortcut("Ctrl Shift P", colors)),
+                )
+                .on_click(open)
+                .into_any_element();
+        }
+
+        let has_query = !self.search_query.is_empty();
+        let focused = self
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let input = Styled::h(
+            Input::new(&self.search_input)
+                .id("slice-search-input")
+                .aria_label(tr("Search slices"))
+                .appearance(false)
+                .bordered(false)
+                .xsmall()
+                .when(!layout.compact || !has_query, |input| {
+                    input.prefix(search_icon())
+                })
+                .when(!has_query && !focused, |input| {
+                    // Keep the shortcut inside the input's focus target.
+                    input.suffix(
+                        div()
+                            .id("search-shortcut")
+                            .test_support()
+                            .child(shortcut("Ctrl F", colors)),
+                    )
+                }),
+            TITLE_BUTTON,
+        );
+        div()
+            .id("search-center")
+            .test_support()
+            .flex_shrink_0()
+            .w(layout.search)
+            .h(SEARCH)
+            .rounded(px(7.))
+            .bg(colors.field)
+            .border_1()
+            .border_color(if focused {
+                colors.accent
+            } else {
+                colors.border
+            })
+            .flex()
+            .items_center()
+            .pl_2()
+            .pr_0p5()
+            .child(div().min_w_0().flex_1().child(input))
+            .when(has_query, |bar| {
+                let count = self.search_count();
+                let (label, hint) = self.search_labels(count, layout.compact);
+                let nav = |id, icon, tip| {
+                    icon_button(id, icon, tip).size(px(if layout.compact { 20. } else { 22. }))
+                };
+                bar.child(
+                    div()
+                        .id("search-match-count")
+                        .flex_shrink_0()
+                        .max_w(px(if layout.compact { 68. } else { 102. }))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis_middle()
+                        .text_size(style::DETAIL)
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(if count == 0 && self.search_task.is_none() {
+                            cx.theme().warning
+                        } else {
+                            colors.secondary
+                        })
+                        .child(label)
+                        .tooltip(move |window, cx| {
+                            style::tooltip(hint.clone(), cx.theme()).build(window, cx)
+                        }),
+                )
+                .child(
+                    nav(
+                        "search-prev",
+                        IconName::ChevronUp,
+                        tr("Previous match (Shift+Enter / Shift+F3)"),
+                    )
+                    .on_click(cx.listener(|ws, _, _, cx| ws.step_search(-1, cx))),
+                )
+                .child(
+                    nav(
+                        "search-next",
+                        IconName::ChevronDown,
+                        tr("Next match (Enter / F3)"),
+                    )
+                    .on_click(cx.listener(|ws, _, _, cx| ws.step_search(1, cx))),
+                )
+                .child(
+                    nav("search-clear", IconName::X, tr("Clear search (Esc)"))
+                        .on_click(cx.listener(|ws, _, window, cx| ws.clear_search(window, cx))),
+                )
+            })
+            .child(
+                div()
+                    .w(px(1.))
+                    .h(px(14.))
+                    .mx_1()
+                    .bg(colors.secondary.opacity(0.3)),
+            )
+            .child(
+                icon_button(
+                    "commands",
+                    IconName::SquareChevronRight,
+                    tr("Search commands (Ctrl+Shift+P)"),
+                )
+                .size(px(22.))
+                .text_color(colors.secondary)
+                .on_click(open),
+            )
+            .into_any_element()
+    }
+
+    /// Keep the current side and position legible even when counting millions
+    /// of slices. The tooltip always gives the exact position and total.
+    fn search_labels(&self, count: usize, compact: bool) -> (String, String) {
+        if self.search_task.is_some() {
+            return (tr("Searching…").into(), tr("Searching…").into());
+        }
+        let position = self.search_cursor.map_or(0, |i| i + 1);
+        let (side, initial) = match self.search_cursor {
+            Some(i) if self.page == AppPage::Compare => {
+                if i < self.search_matches[0].len() {
+                    (tr("Base "), "B ")
+                } else {
+                    (tr("Head "), "H ")
+                }
+            }
+            _ => ("", ""),
+        };
+        let full = format!("{side}{position}/{count}");
+        let limit = if compact { 10 } else { 15 };
+        let label = if full.len() <= limit {
+            full.clone()
+        } else {
+            let short = format!("{initial}{position}/{count}");
+            if short.len() <= limit {
+                short
+            } else if position == 0 {
+                count.to_string()
+            } else {
+                format!("{initial}#{position}")
+            }
+        };
+        (label, full)
+    }
+}

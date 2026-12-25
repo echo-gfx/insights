@@ -1,0 +1,14 @@
+[package]
+name = "insights-rgp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+insights-ir = { workspace = true }
+insights-zstd-sys = { path = "../insights-zstd-sys" }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[build-dependencies]
+cc = "1"

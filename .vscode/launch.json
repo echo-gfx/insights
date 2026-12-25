@@ -1,0 +1,46 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Debug GUI",
+            "type": "lldb",
+            "request": "launch",
+            "cargo": {
+                "args": ["build", "-p", "insights-cli"],
+                "filter": {
+                    "name": "insights",
+                    "kind": "bin"
+                }
+            },
+            "args": ["gui"],
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "RUST_BACKTRACE": "1"
+            }
+        },
+        {
+            "name": "Debug GUI with trace",
+            "type": "lldb",
+            "request": "launch",
+            "cargo": {
+                "args": ["build", "-p", "insights-cli"],
+                "filter": {
+                    "name": "insights",
+                    "kind": "bin"
+                }
+            },
+            "args": ["gui", "${input:tracePath}"],
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "RUST_BACKTRACE": "full"
+            }
+        }
+    ],
+    "inputs": [
+        {
+            "id": "tracePath",
+            "type": "promptString",
+            "description": "Path to a .pftrace or manifest JSON (leave empty for synthetic)"
+        }
+    ]
+}

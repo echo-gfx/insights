@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "name": "minimal desktop trace",
+  "metadata": {
+    "backend": "Vulkan",
+    "commit_hash": "fixture",
+    "baseline_frame": 0,
+    "marker_namespace": "gpu.marker"
+  },
+  "assets": [
+    {
+      "kind": "perfetto",
+      "path": "minimal.pftrace",
+      "label": "Perfetto GPU trace"
+    }
+  ]
+}

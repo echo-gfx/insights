@@ -1,0 +1,12 @@
+[package]
+name = "insights-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib","cdylib","staticlib"]
+
+[dependencies]
+serde_json.workspace = true
+insights-ir.workspace = true

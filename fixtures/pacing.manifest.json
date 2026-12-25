@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "name": "Street traversal",
+  "metadata": {
+    "scenario": "Street",
+    "phase": "Traversal",
+    "backend": "Vulkan",
+    "run_id": "pacing-fixture",
+    "warmup_frames": 1
+  },
+  "assets": [
+    {
+      "primary": true,
+      "kind": "frame_log",
+      "path": "frames.csv",
+      "columns": {
+        "frame": "FrameId",
+        "duration": "FrameTimeMs",
+        "unit": "ms",
+        "counters": {"DrawCalls": "count", "GpuClock": "MHz"}
+      }
+    }
+  ]
+}

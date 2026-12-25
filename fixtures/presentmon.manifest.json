@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "name": "PresentMon Gold · Presenter.exe",
+  "metadata": {
+    "scenario": "Presenter.exe"
+  },
+  "assets": [
+    {
+      "kind": "present_mon",
+      "primary": true,
+      "path": "../target/real-traces/pm.csv",
+      "columns": {"process": "10792", "swapchain": "0x20979A6D5F8"}
+    }
+  ]
+}

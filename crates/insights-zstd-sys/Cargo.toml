@@ -1,0 +1,9 @@
+[package]
+name = "insights-zstd-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+links = "insights_zstd"
+
+[build-dependencies]
+cc = "1"

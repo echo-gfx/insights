@@ -1,0 +1,127 @@
+//! Workbench panels hosted inside the resizable 3-zone layout and shared analysis scope.
+
+use insights_i18n::{tr, tr_format};
+mod bottom_up;
+mod inspector;
+mod sessions;
+mod summary;
+mod timeline;
+
+pub(crate) use bottom_up::BottomUpPanel;
+pub(crate) use inspector::InspectorPanel;
+pub(crate) use sessions::SessionsPanel;
+pub(crate) use summary::SummaryPanel;
+pub(crate) use timeline::{TimelinePanel, ViewportChanged};
+
+use gpui_kit::{AnyElement, App, Entity, IntoElement, WeakEntity, Window, div, prelude::*, px};
+
+use insights_ir::TraceSession;
+
+use crate::workspace::Workspace;
+
+/// Handles to the workbench panel entities so the workspace can forward
+/// actions (zoom, pan, focus-on-slice) and repaints without rebuilding layout.
+pub(crate) struct WorkbenchPanels {
+    pub timeline: Entity<TimelinePanel>,
+    pub summary: Entity<SummaryPanel>,
+    pub call_tree: Entity<SessionsPanel>,
+    pub bottom_up: Entity<BottomUpPanel>,
+    pub inspector: Entity<InspectorPanel>,
+}
+
+impl WorkbenchPanels {
+    pub(crate) fn new(
+        workspace: WeakEntity<Workspace>,
+        session: &TraceSession,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        Self {
+            timeline: cx.new(|cx| TimelinePanel::new(workspace.clone(), session, cx)),
+            summary: cx.new(|cx| SummaryPanel::new(workspace.clone(), window, cx)),
+            call_tree: cx.new(|cx| SessionsPanel::new(workspace.clone(), cx)),
+            bottom_up: cx.new(|cx| BottomUpPanel::new(workspace.clone(), cx)),
+            inspector: cx.new(|cx| InspectorPanel::new(workspace, cx)),
+        }
+    }
+
+    /// Repaints every panel after shared workspace state changed.
+    pub(crate) fn notify_all(&self, cx: &mut App) {
+        App::notify(cx, self.call_tree.entity_id());
+        App::notify(cx, self.bottom_up.entity_id());
+        App::notify(cx, self.timeline.entity_id());
+        App::notify(cx, self.summary.entity_id());
+        App::notify(cx, self.inspector.entity_id());
+    }
+}
+
+/// Selects a marker and zooms the timeline viewport onto its slowest instance.
+pub(crate) fn focus_marker(
+    workspace: &WeakEntity<Workspace>,
+    domain: insights_ir::TrackDomain,
+    path: Vec<String>,
+    cx: &mut App,
+) {
+    let _ = workspace.update(cx, |ws, cx| ws.focus_marker(domain, path, cx));
+}
+
+/// Keep the shared scope visible even when Summary is in a different tab group.
+fn analysis_scope(workspace: &WeakEntity<Workspace>, cx: &App) -> Option<AnyElement> {
+    use gpui_kit::component::{
+        Sizable,
+        button::{Button, ButtonVariants},
+        theme::ActiveTheme,
+    };
+    let (range, filter, unit, loading) = workspace
+        .read_with(cx, |ws, _| {
+            (
+                ws.active_time_range,
+                ws.domain_filter,
+                ws.prefs.time_unit,
+                ws.active_time_range.is_some() && ws.scoped_markers.is_none(),
+            )
+        })
+        .ok()?;
+    if range.is_none() && filter.is_none() {
+        return None;
+    }
+    let clear_range = workspace.clone();
+    let clear_domain = workspace.clone();
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .h(px(28.))
+            .flex_shrink_0()
+            .bg(cx.theme().sidebar)
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .when_some(range, move |el, (start, end)| {
+                let duration = crate::session::format_duration((end - start) as f64, unit);
+                el.child(
+                    Button::new("clear-range")
+                        .xsmall()
+                        .label(tr_format!("Range {duration} ×", duration = duration))
+                        .on_click(move |_, _, cx| {
+                            let _ = clear_range.update(cx, |ws, cx| ws.clear_time_range(cx));
+                        }),
+                )
+            })
+            .when_some(filter, move |el, domain| {
+                el.child(
+                    Button::new("clear-domain")
+                        .xsmall()
+                        .ghost()
+                        .label(format!("{} ×", tr(domain.label())))
+                        .on_click(move |_, _, cx| {
+                            let _ =
+                                clear_domain.update(cx, |ws, cx| ws.set_domain_filter(None, cx));
+                        }),
+                )
+            })
+            .when(loading, |el| el.child(tr("Computing statistics…")))
+            .into_any_element(),
+    )
+}

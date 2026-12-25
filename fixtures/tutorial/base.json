@@ -1,0 +1,28 @@
+{
+  "insights": {"scenario": "Courtyard", "phase": "Traversal", "run_id": "tutorial-base", "capture_mode": "synthetic"},
+  "traceEvents": [
+    {"ph": "M", "name": "thread_name", "pid": 1, "tid": 1, "args": {"name": "Render Thread"}},
+    {"ph": "M", "name": "thread_name", "pid": 1, "tid": 2, "args": {"name": "Graphics Queue"}},
+    {"ph": "X", "name": "Frame", "cat": "cpu", "pid": 1, "tid": 1, "ts": 0, "dur": 18000, "args": {"frame_id": 70}},
+    {"ph": "X", "name": "BuildDraws", "cat": "cpu", "pid": 1, "tid": 1, "ts": 0, "dur": 1500},
+    {"ph": "X", "name": "Submit", "cat": "cpu", "pid": 1, "tid": 1, "ts": 1500, "dur": 500, "args": {"submit_id": 70}},
+    {"ph": "X", "name": "Shadows", "cat": "gpu", "pid": 1, "tid": 2, "ts": 2200, "dur": 3000, "args": {"pass_id": 1, "submit_id": 70}},
+    {"ph": "X", "name": "GBuffer", "cat": "gpu", "pid": 1, "tid": 2, "ts": 5200, "dur": 8000, "args": {"pass_id": 2}},
+    {"ph": "X", "name": "Lighting", "cat": "gpu", "pid": 1, "tid": 2, "ts": 13200, "dur": 3500, "args": {"pass_id": 3}},
+    {"ph": "X", "name": "Tonemap", "cat": "gpu", "pid": 1, "tid": 2, "ts": 16700, "dur": 1000, "args": {"pass_id": 4}},
+    {"ph": "X", "name": "Frame", "cat": "cpu", "pid": 1, "tid": 1, "ts": 18000, "dur": 20000, "args": {"frame_id": 71}},
+    {"ph": "X", "name": "BuildDraws", "cat": "cpu", "pid": 1, "tid": 1, "ts": 18000, "dur": 1500},
+    {"ph": "X", "name": "Submit", "cat": "cpu", "pid": 1, "tid": 1, "ts": 19500, "dur": 500, "args": {"submit_id": 71}},
+    {"ph": "X", "name": "Shadows", "cat": "gpu", "pid": 1, "tid": 2, "ts": 20200, "dur": 3000, "args": {"pass_id": 1, "submit_id": 71}},
+    {"ph": "X", "name": "GBuffer", "cat": "gpu", "pid": 1, "tid": 2, "ts": 23200, "dur": 10000, "args": {"pass_id": 2}},
+    {"ph": "X", "name": "Lighting", "cat": "gpu", "pid": 1, "tid": 2, "ts": 33200, "dur": 3500, "args": {"pass_id": 3}},
+    {"ph": "X", "name": "Tonemap", "cat": "gpu", "pid": 1, "tid": 2, "ts": 36700, "dur": 1000, "args": {"pass_id": 4}},
+    {"ph": "X", "name": "Frame", "cat": "cpu", "pid": 1, "tid": 1, "ts": 38000, "dur": 19000, "args": {"frame_id": 72}},
+    {"ph": "X", "name": "BuildDraws", "cat": "cpu", "pid": 1, "tid": 1, "ts": 38000, "dur": 1500},
+    {"ph": "X", "name": "Submit", "cat": "cpu", "pid": 1, "tid": 1, "ts": 39500, "dur": 500, "args": {"submit_id": 72}},
+    {"ph": "X", "name": "Shadows", "cat": "gpu", "pid": 1, "tid": 2, "ts": 40200, "dur": 3000, "args": {"pass_id": 1, "submit_id": 72}},
+    {"ph": "X", "name": "GBuffer", "cat": "gpu", "pid": 1, "tid": 2, "ts": 43200, "dur": 9000, "args": {"pass_id": 2}},
+    {"ph": "X", "name": "Lighting", "cat": "gpu", "pid": 1, "tid": 2, "ts": 52200, "dur": 3500, "args": {"pass_id": 3}},
+    {"ph": "X", "name": "Tonemap", "cat": "gpu", "pid": 1, "tid": 2, "ts": 55700, "dur": 1000, "args": {"pass_id": 4}}
+  ]
+}

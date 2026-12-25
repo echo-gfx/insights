@@ -1,0 +1,400 @@
+//! The session picker is also the file menu. Build the expensive details only
+//! on open, so file names are the only capture data needed for the title bar.
+use insights_i18n::{tr, tr_format};
+use std::path::PathBuf;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    Icon,
+    button::ButtonVariants,
+    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+    theme::ActiveTheme,
+};
+use gpui_kit::{
+    Context, FontWeight, IntoElement, TextOverflow, WeakEntity, Window, div, prelude::*, px,
+};
+use insights_ir::SourceFormat;
+
+use super::{AppPage, SessionSlot, Workspace, toolbar::ToolbarLayout};
+use crate::actions::{GoCompare, OpenComparison, OpenTrace, SwapComparison, WorkbenchCommand};
+use crate::session::{format_count, format_duration, format_source};
+use crate::style::{self, ChromeStyle};
+use crate::theme::TimeUnit;
+
+fn caption(text: String) -> impl IntoElement {
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis_middle()
+        .child(text)
+}
+
+/// Keep the extension in the truncation affix. GPUI measures the whole label
+/// as one run and elides at grapheme boundaries, including for CJK filenames.
+fn file_caption(name: String) -> impl IntoElement {
+    let overflow = match name.rsplit_once('.') {
+        Some((stem, ext))
+            if !stem.is_empty()
+                && (1..=9).contains(&ext.len())
+                && ext.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+        {
+            TextOverflow::Truncate(format!("….{ext}").into())
+        }
+        _ => TextOverflow::TruncateMiddle("…".into()),
+    };
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_overflow(overflow)
+        .child(name)
+}
+
+fn slot_path(slot: &SessionSlot) -> String {
+    slot.session_path
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| tr("Built-in synthetic trace").to_owned())
+}
+
+fn recent_files(mut menu: PopupMenu, paths: &[PathBuf], ws: &WeakEntity<Workspace>) -> PopupMenu {
+    for (i, path) in paths.iter().cloned().enumerate() {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let directory = path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new(""))
+            .display()
+            .to_string();
+        let full = path.display().to_string();
+        let ws = ws.clone();
+        menu = menu.item(
+            PopupMenuItem::element(move |_, cx| {
+                let colors = ChromeStyle::new(cx.theme());
+                let hint = full.clone();
+                div()
+                    .id(("session-recent", i))
+                    .flex()
+                    .items_center()
+                    .w(px(282.))
+                    .gap_2()
+                    .text_color(colors.text)
+                    .text_size(style::TEXT)
+                    .child(div().max_w(px(162.)).child(file_caption(name.clone())))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(style::DETAIL)
+                            .text_color(colors.secondary)
+                            .child(caption(directory.clone())),
+                    )
+                    .tooltip(move |window, cx| {
+                        style::tooltip(hint.clone(), cx.theme())
+                            .max_w(px(510.))
+                            .build(window, cx)
+                    })
+            })
+            .accessibility_label(path.display().to_string())
+            .on_click(move |_, _, cx| {
+                let _ = ws.update(cx, |ws, cx| ws.load_path(path.clone(), false, cx));
+            }),
+        );
+    }
+    menu
+}
+
+fn details(slot: &SessionSlot, unit: TimeUnit, side: &'static str) -> PopupMenuItem {
+    let session = &slot.session;
+    let path = slot_path(slot);
+    let values = [
+        (
+            tr("Format"),
+            format_source(session.source_format).to_owned(),
+        ),
+        (tr("Duration"), duration(slot, unit)),
+        (tr("Frames"), format_count(session.frames.len() as u64)),
+        (tr("Tracks"), format_count(session.tracks.len() as u64)),
+        (
+            tr("Slices"),
+            format_count(session.total_slice_count() as u64),
+        ),
+        (tr("Linked captures"), slot.linked_assets.len().to_string()),
+    ];
+    PopupMenuItem::element(move |_, cx| {
+        let colors = ChromeStyle::new(cx.theme());
+        let hint = path.clone();
+        div()
+            .w(px(270.))
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .text_size(style::TEXT)
+            .text_color(colors.text)
+            .child(
+                div()
+                    .id(side)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(caption(format!("{}  {path}", tr(side))))
+                    .tooltip(move |window, cx| {
+                        style::tooltip(hint.clone(), cx.theme())
+                            .max_w(px(510.))
+                            .build(window, cx)
+                    }),
+            )
+            .children(values.iter().map(|(label, value)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(19.))
+                    .child(div().text_color(colors.secondary).child(*label))
+                    .child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(value.clone()),
+                    )
+            }))
+    })
+    .disabled(true)
+}
+
+fn duration(slot: &SessionSlot, unit: TimeUnit) -> String {
+    format_duration(
+        slot.session.end_ns.saturating_sub(slot.session.start_ns) as f64,
+        unit,
+    )
+}
+
+fn file_menu(
+    menu: PopupMenu,
+    ws: &WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let Some(entity) = ws.upgrade() else {
+        return menu;
+    };
+    let view = entity.read(cx);
+    let base = view.has_loaded_session.then_some(&view.base);
+    let head = view.comparison.as_ref();
+    let unit = view.prefs.time_unit;
+    let recent = view.prefs.recent_files.clone();
+    let mut menu = menu
+        .min_w(px(266.))
+        .max_w(px(310.))
+        .accessibility_label(tr("Session"))
+        .action_context(view.focus.clone());
+    if let (Some(base), Some(head)) = (base, head) {
+        let rows = [(tr("Base"), base), (tr("Head"), head)]
+            .map(|(side, slot)| (side, slot.label(), duration(slot, unit)));
+        menu = menu
+            .item(
+                PopupMenuItem::element(move |_, cx| {
+                    let colors = ChromeStyle::new(cx.theme());
+                    div()
+                        .w(px(235.))
+                        .py_1()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .text_size(style::TEXT)
+                        .text_color(colors.secondary)
+                        .children(rows.iter().map(|(side, name, time)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().w(px(32.)).child(*side))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .text_color(colors.text)
+                                        .child(file_caption(name.clone())),
+                                )
+                                .child(div().text_size(style::DETAIL).child(time.clone()))
+                        }))
+                })
+                .disabled(true),
+            )
+            .separator();
+    } else if let Some(slot) = base.or(head) {
+        let summary = tr_format!(
+            "{} · {} frames · {}",
+            format_source(slot.session.source_format),
+            format_count(slot.session.frames.len() as u64),
+            duration(slot, unit)
+        );
+        let title = slot.label();
+        menu = menu
+            .item(
+                PopupMenuItem::element(move |_, cx| {
+                    let colors = ChromeStyle::new(cx.theme());
+                    div()
+                        .w(px(235.))
+                        .py_1()
+                        .flex()
+                        .flex_col()
+                        .text_size(style::TEXT)
+                        .text_color(colors.text)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(caption(title.clone()))
+                        .child(
+                            div()
+                                .text_color(colors.secondary)
+                                .text_size(style::DETAIL)
+                                .child(summary.clone()),
+                        )
+                })
+                .disabled(true),
+            )
+            .separator();
+    }
+    if base.is_some() && head.is_some() {
+        menu = menu
+            .menu_with_icon(
+                tr("Show comparison"),
+                IconName::GitCompare,
+                Box::new(GoCompare),
+            )
+            .menu_with_icon(
+                tr("Replace Base…"),
+                IconName::FolderOpen,
+                Box::new(OpenTrace),
+            )
+            .menu_with_icon(
+                tr("Replace Head…"),
+                IconName::FolderOpen,
+                Box::new(OpenComparison),
+            )
+            .menu_with_icon(
+                tr("Swap Base and Head"),
+                IconName::ArrowLeftRight,
+                Box::new(SwapComparison),
+            );
+    } else {
+        menu = menu
+            .menu_with_icon(tr("Open trace…"), IconName::FolderOpen, Box::new(OpenTrace))
+            .menu_with_icon(
+                tr("Compare with…"),
+                IconName::GitCompare,
+                Box::new(OpenComparison),
+            );
+    }
+    let info = [
+        base.map(|slot| details(slot, unit, "Base")),
+        head.map(|slot| details(slot, unit, "Head")),
+    ];
+    if !recent.is_empty() {
+        let ws = ws.clone();
+        menu = menu.submenu_with_icon(
+            Some(Icon::new(IconName::Clock)),
+            tr("Recent files"),
+            window,
+            cx,
+            move |menu, _, _| recent_files(menu, &recent, &ws),
+        );
+    }
+    menu = menu.separator();
+    if info.iter().any(Option::is_some) {
+        let submenu = PopupMenu::build(window, cx, |menu, _, _| {
+            info.into_iter()
+                .flatten()
+                .enumerate()
+                .fold(menu, |menu, (i, item)| {
+                    menu.when(i > 0, |this| this.separator()).item(item)
+                })
+        });
+        menu =
+            menu.item(PopupMenuItem::submenu(tr("Session details"), submenu).icon(IconName::Info));
+    }
+    menu.menu_with_icon(
+        tr("External tools…"),
+        IconName::Wrench,
+        Box::new(WorkbenchCommand::ExternalToolsSettings),
+    )
+}
+
+impl Workspace {
+    pub(super) fn session_menu(
+        &self,
+        layout: ToolbarLayout,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let colors = ChromeStyle::new(cx.theme());
+        let ws = cx.weak_entity();
+        let base = self.has_loaded_session.then_some(&self.base);
+        let head = self.comparison.as_ref();
+        let pair = self.page == AppPage::Compare && base.is_some() && head.is_some();
+        let slot = base.or(head);
+        let icon = if pair {
+            IconName::GitCompare
+        } else {
+            match slot.map(|slot| slot.session.source_format) {
+                None => IconName::FolderOpen,
+                Some(SourceFormat::Manifest) => IconName::Files,
+                Some(
+                    SourceFormat::PresentMon
+                    | SourceFormat::FrameLog
+                    | SourceFormat::MangoHud
+                    | SourceFormat::TracyCsv,
+                ) => IconName::FileSpreadsheet,
+                _ => IconName::FileChartLine,
+            }
+        };
+        let name = slot.map_or_else(|| tr("Open trace…").to_owned(), SessionSlot::label);
+        let second = head.filter(|_| pair).map(SessionSlot::label);
+        let hint = match (slot, head) {
+            (Some(base), Some(head)) if pair => {
+                tr_format!("Base · {}\nHead · {}", slot_path(base), slot_path(head))
+            }
+            (Some(slot), _) => tr_format!("Session menu · {}", slot_path(slot)),
+            _ => tr("Open a trace or compare captures").to_owned(),
+        };
+        let label = div()
+            .flex()
+            .min_w_0()
+            .max_w(layout.filename)
+            .gap_1p5()
+            .items_center()
+            .whitespace_nowrap()
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .child(file_caption(if pair && layout.compact {
+                tr("Base").into()
+            } else {
+                name
+            }))
+            .when_some(second, |row, other| {
+                row.child(
+                    Icon::new(IconName::ArrowLeftRight)
+                        .size_3p5()
+                        .text_color(colors.secondary),
+                )
+                .child(file_caption(if layout.compact {
+                    tr("Head").into()
+                } else {
+                    other
+                }))
+            });
+        style::button("session-menu")
+            .ghost()
+            .h(style::TITLE_BUTTON)
+            .px_1p5()
+            .accessibility_label(hint.clone())
+            .tooltip(hint)
+            .child(Icon::new(icon).size_4().text_color(colors.secondary))
+            .child(label)
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .size_3p5()
+                    .text_color(colors.secondary),
+            )
+            .dropdown_menu(move |menu, window, cx| file_menu(menu, &ws, window, cx))
+    }
+}

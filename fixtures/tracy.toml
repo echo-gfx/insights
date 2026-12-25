@@ -1,0 +1,14 @@
+# Use a local Tracy 0.11.1 client and matching tracy-capture.
+command = "../target/debug/tracy-sample"
+output = "../target/tracy-check"
+timeout_seconds = 20
+
+[env]
+TRACY_PORT = "42723"
+
+[metadata]
+scenario = "Tracy marker smoke test"
+
+[capture]
+kind = "tracy"
+args = ["-a", "127.0.0.1", "-p", "42723"]

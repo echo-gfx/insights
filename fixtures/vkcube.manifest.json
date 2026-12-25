@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "name": "Perfetto GPU render stages · vkcube",
+  "metadata": {
+    "scenario": "vkcube",
+    "backend": "Vulkan"
+  },
+  "assets": [
+    {
+      "kind": "perfetto",
+      "primary": true,
+      "path": "../target/real-traces/gpu_render_stages.pftrace",
+      "columns": {"track_prefix": "vkcube-render0-"}
+    }
+  ]
+}

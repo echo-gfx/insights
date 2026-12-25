@@ -1,0 +1,824 @@
+//! Shared hand-off for the single inspector, both sides of Compare and the command palette.
+use super::*;
+use gpui_kit::{
+    AnyElement, ClipboardItem, WeakEntity,
+    component::{WindowExt, input::Input},
+};
+use insights_bridge::{ToolAction, launch};
+use insights_i18n::{tr, tr_format};
+use insights_ingest::{
+    binding::{Candidate, DebugContext, Resolution, resolve},
+    manifest::{LinkedAsset, ManifestAssetKind, save_binding},
+};
+
+#[derive(Default)]
+pub(super) struct EvidenceState {
+    expanded: [bool; 3],
+    preview: Option<(PathBuf, Arc<gpui_kit::Image>)>,
+    edit: Option<Edit>,
+    launch_id: u64,
+}
+
+impl EvidenceState {
+    pub(super) fn refresh_language(&self, window: &mut Window, cx: &mut App) {
+        if let Some(edit) = &self.edit {
+            edit.event.update(cx, |input, cx| {
+                input.set_placeholder(tr("Optional RenderDoc EID"), window, cx)
+            });
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        *self = Self {
+            launch_id: self.launch_id + 1,
+            ..Default::default()
+        };
+    }
+}
+
+enum ViewerChoiceError {
+    NoViewer,
+    NeedsBinding,
+    Multiple,
+}
+
+struct Edit {
+    side: Option<usize>,
+    path: PathBuf,
+    selection: DebugContext,
+    event: Entity<InputState>,
+}
+
+impl SessionSlot {
+    fn asset(&self, index: Option<usize>) -> Option<&LinkedAsset> {
+        match index {
+            Some(i) => self.linked_assets.get(i),
+            None => self.primary.as_ref(),
+        }
+    }
+    fn mapping(&self, index: usize) -> Option<&Resolution> {
+        self.resolutions.get(index)?.as_ref()
+    }
+    fn event(&self, index: Option<usize>, context: &DebugContext) -> Option<u32> {
+        let i = index?;
+        let asset = self.linked_assets.get(i)?;
+        if asset.kind != ManifestAssetKind::RenderDoc
+            || asset.rdc_metadata.is_none()
+            || self.session.metadata.ambiguous_stream
+        {
+            return None;
+        }
+        context.event(asset.binding.as_ref()?, self.mapping(i)?)
+    }
+
+    fn handoff(&self, context: &DebugContext, index: Option<usize>) -> String {
+        let mut parts = vec![self.label()];
+        let detail = context.describe(&self.session);
+        if !detail.is_empty() {
+            parts.push(detail);
+        }
+        if let Some(asset) = self.asset(index) {
+            parts.push(asset.path.display().to_string());
+            if let Some(id) = self.event(index, context) {
+                parts.push(format!("EID {id}"));
+            }
+        }
+        parts.join(" · ")
+    }
+}
+
+impl Workspace {
+    pub(crate) fn debug_context(&self, side: Option<usize>, cx: &App) -> DebugContext {
+        let slot = self.slot(side);
+        let (slice, range) = match side {
+            None => (self.selected_slice.as_ref(), self.active_time_range),
+            Some(i) => (
+                self.pair.instances[i].as_ref(),
+                self.pair.timelines[i]
+                    .read(cx)
+                    .viewport
+                    .measure_range()
+                    .or_else(|| self.pair.scope.map(|v| v[i])),
+            ),
+        };
+        DebugContext::new(
+            &slot.session,
+            slice.map(|s| (s.track_id, s.depth, s.slice_index)),
+            range.map(|(a, b)| (a.min(b), a.max(b))),
+        )
+    }
+    fn refresh_evidence(&self, cx: &mut Context<Self>) {
+        self.panels.notify_all(cx);
+        self.notify_compare(cx);
+        cx.notify();
+    }
+    pub(crate) fn focus_debug_frame(
+        &mut self,
+        side: Option<usize>,
+        range: (u64, u64),
+        cx: &mut Context<Self>,
+    ) {
+        let timeline = if let Some(i) = side {
+            self.pick_pair(i, None, cx);
+            self.pair.timelines[i].clone()
+        } else {
+            self.clear_selection(cx);
+            self.set_active_time_range(Some(range), cx);
+            self.panels.timeline.clone()
+        };
+        timeline.update(cx, |panel, cx| {
+            panel.viewport.set_measure_range(Some(range));
+            panel.focus_range(range.0, range.1, cx);
+        });
+        self.refresh_evidence(cx);
+    }
+    fn reveal_candidate(&mut self, side: Option<usize>, hit: &Candidate, cx: &mut Context<Self>) {
+        let s = &self.slot(side).session;
+        if let (Some(track_id), Some(depth), Some(slice_index)) =
+            (hit.track_id, hit.depth, hit.index)
+        {
+            if let Some(i) = side {
+                if let Some(slice) = SelectedSlice::from_hit(
+                    s,
+                    Instance {
+                        start_ns: hit.start_ns,
+                        track_id,
+                        depth,
+                        slice_index,
+                    },
+                ) {
+                    self.pair.timelines[i].update(cx, |p, cx| {
+                        p.reveal(s, &slice);
+                        p.focus_range(slice.start_ns, slice.end_ns(), cx);
+                    });
+                    self.pick_pair(i, Some(slice), cx);
+                }
+            } else {
+                self.focus_slice(track_id, depth, slice_index, cx);
+            }
+        } else if let Some(f) = s
+            .frames
+            .iter()
+            .find(|f| Some(f.frame_number) == hit.frame_id && f.start_ns == hit.start_ns)
+        {
+            self.focus_debug_frame(side, (f.start_ns, f.end_ns), cx)
+        }
+    }
+
+    // Ok(None) means the primary file itself has a native viewer.
+    fn unique_link(
+        &self,
+        side: Option<usize>,
+        ctx: &DebugContext,
+    ) -> Result<Option<usize>, ViewerChoiceError> {
+        let slot = self.slot(side);
+        let mut first = None;
+        let mut has_viewer = false;
+        for (i, asset) in slot.linked_assets.iter().enumerate() {
+            if ToolKind::viewer(&asset.path).is_none() {
+                continue;
+            }
+            has_viewer = true;
+            if slot.mapping(i).is_some_and(|r| ctx.relevant(r)) && first.replace(i).is_some() {
+                return Err(ViewerChoiceError::Multiple);
+            }
+        }
+        if first.is_some()
+            || slot
+                .primary
+                .as_ref()
+                .is_some_and(|a| ToolKind::viewer(&a.path).is_some())
+        {
+            Ok(first)
+        } else if has_viewer {
+            Err(ViewerChoiceError::NeedsBinding)
+        } else {
+            Err(ViewerChoiceError::NoViewer)
+        }
+    }
+
+    pub(super) fn open_associated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.analysis_visible() {
+            return;
+        }
+        let side = (self.page == AppPage::Compare).then_some(self.pair.active);
+        let ctx = self.debug_context(side, cx);
+        let message = match self.unique_link(side, &ctx) {
+            Ok(index) => {
+                self.open_evidence(side, index, true, cx);
+                return;
+            }
+            Err(ViewerChoiceError::NoViewer) => {
+                self.status_message = Some(tr("Open a capture folder to link files.").into());
+                cx.notify();
+                return;
+            }
+            Err(ViewerChoiceError::NeedsBinding) => {
+                self.evidence.expanded[side.unwrap_or(2)] = true;
+                tr("Choose a capture in the inspector or bind it to a frame or pass")
+            }
+            Err(ViewerChoiceError::Multiple) => {
+                tr("Several matching captures · choose one in the inspector")
+            }
+        };
+        self.status_message = Some(message.into());
+        if !self.panel_visibility(cx).1 && !window.has_active_sheet(cx) {
+            self.toggle_inspector(window, cx);
+        }
+        self.refresh_evidence(cx);
+    }
+
+    pub(super) fn copy_debug_context(&mut self, cx: &mut Context<Self>) {
+        if !self.analysis_visible() {
+            return;
+        }
+        let side = (self.page == AppPage::Compare).then_some(self.pair.active);
+        self.copy_context(side, cx);
+    }
+    fn copy_context(&mut self, side: Option<usize>, cx: &mut Context<Self>) {
+        let ctx = self.debug_context(side, cx);
+        let index = self.unique_link(side, &ctx).ok().flatten();
+        let text = self.slot(side).handoff(&ctx, index);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.status_message = Some(tr("Debug context copied").into());
+        cx.notify();
+    }
+
+    fn open_evidence(
+        &mut self,
+        side: Option<usize>,
+        index: Option<usize>,
+        locate: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let slot = self.slot(side);
+        let Some(asset) = slot.asset(index) else {
+            return;
+        };
+        let context = self.debug_context(side, cx);
+        let event = slot.event(index, &context).filter(|_| locate);
+        let action = ToolAction::for_path(&asset.path, &self.bridge_tools, event);
+        let kind = match action {
+            ToolAction::Locate(_) => ToolKind::RenderDoc,
+            ToolAction::Open(kind) => kind,
+            other => {
+                self.status_message = Some(action_label(other));
+                cx.notify();
+                return;
+            }
+        };
+        let Some(tool) = self.bridge_tools.iter().find(|t| t.kind == kind) else {
+            return;
+        };
+        let result = launch(tool, &asset.path, event);
+        if result.is_ok() && event.is_none() {
+            cx.write_to_clipboard(ClipboardItem::new_string(slot.handoff(&context, index)));
+        }
+        self.evidence.launch_id += 1;
+        let ticket = self.evidence.launch_id;
+        match result {
+            Err(e) => {
+                self.status_message = Some(tr_format!(
+                    "Could not start {} · {e}",
+                    kind.display_name(),
+                    e = tr(&e.to_string())
+                ))
+            }
+            Ok(mut child) if event.is_some() => {
+                self.status_message = Some(tr_format!(
+                    "RenderDoc started · verifying EID {}",
+                    event.unwrap()
+                ));
+                let task = cx
+                    .background_executor()
+                    .spawn(async move { child.confirmation() });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update(cx, |ws, cx| {
+                        if ws.evidence.launch_id != ticket {
+                            return;
+                        }
+                        ws.status_message = Some(match result {
+                            Ok(Some(id)) => tr_format!("RenderDoc selected EID {id}", id = id),
+                            Ok(None) => tr("RenderDoc started · selection unconfirmed").into(),
+                            Err(e) => tr_format!(
+                                "{e} · use Open & copy for manual navigation",
+                                e = tr(&e.to_string())
+                            ),
+                        });
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Ok(_) => {
+                self.status_message = Some(tr_format!(
+                    "{} started · context copied",
+                    kind.display_name()
+                ))
+            }
+        }
+        cx.notify();
+    }
+
+    fn edit_link(
+        &mut self,
+        side: Option<usize>,
+        i: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let context = self.debug_context(side, cx);
+        let slot = self.slot(side);
+        let Some(asset) = slot.linked_assets.get(i) else {
+            return;
+        };
+        let event = slot.event(Some(i), &context);
+        let input = cx.new(|cx| {
+            let mut field = InputState::new(window, cx).placeholder(tr("Optional RenderDoc EID"));
+            if let Some(id) = event {
+                field.set_value(id.to_string(), window, cx);
+            }
+            field
+        });
+        self.evidence.edit = Some(Edit {
+            side,
+            path: asset.path.clone(),
+            selection: context,
+            event: input,
+        });
+        self.status_message = None;
+        self.refresh_evidence(cx);
+    }
+    fn save_link(
+        &mut self,
+        side: Option<usize>,
+        i: usize,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        use anyhow::{Context as _, ensure};
+        let edit = self
+            .evidence
+            .edit
+            .as_ref()
+            .context(tr("Choose a capture first"))?;
+        let slot = self.slot(side);
+        let file = slot
+            .manifest
+            .as_ref()
+            .context(tr("Save the manifest first"))?;
+        let asset = slot.linked_assets.get(i).context(tr("Capture changed"))?;
+        ensure!(
+            edit.side == side
+                && edit.path == asset.path
+                && edit.selection == self.debug_context(side, cx),
+            tr("Selection changed. Choose the target again.")
+        );
+        let mut binding = edit
+            .selection
+            .manual_binding(&slot.session)
+            .context(tr("Select a unique frame or pass"))?;
+        let text = edit.event.read(cx).value();
+        if !text.trim().is_empty() {
+            let n = text
+                .trim()
+                .parse::<u32>()
+                .context(tr("Expected a positive RenderDoc event number"))?;
+            ensure!(n > 0, tr("Expected a positive RenderDoc event number"));
+            binding.event_id = Some(n as u64);
+        }
+        let binding = save_binding(file, &asset.path, &slot.session, &binding)?;
+        let slot = if side == Some(1) {
+            self.comparison.as_mut().unwrap()
+        } else {
+            &mut self.base
+        };
+        Arc::make_mut(&mut slot.resolutions)[i] = Some(resolve(&slot.session, &binding));
+        Arc::make_mut(&mut slot.linked_assets)[i].binding = Some(binding);
+        self.evidence.edit = None;
+        Ok(())
+    }
+
+    fn preview_capture(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self
+            .evidence
+            .preview
+            .as_ref()
+            .is_some_and(|(p, _)| *p == path)
+        {
+            self.evidence.preview = None;
+            self.refresh_evidence(cx);
+            return;
+        }
+        let task = cx
+            .background_executor()
+            .spawn(async move { insights_ingest::rdc::thumbnail(&path).map(|v| (path, v)) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |ws, cx| {
+                if let Ok((path, Some(jpeg))) = result {
+                    ws.evidence.preview = Some((
+                        path,
+                        Arc::new(gpui_kit::Image::from_bytes(
+                            gpui_kit::ImageFormat::Jpeg,
+                            jpeg,
+                        )),
+                    ));
+                } else {
+                    ws.status_message = Some(tr("Capture preview unavailable").into());
+                }
+                ws.refresh_evidence(cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn evidence_panel(
+        &self,
+        workspace: &WeakEntity<Self>,
+        side: Option<usize>,
+        theme: &Theme,
+        cx: &App,
+    ) -> AnyElement {
+        let slot = self.slot(side);
+        let context = self.debug_context(side, cx);
+        let key = side.unwrap_or(2);
+        let ws = workspace.clone();
+        let mut panel = div().flex().flex_col().gap_1().text_xs();
+        let mut summary = vec![];
+        if let Some(id) = context.location.frame_id {
+            summary.push(tr_format!("Frame #{id}", id = id));
+        }
+        if let Some(queue) = &context.location.queue {
+            summary.push(queue.clone());
+        }
+        if let Some(pass) = context.location.pass_id {
+            summary.push(tr_format!("Pass ID {pass}", pass = pass));
+        }
+        if !summary.is_empty() {
+            panel = panel.child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(summary.join(" · ")),
+            );
+        }
+        panel = panel.child(
+            style::button(("copy-context", key))
+                .ghost()
+                .label(tr("Copy context"))
+                .on_click(move |_, _, cx| {
+                    let _ = ws.update(cx, |ws, cx| ws.copy_context(side, cx));
+                }),
+        );
+        let shortcut = (side.is_none() || side == Some(self.pair.active))
+            .then(|| self.unique_link(side, &context).ok())
+            .flatten();
+        let mut visible = vec![];
+        let mut others = vec![];
+        for i in 0..slot.linked_assets.len() {
+            if context.interval.is_none() || slot.mapping(i).is_some_and(|r| context.relevant(r)) {
+                visible.push(Some(i));
+            } else {
+                others.push(Some(i));
+            }
+        }
+        if let Some(original) = &slot.primary
+            && ToolKind::viewer(&original.path).is_some()
+        {
+            visible.push(None);
+        }
+        if !others.is_empty() {
+            let expanded = self.evidence.expanded[key];
+            let toggle = workspace.clone();
+            let label = if expanded {
+                tr("Hide other captures").into()
+            } else {
+                tr_format!("Other captures ({})", others.len())
+            };
+            panel = panel.child(
+                style::button(("more-captures", key))
+                    .ghost()
+                    .label(label)
+                    .on_click(move |_, _, cx| {
+                        let _ = toggle.update(cx, |ws, cx| {
+                            ws.evidence.expanded[key] = !expanded;
+                            ws.refresh_evidence(cx);
+                        });
+                    }),
+            );
+            if expanded {
+                visible.extend(others);
+            }
+        }
+        if let Some(dir) = slot.session_path.clone().filter(|p| {
+            p.is_dir()
+                && !p
+                    .join(insights_ingest::manifest::MANIFEST_FILE_NAME)
+                    .exists()
+        }) {
+            let save = workspace.clone();
+            panel = panel.child(
+                style::button(("save-folder", key))
+                    .secondary()
+                    .label(tr("Save manifest"))
+                    .on_click(move |_, _, cx| {
+                        let _ = save.update(cx, |ws, cx| ws.save_capture_directory(&dir, cx));
+                    }),
+            );
+        }
+        if side.is_none()
+            && context.interval.is_none()
+            && slot.linked_assets.is_empty()
+            && slot
+                .primary
+                .as_ref()
+                .is_some_and(|p| ToolKind::viewer(&p.path).is_none())
+        {
+            panel = panel.child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(tr("Open a capture folder to link files.")),
+            );
+        }
+        for index in visible {
+            panel = panel.child(self.evidence_row(
+                workspace,
+                side,
+                index,
+                &context,
+                shortcut == Some(index),
+                theme,
+            ));
+        }
+        panel.into_any_element()
+    }
+    fn evidence_row(
+        &self,
+        workspace: &WeakEntity<Self>,
+        side: Option<usize>,
+        index: Option<usize>,
+        context: &DebugContext,
+        shortcut: bool,
+        theme: &Theme,
+    ) -> AnyElement {
+        let slot = self.slot(side);
+        let key = side.unwrap_or(2);
+        let asset = slot.asset(index).unwrap();
+        let id = format!(
+            "capture-{key}-{}",
+            index.map_or_else(|| "source".to_owned(), |i| i.to_string())
+        );
+        let title = asset.path.file_name().unwrap_or_default().to_string_lossy();
+        let role = if index.is_none() {
+            tr("Original")
+        } else {
+            asset
+                .label
+                .as_deref()
+                .unwrap_or_else(|| tr(asset.kind.label()))
+        };
+        let mut row = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .py_1()
+            .border_t_1()
+            .border_color(theme.table_row_border)
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(format!("{role} · {title}")),
+            );
+        let event = slot.event(index, context);
+        let action = ToolAction::for_path(&asset.path, &self.bridge_tools, event);
+        let mut buttons = div().flex().flex_wrap().gap_1();
+        match action {
+            ToolAction::Open(_) | ToolAction::Locate(_) => {
+                if let Some(eid) = event {
+                    let open = workspace.clone();
+                    buttons = buttons.child(
+                        style::button(format!("{id}-locate"))
+                            .primary()
+                            .label(tr_format!("RenderDoc · EID {}", eid))
+                            .tooltip(tr(if shortcut {
+                                "Verify this event in RenderDoc (Ctrl+Enter)"
+                            } else {
+                                "Open this trusted RDC and verify the event in RenderDoc"
+                            }))
+                            .on_click(move |_, _, cx| {
+                                let _ = open
+                                    .update(cx, |ws, cx| ws.open_evidence(side, index, true, cx));
+                            }),
+                    );
+                }
+                let launch = workspace.clone();
+                buttons = buttons.child(
+                    style::button(format!("{id}-open"))
+                        .map(|button| match action {
+                            ToolAction::Open(kind) => button
+                                .primary()
+                                .label(tr_format!("Open in {}", kind.display_name())),
+                            _ => button.secondary().label(tr("Open & copy")),
+                        })
+                        .tooltip(tr(if shortcut && event.is_none() {
+                            "Open the matched file and copy context (Ctrl+Enter)"
+                        } else {
+                            "Open the original capture and copy the selected debug context"
+                        }))
+                        .on_click(move |_, _, cx| {
+                            let _ = launch
+                                .update(cx, |ws, cx| ws.open_evidence(side, index, false, cx));
+                        }),
+                );
+            }
+            ToolAction::InEcho if side.is_none() && self.comparison.is_none() => {
+                let open = workspace.clone();
+                let path = asset.path.clone();
+                buttons = buttons.child(
+                    style::button(format!("{id}-compare"))
+                        .secondary()
+                        .label(tr("Compare in Echo"))
+                        .on_click(move |_, _, cx| {
+                            let _ = open.update(cx, |ws, cx| ws.load_path(path.clone(), true, cx));
+                        }),
+                );
+            }
+            _ => {
+                row = row.child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(action_label(action)),
+                );
+                if let ToolAction::MissingTool(_) = action {
+                    let settings = workspace.clone();
+                    buttons = buttons.child(
+                        style::button(format!("{id}-settings"))
+                            .ghost()
+                            .label(tr("Configure viewer…"))
+                            .on_click(move |_, window, cx| {
+                                let _ = settings.update(cx, |ws, cx| {
+                                    ws.open_settings(SettingsSection::ExternalTools, window, cx)
+                                });
+                            }),
+                    );
+                }
+            }
+        }
+        if let Some(meta) = &asset.rdc_metadata {
+            let version = meta.renderdoc_version.as_deref().unwrap_or("RDC");
+            row = row.child(div().text_color(theme.muted_foreground).child(format!(
+                "{version} · {}",
+                format_file_size(meta.file_size_bytes)
+            )));
+            if meta.thumbnail_size.is_some() {
+                let preview = workspace.clone();
+                let path = asset.path.clone();
+                let image = self.evidence.preview.as_ref().filter(|(p, _)| *p == path);
+                buttons = buttons.child(
+                    style::button(format!("{id}-preview"))
+                        .ghost()
+                        .label(if image.is_some() {
+                            tr("Hide preview")
+                        } else {
+                            tr("Preview")
+                        })
+                        .on_click(move |_, _, cx| {
+                            let _ =
+                                preview.update(cx, |ws, cx| ws.preview_capture(path.clone(), cx));
+                        }),
+                );
+                if let Some((_, image)) = image {
+                    row = row.child(
+                        gpui_kit::img(image.clone())
+                            .w_full()
+                            .h(px(125.))
+                            .object_fit(gpui_kit::ObjectFit::Contain),
+                    );
+                }
+            }
+        }
+        if let Some(i) = index {
+            if let Some(r) = slot.mapping(i) {
+                row = row.child(div().text_color(theme.muted_foreground).child(tr(r.reason)));
+                if r.total > r.candidates.len() {
+                    row = row.child(tr_format!(
+                        "Showing {} of {} · refine the binding",
+                        r.candidates.len(),
+                        r.total
+                    ));
+                }
+                for (n, hit) in r.candidates.iter().enumerate() {
+                    let jump = workspace.clone();
+                    let hit = hit.clone();
+                    let frame = hit
+                        .frame_id
+                        .map_or_else(String::new, |f| format!("#{f} · "));
+                    let queue = hit.queue.as_deref().unwrap_or_default();
+                    let time = format_duration(hit.start_ns as f64, self.prefs.time_unit);
+                    row = row.child(
+                        style::button(format!("{id}-hit-{n}"))
+                            .ghost()
+                            .label(format!("↳ {frame}{queue} {time}"))
+                            .on_click(move |_, _, cx| {
+                                let _ =
+                                    jump.update(cx, |ws, cx| ws.reveal_candidate(side, &hit, cx));
+                            }),
+                    );
+                }
+            }
+            if let Some(edit) = self
+                .evidence
+                .edit
+                .as_ref()
+                .filter(|e| e.side == side && e.path == asset.path && &e.selection == context)
+            {
+                let save = workspace.clone();
+                let cancel = workspace.clone();
+                if asset.kind == ManifestAssetKind::RenderDoc {
+                    row = row.child(Input::new(&edit.event).small().h(px(24.)));
+                }
+                if asset.binding.is_some() {
+                    row = row.child(tr("Replace existing association with this selection?"));
+                }
+                buttons = buttons
+                    .child(
+                        style::button(format!("{id}-save"))
+                            .secondary()
+                            .label(tr("Save binding"))
+                            .on_click(move |_, _, cx| {
+                                let _ = save.update(cx, |ws, cx| {
+                                    ws.status_message = Some(match ws.save_link(side, i, cx) {
+                                        Ok(()) => tr("Association saved").to_owned(),
+                                        Err(e) => tr_format!(
+                                            "Could not bind · {e}",
+                                            e = tr(&e.to_string())
+                                        ),
+                                    });
+                                    ws.refresh_evidence(cx);
+                                });
+                            }),
+                    )
+                    .child(
+                        style::button(format!("{id}-cancel"))
+                            .ghost()
+                            .label(tr("Cancel"))
+                            .on_click(move |_, _, cx| {
+                                let _ = cancel.update(cx, |ws, cx| {
+                                    ws.evidence.edit = None;
+                                    ws.refresh_evidence(cx);
+                                });
+                            }),
+                    );
+            } else if (context.location.frame_id.is_some()
+                || !context.location.marker_path.is_empty())
+                && slot.manifest.as_ref().is_some_and(|f| f.is_file())
+                && !slot.session.metadata.ambiguous_stream
+            {
+                let bind = workspace.clone();
+                buttons = buttons.child(
+                    style::button(format!("{id}-bind"))
+                        .ghost()
+                        .label(if context.location.marker_path.is_empty() {
+                            tr("Bind frame…")
+                        } else {
+                            tr("Bind pass…")
+                        })
+                        .on_click(move |_, window, cx| {
+                            let _ = bind.update(cx, |ws, cx| ws.edit_link(side, i, window, cx));
+                        }),
+                );
+            }
+        }
+        row.child(buttons).into_any_element()
+    }
+}
+
+fn action_label(action: ToolAction) -> String {
+    match action {
+        ToolAction::MissingFile => tr("File missing").into(),
+        ToolAction::MissingTool(kind) => tr_format!("{} not detected", kind.display_name()),
+        ToolAction::Unsupported(kind) => {
+            tr_format!("{} unavailable on this platform", kind.display_name())
+        }
+        ToolAction::InEcho => tr("Timing data · view in Echo").into(),
+        ToolAction::Attachment => tr("Attachment · no viewer").into(),
+        ToolAction::Open(kind) => tr_format!("Open {}", kind.display_name()),
+        ToolAction::Locate(id) => tr_format!("Locate EID {id}", id = id),
+    }
+}
+
+fn format_file_size(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.2} GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.1} KiB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
