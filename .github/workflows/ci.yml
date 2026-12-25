@@ -22,7 +22,7 @@ jobs:
     env:
       RUSTFLAGS: -C link-arg=-fuse-ld=mold -C debuginfo=line-tables-only
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
       - uses: ./.github/actions/setup-linux-deps
         with:
@@ -49,7 +49,7 @@ jobs:
     env:
       RUSTFLAGS: -C link-arg=-fuse-ld=mold -C debuginfo=line-tables-only
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: clippy, rustfmt
@@ -73,7 +73,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@${{ matrix.toolchain }}
       - name: Exclude workspace from Defender
         run: Add-MpPreference -ExclusionPath "${{ github.workspace }}"
@@ -87,7 +87,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
       - uses: taiki-e/install-action@v2
         with:
