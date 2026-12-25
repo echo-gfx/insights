@@ -37,7 +37,7 @@ insights gui fixtures/tutorial/base.json --compare fixtures/tutorial/head.json
 - 只用命令行时，执行 `cargo build --locked -p insights-cli --no-default-features`。[CI 配置](.github/workflows/ci.yml)列出了 Ubuntu 桌面构建依赖和 Linux、Windows 命令行测试。
 - 默认内置 Perfetto、Chrome Trace、帧日志、计时 CSV、Tracy（0.9.0–0.11.1）、RGP 队列计时、Nsight Systems / PIX Timing SQLite 与 RDC 文件头读取器。构建原生读取器需要 C/C++20 工具链。
 - [工作台手册](docs/guide.zh-CN.md)介绍快捷键、统计口径、清单和绑定。[工具支持](docs/tools.zh-CN.md)列出不同格式能读取什么，以及哪些操作要回到原厂工具完成。
-- [引擎接入与事件查询](docs/capture.zh-CN.md)说明自定义引擎的 Chrome Trace JSON 扩展字段约定和 RenderDoc 无头事件查询。[验证记录](docs/validation.zh-CN.md)列出可复现的测试和设备覆盖范围。[产品边界](PLAN.md)说明项目定位。
+- [引擎接入与事件查询](docs/capture.zh-CN.md)说明自定义引擎的 Chrome Trace JSON 扩展字段约定和 RenderDoc 无头事件查询。[验证记录](docs/validation.zh-CN.md)列出可复现的测试和设备覆盖范围。[产品边界](docs/PLAN.md)说明项目定位。
 
 ## 许可证
 

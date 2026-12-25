@@ -38,7 +38,7 @@ Run `insights doctor` to check installed viewers and readers. A verified RenderD
 - Built-in readers include Perfetto, Chrome Trace, frame logs, timing CSV, pinned Tracy (0.9.0–0.11.1), AMD RGP queue timings, Nsight Systems SQLite, PIX Timing SQLite and RenderDoc headers. Building requires a C/C++20 toolchain for the native readers.
 - To emit correlated frames, passes and submits from a custom engine, follow the [Chrome Trace JSON extension convention](docs/capture.zh-CN.md).
 
-Further reading in Chinese includes the [workbench reference](docs/guide.zh-CN.md), [tool support](docs/tools.zh-CN.md), [collection and engine integration](docs/capture.zh-CN.md), [validation](docs/validation.zh-CN.md) and [project scope](PLAN.md).
+Further reading in Chinese includes the [workbench reference](docs/guide.zh-CN.md), [tool support](docs/tools.zh-CN.md), [collection and engine integration](docs/capture.zh-CN.md), [validation](docs/validation.zh-CN.md) and [project scope](docs/PLAN.md).
 
 ## License
 
