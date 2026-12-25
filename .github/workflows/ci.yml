@@ -74,7 +74,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@${{ matrix.toolchain }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
       - name: Exclude workspace from Defender
         run: Add-MpPreference -ExclusionPath "${{ github.workspace }}"
       - uses: Swatinem/rust-cache@v2
