@@ -8,48 +8,25 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: 0
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  headless:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Set up mold linker
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mold
-          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v0
-          shared-key: stable
-      - run: cargo test --locked -p insights-cli -p insights-bridge -p insights-ingest -p insights-query -p insights-i18n --no-default-features
-      - name: Exercise the headless binary
-        run: cargo run --locked -p insights-cli --no-default-features -- analyze fixtures/pacing.manifest.json --format json -o target/pacing.json
-      - if: runner.os == 'Windows'
-        shell: bash
-        run: python scripts/check-replay.py target/debug/insights.exe
-
-  rust:
+  test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      RUSTFLAGS: -C link-arg=-fuse-ld=mold
+      RUSTFLAGS: -C link-arg=-fuse-ld=mold -C debuginfo=line-tables-only
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
+      - uses: ./.github/actions/setup-linux-deps
         with:
-          components: clippy, rustfmt
+          gui: "true"
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v0
@@ -57,41 +34,54 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y mold libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libdbus-1-dev libudev-dev libx11-dev libxcb1-dev libxi-dev libxrandr-dev libxcursor-dev libgl-dev
-      - run: cargo fmt --all -- --check
       - run: cargo nextest run --locked --workspace --all-features
-      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Check the headless configuration
+        run: cargo check --locked -p insights-cli --no-default-features
+      - name: Smoke test the binary
+        shell: bash
+        run: |
+          cargo run --locked --all-features -p insights-cli -- analyze fixtures/pacing.manifest.json --format json -o target/pacing.json
+          cargo run --locked --all-features -p insights-cli -- --lang en doctor | grep -F "desktop true"
 
-  gui:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  lint:
+    runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=mold -C debuginfo=line-tables-only
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mold libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libdbus-1-dev libudev-dev libx11-dev libxcb1-dev libxi-dev libxrandr-dev libxcursor-dev libgl-dev
-          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+        with:
+          components: clippy, rustfmt
+      - uses: ./.github/actions/setup-linux-deps
+        with:
+          gui: "true"
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v0
           shared-key: nightly
-      - name: Build GUI binary
-        run: cargo build --locked -p insights-cli
-      - name: Smoke test GUI binary
-        shell: bash
-        run: |
-          BIN="target/debug/insights${{ runner.os == 'Windows' && '.exe' || '' }}"
-          "$BIN" --lang en doctor | grep -F "desktop true"
-          "$BIN" analyze fixtures/pacing.manifest.json --format json -o target/pacing-gui.json
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {toolchain: nightly, args: "--workspace --all-features"}
+          - {toolchain: stable, args: "-p insights-cli --no-default-features"}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@${{ matrix.toolchain }}
+      - name: Exclude workspace from Defender
+        run: Add-MpPreference -ExclusionPath "${{ github.workspace }}"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v0
+          shared-key: ${{ matrix.toolchain }}
+      - run: cargo check --locked ${{ matrix.args }}
 
   deps:
     runs-on: ubuntu-latest

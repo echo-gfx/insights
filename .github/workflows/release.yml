@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: 0
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -28,30 +31,41 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@${{ matrix.toolchain }}
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
+      - name: Configure RUSTFLAGS
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y mold
-          if [[ "${{ matrix.kind }}" == "gui" ]]; then
-            sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libdbus-1-dev libudev-dev libx11-dev libxcb1-dev libxi-dev libxrandr-dev libxcursor-dev libgl-dev
-          fi
-          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+          FLAGS=""
+          if [[ "$RUNNER_OS" == "Linux" ]]; then FLAGS="-C link-arg=-fuse-ld=mold"; fi
+          if [[ "$RUNNER_OS" == "Windows" ]]; then FLAGS="-C linker=rust-lld"; fi
+          echo "RUSTFLAGS=$FLAGS" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-linux-deps
+        if: runner.os == 'Linux'
+        with:
+          gui: ${{ matrix.kind == 'gui' }}
+      - name: Exclude workspace from Defender
+        if: runner.os == 'Windows'
+        run: Add-MpPreference -ExclusionPath "${{ github.workspace }}"
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v0
           shared-key: ${{ matrix.toolchain }}
       - name: Build release binary
-        shell: bash
-        run: |
-          ARGS=""
-          if [[ "${{ matrix.kind }}" == "cli" ]]; then ARGS="--no-default-features"; fi
-          cargo build --locked --release $ARGS -p insights-cli
+        run: cargo build --locked --release -p insights-cli ${{ matrix.kind == 'cli' && '--no-default-features' || '' }}
       - name: Smoke test
         shell: bash
         run: |
           BIN="target/release/insights${{ runner.os == 'Windows' && '.exe' || '' }}"
           "$BIN" analyze fixtures/pacing.manifest.json --format json -o target/pacing-${{ matrix.kind }}.json
+      - name: Verify desktop capability
+        if: matrix.kind == 'gui'
+        shell: bash
+        run: |
+          BIN="target/release/insights${{ runner.os == 'Windows' && '.exe' || '' }}"
+          "$BIN" --lang en doctor | grep -F "desktop true"
+      - name: Check replay protocol
+        if: runner.os == 'Windows' && matrix.kind == 'cli'
+        shell: bash
+        run: python scripts/check-replay.py target/release/insights.exe
       - uses: actions/upload-artifact@v4
         with:
           name: insights-${{ matrix.kind }}-${{ runner.os }}-${{ runner.arch }}
