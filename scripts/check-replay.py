@@ -61,7 +61,7 @@ def check():
         import runpy
         from unittest.mock import patch
 
-        script = pathlib.Path(__file__).resolve().parents[1] / "crates/insights-bridge/src/locate.py"
+        script = pathlib.Path(__file__).resolve().parents[1] / "crates/insights-tools/src/locate.py"
         capture = root / "demo.rdc"
         other = root / "another.rdc"
         other.touch()

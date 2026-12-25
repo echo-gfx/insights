@@ -1,4 +1,4 @@
-use insights_ir::CounterTrack;
+use insights_model::CounterTrack;
 use serde::Serialize;
 
 use crate::lod::pixel_bucket;

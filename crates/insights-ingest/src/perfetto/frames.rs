@@ -1,4 +1,4 @@
-use insights_ir::{FrameRecord, SourceFormat, StringInterner, TraceSession, Track, TrackKind};
+use insights_model::{FrameRecord, SourceFormat, StringInterner, TraceSession, Track, TrackKind};
 
 /// Two-tier frame boundary detection:
 /// 1. Explicit frame slices on the single highest-priority track (avoids duplicated frames across tracks).

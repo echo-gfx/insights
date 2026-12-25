@@ -3,9 +3,10 @@ name = "insights-query"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
-insights-ir.workspace = true
+insights-model.workspace = true
 rayon.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true

@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader, Cursor, Read};
 
 use flate2::read::MultiGzDecoder;
-use insights_ir::TraceSession;
+use insights_model::TraceSession;
 use prost::Message;
 use prost::encoding::WireType;
 

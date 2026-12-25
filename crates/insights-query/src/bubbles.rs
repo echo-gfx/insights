@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
-use insights_ir::{StringId, StringInterner, TraceSession, Track, TrackDomain, TrackId};
+use insights_model::{StringId, StringInterner, TraceSession, Track, TrackDomain, TrackId};
 use serde::Serialize;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

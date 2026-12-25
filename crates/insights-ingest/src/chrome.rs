@@ -2,7 +2,7 @@
 //! Decode one event at a time. Timestamp and duration fields are in microseconds.
 use crate::events::{Events, ns};
 use anyhow::{Context, Result, ensure};
-use insights_ir::*;
+use insights_model::*;
 use serde::{
     Deserialize, Deserializer,
     de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor},

@@ -1,4 +1,4 @@
-use insights_ir::{
+use insights_model::{
     CounterSample, CounterTrack, FlowEdge, FlowKind, RawSlice, StringInterner, TraceSession, Track,
     TrackDomain, TrackKind,
 };
@@ -138,7 +138,7 @@ fn summarize_and_diff_isolate_domains_and_clip_time_ranges() {
         }
 
         TraceSession {
-            source_format: insights_ir::SourceFormat::Synthetic,
+            source_format: insights_model::SourceFormat::Synthetic,
             metadata: Default::default(),
             checkpoints: Vec::new(),
             resources: Vec::new(),
@@ -255,7 +255,7 @@ fn detects_gpu_bubbles_on_frame_wrapped_and_flat_gpu_tracks() {
     let post_id = strings.intern("PostProcess");
 
     let mut session = TraceSession {
-        source_format: insights_ir::SourceFormat::Synthetic,
+        source_format: insights_model::SourceFormat::Synthetic,
         metadata: Default::default(),
         checkpoints: Vec::new(),
         resources: Vec::new(),

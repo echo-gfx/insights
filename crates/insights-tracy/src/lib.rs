@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;
 
-use insights_ir::{
+use insights_model::{
     AnnotationValue, CounterSample, CounterTrack, DeviceInfo, FlowEdge, FlowKind, FrameRecord,
     RawAnnotation, RawSlice, SourceFormat, StringInterner, TraceSession, Track, TrackId, TrackKind,
 };

@@ -3,7 +3,7 @@ use std::path::Path;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use insights_ir::{AnnotationValue, FlowKind, TrackDomain, TrackKind};
+use insights_model::{AnnotationValue, FlowKind, TrackDomain, TrackKind};
 use prost::Message;
 
 use super::*;

@@ -1,17 +1,19 @@
 //! Echo Insights command line. Opening data never runs an embedded command.
-mod report;
-mod tools;
+use insights_cli::{
+    output::{Format, Output},
+    report, tools,
+};
 
 use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use insights_i18n::{Language, set_locale, t, tf};
 use insights_ingest::manifest::{self, ManifestAssetKind};
-use insights_ir::TrackDomain;
+use insights_model::TrackDomain;
 use insights_query::{
     analysis::{DEFAULT_BUDGET_NS, analyze},
     comparison::compare,
 };
-use std::{fs, path::PathBuf, process::ExitCode};
+use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
 #[command(
@@ -139,40 +141,6 @@ impl AnalyzeOptions {
         Ok(DEFAULT_BUDGET_NS)
     }
 }
-#[derive(Clone, Copy, ValueEnum, PartialEq)]
-enum Format {
-    Markdown,
-    Json,
-    Html,
-}
-#[derive(Args)]
-struct Output {
-    #[arg(long, default_value = "markdown")]
-    format: Format,
-    #[arg(long, short)]
-    output: Option<PathBuf>,
-}
-impl Output {
-    fn write(&self, data: &impl serde::Serialize, markdown: impl FnOnce() -> String) -> Result<()> {
-        let text = match self.format {
-            Format::Json => serde_json::to_string_pretty(data)?,
-            Format::Markdown => markdown(),
-            Format::Html => report::page(
-                "Echo Insights",
-                &format!("<pre>{}</pre>", report::escape(&markdown())),
-            ),
-        };
-        self.emit(&text)
-    }
-    fn emit(&self, text: &str) -> Result<()> {
-        if let Some(file) = &self.output {
-            fs::write(file, text)?;
-        } else {
-            println!("{text}");
-        }
-        Ok(())
-    }
-}
 
 // Clap constructs help before returning a parsed Cli. Read --lang early so
 // help output uses the requested locale, leaving validation to clap.
@@ -225,14 +193,14 @@ fn main() -> ExitCode {
 fn run(command: Option<Command>) -> Result<()> {
     let Some(command) = command else {
         #[cfg(feature = "gui")]
-        insights_ui::run(None, None);
+        insights_gui::run(None, None);
         #[cfg(not(feature = "gui"))]
         <Cli as clap::CommandFactory>::command().print_help()?;
         return Ok(());
     };
     match command {
         #[cfg(feature = "gui")]
-        Command::Gui { source, compare } => insights_ui::run(source, compare),
+        Command::Gui { source, compare } => insights_gui::run(source, compare),
         Command::Analyze {
             path,
             options,

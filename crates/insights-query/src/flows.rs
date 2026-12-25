@@ -1,4 +1,4 @@
-use insights_ir::{FlowEdge, FlowKind, TraceSession, TrackId};
+use insights_model::{FlowEdge, FlowKind, TraceSession, TrackId};
 
 /// Returns causal flow edges intersecting `[t_start, t_end]`, capped to `limit` edges.
 pub fn query_visible_flows(

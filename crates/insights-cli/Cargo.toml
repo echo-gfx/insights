@@ -3,6 +3,7 @@ name = "insights-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [[bin]]
 name = "insights"
@@ -10,20 +11,20 @@ path = "src/main.rs"
 
 [features]
 default = ["gui"]
-gui = ["dep:insights-ui"]
-ui-perf = ["gui", "insights-ui/ui-perf"]
-ui-inspector = ["gui", "insights-ui/ui-inspector"]
+gui = ["dep:insights-gui"]
+ui-perf = ["gui", "insights-gui/ui-perf"]
+ui-inspector = ["gui", "insights-gui/ui-inspector"]
 
 [dependencies]
 anyhow.workspace = true
 base64 = "0.22"
 clap.workspace = true
-insights-bridge.workspace = true
+insights-tools.workspace = true
 insights-i18n.workspace = true
 insights-ingest.workspace = true
-insights-ir.workspace = true
+insights-model.workspace = true
 insights-query.workspace = true
-insights-ui = { workspace = true, optional = true }
+insights-gui = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 

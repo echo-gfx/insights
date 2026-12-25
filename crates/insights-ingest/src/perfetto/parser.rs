@@ -1,4 +1,4 @@
-use insights_ir::{
+use insights_model::{
     AnnotationValue, CounterSample, CounterTrack, DeviceInfo, FlowEdge, FlowKind, RawAnnotation,
     RawSlice, SourceFormat, StringId, StringInterner, TraceSession, Track, TrackDomain, TrackId,
     TrackKind,

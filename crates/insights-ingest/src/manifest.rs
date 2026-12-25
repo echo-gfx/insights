@@ -4,13 +4,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use insights_ir::TraceSession;
+use insights_model::TraceSession;
 use serde::{Deserialize, Serialize};
 
 use crate::Ingestor;
 use crate::rdc::{RdcMetadata, scan_path};
 use crate::tabular::Columns;
-pub use insights_ir::CaptureMetadata as ManifestMetadata;
+pub use insights_model::CaptureMetadata as ManifestMetadata;
 
 pub const MANIFEST_FILE_NAME: &str = "insights.manifest.json";
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
@@ -33,7 +33,7 @@ pub struct Binding {
     pub frame_id: Option<u64>,
     pub pass_id: Option<u64>,
     pub checkpoint: Option<String>,
-    pub domain: Option<insights_ir::TrackDomain>,
+    pub domain: Option<insights_model::TrackDomain>,
     pub marker_path: Vec<String>,
     pub occurrence: Option<usize>,
     pub queue: Option<String>,

@@ -1,4 +1,4 @@
-use insights_ir::TrackDomain;
+use insights_model::TrackDomain;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 

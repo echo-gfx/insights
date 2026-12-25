@@ -1,0 +1,394 @@
+//! Discovery and launching of vendor GPU analysis tools.
+
+use std::env;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+
+macro_rules! tools {
+    ($($kind:ident => ($title:literal, $var:literal, [$($name:literal),+], $role:literal)),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum ToolKind { $($kind),+ }
+        impl ToolKind {
+            pub const ALL:&'static [Self]=&[$(Self::$kind),+];
+            pub fn display_name(self)->&'static str{ match self{$(Self::$kind=>$title),+} }
+            pub fn environment_variable(self)->&'static str{ match self{$(Self::$kind=>concat!("INSIGHTS_",$var)),+} }
+            pub fn role(self)->&'static str{match self{$(Self::$kind=>$role),+}}
+            fn executable_names(self)->&'static [&'static str]{
+                match self{$(Self::$kind=>&[$($name,concat!($name,".exe")),+]),+}
+            }
+        }
+    }
+}
+tools! {
+    RenderDoc => ("RenderDoc","QRENDERDOC",["qrenderdoc"],"frame debugger"),
+    RenderDocCmd => ("RenderDoc CLI","RENDERDOCCMD",["renderdoccmd"],"capture"),
+    RadeonGpuProfiler => ("Radeon GPU Profiler","RGP",["RadeonGPUProfiler"],"profile viewer"),
+    RadeonDeveloperPanel => ("Radeon Developer Panel","RDP",["RadeonDeveloperPanel"],"capture control"),
+    Tracy => ("Tracy","TRACY",["tracy-profiler","tracy","Tracy"],"timeline viewer"),
+    TracyCapture => ("Tracy capture","TRACY_CAPTURE",["tracy-capture","TracyCapture"],"capture"),
+    TracyExport => ("Tracy CSV export","TRACY_EXPORT",["tracy-csvexport","TracyCsvExport"],"offline export"),
+    NsightSystems => ("Nsight Systems","NSYS_UI",["nsys-ui"],"timeline viewer"),
+    Nsys => ("Nsight Systems CLI","NSYS",["nsys"],"capture and SQLite export"),
+    NsightGraphics => ("Nsight Graphics","NGFX",["ngfx-ui","nv-nsight-gfx"],"frame debugger"),
+    Pix => ("PIX","PIX",["WinPixGpuCapturerUI","PIX","WinPixUI"],"Windows D3D12 viewer"),
+    PresentMon => ("PresentMon","PRESENTMON",["PresentMon","PresentMon-2.3.1-x64","PresentMon-2.4.0-x64"],"Windows frame pacing"),
+    MangoHud => ("MangoHud","MANGOHUD",["mangohud"],"Linux frame pacing"),
+    Perfetto => ("Perfetto","PERFETTO",["perfetto"],"system tracing"),
+    Unreal => ("Unreal Insights","UNREAL",["UnrealInsights"],"timing viewer"),
+}
+
+fn preference(kind: ToolKind) -> Option<PathBuf> {
+    let base = env::var_os("XDG_CONFIG_HOME")
+        .or_else(|| env::var_os("APPDATA"))
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    Some(
+        base.join("echo-insights")
+            .join("tools")
+            .join(kind.environment_variable()),
+    )
+}
+
+pub fn is_executable(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    }
+}
+
+/// Overrides live in the user's settings directory, never in a trace.
+pub fn set_path(kind: ToolKind, path: Option<&Path>) -> io::Result<()> {
+    let pref =
+        preference(kind).ok_or_else(|| io::Error::other("no user configuration directory"))?;
+    if let Some(exe) = path {
+        if !exe.is_absolute() || !is_executable(exe) {
+            return Err(io::Error::other(
+                "choose an executable with an absolute path",
+            ));
+        }
+        std::fs::create_dir_all(pref.parent().unwrap())?;
+        std::fs::write(
+            pref,
+            exe.to_str()
+                .ok_or_else(|| io::Error::other("path must be UTF-8"))?,
+        )
+    } else if pref.exists() {
+        std::fs::remove_file(pref)
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ToolInstallation {
+    pub kind: ToolKind,
+    pub executable: PathBuf,
+}
+
+pub fn discover(kind: ToolKind) -> Option<ToolInstallation> {
+    let installation = |executable| ToolInstallation { kind, executable };
+    if let Some(path) = env::var_os(kind.environment_variable())
+        .map(PathBuf::from)
+        .or_else(|| {
+            preference(kind)
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(PathBuf::from)
+        })
+    {
+        return (path.is_absolute() && is_executable(&path)).then(|| installation(path));
+    }
+    let mut directories: Vec<_> = env::var_os("PATH")
+        .as_deref()
+        .into_iter()
+        .flat_map(env::split_paths)
+        .filter(|p| p.is_absolute())
+        .collect();
+    if cfg!(windows)
+        && let Some(p) = env::var_os("ProgramFiles")
+    {
+        let root = PathBuf::from(p);
+        for name in [
+            "RenderDoc",
+            "Microsoft PIX",
+            "AMD/RadeonDeveloperToolSuite",
+            "NVIDIA Corporation/Nsight Systems",
+            "NVIDIA Corporation/Nsight Graphics",
+            "PresentMon",
+        ] {
+            let base = root.join(name);
+            directories.push(base.clone());
+            if let Ok(items) = std::fs::read_dir(base) {
+                let mut versions: Vec<_> = items
+                    .flatten()
+                    .map(|v| v.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
+                versions.sort();
+                for v in versions.into_iter().rev() {
+                    directories.push(v.join("Host-Windows-x64"));
+                    directories.push(v.join("host/windows-desktop-nomad-x64"));
+                    directories.push(v);
+                }
+            }
+        }
+    } else {
+        directories.extend(["/usr/bin", "/usr/local/bin", "/opt/renderdoc"].map(PathBuf::from));
+    }
+    directories.into_iter().find_map(|dir| {
+        kind.executable_names()
+            .iter()
+            .map(|v| dir.join(v))
+            .find(|p| is_executable(p))
+            .map(installation)
+    })
+}
+pub fn discover_all() -> Vec<ToolInstallation> {
+    ToolKind::ALL.iter().copied().filter_map(discover).collect()
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Role {
+    Viewer,
+    Collector,
+    Exporter,
+}
+
+impl ToolKind {
+    pub fn group(self) -> Role {
+        match self {
+            Self::TracyExport => Role::Exporter,
+            Self::RenderDocCmd
+            | Self::RadeonDeveloperPanel
+            | Self::TracyCapture
+            | Self::Nsys
+            | Self::PresentMon
+            | Self::MangoHud
+            | Self::Perfetto => Role::Collector,
+            _ => Role::Viewer,
+        }
+    }
+    pub fn supported(self) -> bool {
+        match self {
+            Self::Pix | Self::PresentMon => cfg!(windows),
+            Self::MangoHud => cfg!(target_os = "linux"),
+            _ => true,
+        }
+    }
+    /// Check the real file type. A timing export and its native recording
+    /// can have the same producer but completely different consumers.
+    pub fn viewer(path: &Path) -> Option<Self> {
+        Some(
+            match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+                "rdc" => Self::RenderDoc,
+                "tracy" => Self::Tracy,
+                "rgp" => Self::RadeonGpuProfiler,
+                "wpix" | "pix3" => Self::Pix,
+                "ngfx-capture" | "ngfx-gputrace" | "ngfx-bincap" => Self::NsightGraphics,
+                "nsys-rep" => Self::NsightSystems,
+                "utrace" => Self::Unreal,
+                _ => return None,
+            },
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ToolAction {
+    Locate(u32),
+    Open(ToolKind),
+    InEcho,
+    MissingFile,
+    MissingTool(ToolKind),
+    Unsupported(ToolKind),
+    Attachment,
+}
+
+impl ToolAction {
+    pub fn for_path(path: &Path, tools: &[ToolInstallation], event: Option<u32>) -> Self {
+        if !path.is_file() {
+            return Self::MissingFile;
+        }
+        let Some(kind) = ToolKind::viewer(path) else {
+            return match path
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "csv" | "json" | "gz" | "sqlite" | "sqlite3" | "pftrace" | "perfetto-trace"
+                | "pb" => Self::InEcho,
+                _ => Self::Attachment,
+            };
+        };
+        if !kind.supported() {
+            return Self::Unsupported(kind);
+        }
+        if !tools.iter().any(|t| t.kind == kind) {
+            return Self::MissingTool(kind);
+        }
+        if kind == ToolKind::RenderDoc
+            && let Some(eid) = event.filter(|v| *v > 0)
+        {
+            return Self::Locate(eid);
+        }
+        Self::Open(kind)
+    }
+}
+
+/// Only the bundled script can run. Neither a capture nor its manifest supplies executable code.
+pub struct Launch {
+    child: Option<Child>,
+    receipt: Option<(tempfile::TempDir, u32)>,
+}
+
+impl Launch {
+    /// RenderDoc can prompt for initial settings or a replay device. A timeout
+    /// means the location is unknown. It must not terminate the viewer.
+    pub fn confirmation(&mut self) -> io::Result<Option<u32>> {
+        let Some((dir, event)) = &self.receipt else {
+            return Ok(None);
+        };
+        let start = std::time::Instant::now();
+        loop {
+            match std::fs::read_to_string(dir.path().join("result")) {
+                Ok(text) if text == format!("selected {event}") => return Ok(Some(*event)),
+                Ok(text) => return Err(io::Error::other(text)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            if self.child.as_mut().unwrap().try_wait()?.is_some() {
+                return Err(io::Error::other(
+                    "Viewer exited before confirming the event",
+                ));
+            }
+            if start.elapsed() >= std::time::Duration::from_secs(30) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Event selection not confirmed",
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
+    }
+}
+
+impl Drop for Launch {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            // Reap the viewer without blocking the UI or tying its lifetime to the session.
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+}
+
+pub fn launch(
+    installation: &ToolInstallation,
+    capture_path: &Path,
+    event: Option<u32>,
+) -> io::Result<Launch> {
+    let path = capture_path.canonicalize()?;
+    let kind = installation.kind;
+    if !path.is_file() || ToolKind::viewer(&path) != Some(kind) || !kind.supported() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "File does not match this viewer",
+        ));
+    }
+    let mut command = Command::new(&installation.executable);
+    let receipt = if let Some(id) = event {
+        if kind != ToolKind::RenderDoc || id == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Event navigation unavailable",
+            ));
+        }
+        let dir = tempfile::tempdir()?;
+        let script = dir.path().join("locate.py");
+        std::fs::write(&script, include_str!("../assets/locate.py"))?;
+        command
+            .arg("--ui-python")
+            .arg(script)
+            .env("ECHO_RDC_FILE", &path)
+            .env("ECHO_RDC_EVENT", id.to_string())
+            .env("ECHO_RDC_DIR", dir.path());
+        Some((dir, id))
+    } else {
+        None
+    };
+    let child = command.arg(path).spawn()?;
+    Ok(Launch {
+        child: Some(child),
+        receipt,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_native_recordings_only() {
+        use ToolKind::*;
+        let dir = tempfile::tempdir().unwrap();
+        for (name, expected) in [
+            ("a.RDC", RenderDoc),
+            ("a.rgp", RadeonGpuProfiler),
+            ("a.tracy", Tracy),
+            ("a.nsys-rep", NsightSystems),
+            ("a.ngfx-gputrace", NsightGraphics),
+            ("a.ngfx-bincap", NsightGraphics),
+            ("a.wpIX", Pix),
+            ("a.utrace", Unreal),
+        ] {
+            let path = dir.path().join(name);
+            assert_eq!(ToolKind::viewer(&path), Some(expected));
+            assert_eq!(
+                ToolAction::for_path(&path, &[], None),
+                ToolAction::MissingFile
+            );
+            std::fs::write(&path, []).unwrap();
+            let tools = [ToolInstallation {
+                kind: expected,
+                executable: path.clone(),
+            }];
+            assert_eq!(
+                ToolAction::for_path(&path, &tools, Some(7)),
+                if !expected.supported() {
+                    ToolAction::Unsupported(expected)
+                } else if expected == RenderDoc {
+                    ToolAction::Locate(7)
+                } else {
+                    ToolAction::Open(expected)
+                }
+            );
+        }
+        for name in ["a.sqlite", "a.csv", "a.pftrace", "a.pftrace.gz", "a.rdc.gz"] {
+            assert_eq!(ToolKind::viewer(Path::new(name)), None);
+        }
+        assert_ne!(Perfetto.group(), Role::Viewer);
+    }
+
+    #[test]
+    fn tool_names_are_stable() {
+        assert_eq!(ToolKind::RenderDoc.display_name(), "RenderDoc");
+        assert!(
+            ToolKind::RadeonGpuProfiler
+                .executable_names()
+                .contains(&"RadeonGPUProfiler")
+        );
+    }
+}

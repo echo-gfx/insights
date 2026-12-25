@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use insights_ir::{StringId, TraceSession, Track, TrackDomain};
+use insights_model::{StringId, TraceSession, Track, TrackDomain};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};

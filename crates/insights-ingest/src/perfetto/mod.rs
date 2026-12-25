@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
 
-use insights_ir::{SourceFormat, TraceSession};
+use insights_model::{SourceFormat, TraceSession};
 use prost::Message;
 use prost::bytes::Buf;
 use prost::encoding::{WireType, decode_key, decode_varint, skip_field};

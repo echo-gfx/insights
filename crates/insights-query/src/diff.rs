@@ -1,4 +1,4 @@
-use insights_ir::{TraceSession, TrackDomain};
+use insights_model::{TraceSession, TrackDomain};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
