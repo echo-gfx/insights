@@ -238,7 +238,7 @@
       "toggle_gpui_element_inspector": "Toggle GPUI element inspector",
       "toggle_inspector": "Toggle inspector",
       "toggle_light_dark_theme": "Toggle light / dark theme",
-      "toggle_sidebar": "Toggle sidebar"
+      "toggle_sidebar": "Toggle sidebar labels"
     },
     "common": {
       "auto": "Auto",
@@ -569,7 +569,7 @@
       "searching": "Searching…",
       "toggle_analysis_panels_ctrl_j": "Toggle analysis panels (Ctrl+J)",
       "toggle_inspector_ctrl_i": "Toggle inspector (Ctrl+I)",
-      "toggle_sidebar_ctrl_b": "Toggle sidebar (Ctrl+B)"
+      "toggle_sidebar_ctrl_b": "Toggle sidebar labels (Ctrl+B)"
     },
     "workspace": {
       "base_f_head_f": "Base %{p0}f · %{p1}    Head %{p2}f · %{p3}",
@@ -604,7 +604,7 @@
       "switch_to_light_theme": "Switch to light theme",
       "switch_views_settings": "Switch views · Settings",
       "timeline_ctrl_1": "Timeline (Ctrl+1)",
-      "toggle_sidebar_drawer_inspector": "Toggle sidebar / drawer / inspector",
+      "toggle_sidebar_drawer_inspector": "Sidebar titles / drawer / inspector",
       "tool_scan_complete_detected": "Tool scan complete · %{count} detected",
       "track_column_scroll": "Track column scroll",
       "two_finger_swipe_x": "Two-finger swipe X",

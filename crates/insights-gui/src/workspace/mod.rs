@@ -17,8 +17,11 @@ use std::sync::Arc;
 use crate::actions::*;
 use crate::panels::WorkbenchPanels;
 use crate::session::LoadedSession;
+use crate::style;
 use crate::theme::{UserPreferences, save_preferences};
 use crate::views::{ComparePage, SettingsPage, SettingsSection};
+use gpui_kit::AnimationExt;
+use gpui_kit::base::{Transition, transition};
 use gpui_kit::component::command::CommandState;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::theme::{ActiveTheme, Theme, ThemeMode};
@@ -178,8 +181,8 @@ pub(crate) struct Workspace {
     pub(crate) selection: Option<MarkerKey>,
     /// Specific slice instance metadata when selected from Timeline or focused.
     pub(crate) selected_slice: Option<SelectedSlice>,
-    /// Whether the left Activity Rail is visible.
-    pub(crate) sidebar_visible: bool,
+    /// Show titles alongside the always-visible sidebar icons.
+    sidebar_expanded: bool,
     /// Inline Ctrl+F slice search input state.
     pub(crate) search_input: Entity<InputState>,
     /// Lowercased active slice search query (empty when inactive).
@@ -276,7 +279,7 @@ impl Workspace {
             page,
             selection: None,
             selected_slice: None,
-            sidebar_visible: true,
+            sidebar_expanded: false,
             search_input,
             search_query: String::new(),
             search_matching_ids: Default::default(),
@@ -583,7 +586,7 @@ impl Workspace {
     }
 
     pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_visible = !self.sidebar_visible;
+        self.sidebar_expanded = !self.sidebar_expanded;
         cx.notify();
     }
 
@@ -695,15 +698,24 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let window_width = f32::from(window.viewport_size().width);
-        let content = match self.page {
+        let expansion = transition(
+            "activity-rail-expansion",
+            if self.sidebar_expanded { 1_f32 } else { 0. },
+            Transition::new(theme.motion.duration_normal).easing(theme.motion.easing_move.clone()),
+            window,
+            cx,
+        );
+        let (page_id, content) = match self.page {
             AppPage::Workspace if !self.has_loaded_session => {
-                self.render_welcome(cx).into_any_element()
+                ("welcome-page", self.render_welcome(cx).into_any_element())
             }
-            AppPage::Compare if !self.has_loaded_session || self.comparison.is_none() => {
-                self.compare.clone().into_any_element()
-            }
-            AppPage::Workspace | AppPage::Compare => self.dock_content(window, cx),
-            AppPage::Settings => self.settings.clone().into_any_element(),
+            AppPage::Compare if !self.has_loaded_session || self.comparison.is_none() => (
+                "compare-setup-page",
+                self.compare.clone().into_any_element(),
+            ),
+            AppPage::Workspace => ("timeline-page", self.dock_content(window, cx)),
+            AppPage::Compare => ("compare-page", self.dock_content(window, cx)),
+            AppPage::Settings => ("settings-page", self.settings.clone().into_any_element()),
         };
         div()
             .id("app-shell")
@@ -794,16 +806,17 @@ impl Render for Workspace {
                     .w_full()
                     .flex()
                     .overflow_hidden()
-                    .when(self.sidebar_visible, |this| {
-                        this.child(self.render_activity_rail(cx))
-                    })
+                    .child(self.render_activity_rail(expansion, cx))
                     .child(
                         div()
                             .flex_1()
                             .h_full()
                             .min_w_0()
                             .overflow_hidden()
-                            .child(content),
+                            .child(content)
+                            .with_animation(page_id, style::enter_animation(&theme), |page, t| {
+                                page.opacity(0.5 + 0.5 * t)
+                            }),
                     ),
             )
             .child(self.render_status_bar(window_width, cx))
