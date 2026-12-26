@@ -528,8 +528,8 @@ impl Workspace {
                             }),
                     )
                     .child(
-                        style::floating(Popover::new("shortcuts-popover"), &theme)
-                            .p_2()
+                        Popover::new("shortcuts-popover")
+                            .appearance(false)
                             .anchor(Anchor::BottomRight)
                             .trigger(
                                 Button::new("shortcuts-help-btn")
@@ -540,7 +540,7 @@ impl Workspace {
                             )
                             .content(move |_, _, cx| {
                                 let t = style::ChromeStyle::panel_theme(cx.theme());
-                                div().w(px(320.)).flex().flex_col().gap_2().children(
+                                let content = div().w(px(320.)).flex().flex_col().gap_2().children(
                                     shortcuts_groups.iter().map(|(heading, items)| {
                                         div()
                                             .flex()
@@ -581,6 +581,14 @@ impl Workspace {
                                                     )
                                             }))
                                     }),
+                                );
+                                style::popup(
+                                    style::floating(div(), &t)
+                                        .debug_selector(|| "shortcuts-help".into())
+                                        .p_2()
+                                        .child(content),
+                                    px(10.),
+                                    &t,
                                 )
                             }),
                     ),

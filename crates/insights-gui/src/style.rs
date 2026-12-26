@@ -2,7 +2,8 @@
 //! Data marks, ruler ticks and hit targets in the timeline have their own scale.
 use gpui_kit::component::{Sizable, button::Button, theme::Theme, tooltip::Tooltip};
 use gpui_kit::{
-    AnyElement, Div, ElementId, FontWeight, Hsla, Pixels, SharedString, div, prelude::*, px, rgb,
+    AnimationExt, AnyElement, Div, ElementId, FontWeight, Hsla, Pixels, SharedString, div,
+    prelude::*, px, rgb,
 };
 
 pub(crate) const TEXT: Pixels = px(12.);
@@ -85,6 +86,16 @@ impl ChromeStyle {
 pub(crate) fn enter_animation(theme: &Theme) -> gpui_kit::Animation {
     let easing = theme.motion.easing_enter.clone();
     gpui_kit::Animation::new(theme.motion.duration_normal).with_easing(move |t| easing.sample(t))
+}
+
+pub(crate) fn popup<E: IntoElement + Styled + 'static>(
+    surface: E,
+    from: Pixels,
+    theme: &Theme,
+) -> gpui_kit::AnimationElement<E> {
+    surface.with_animation("popup-enter", enter_animation(theme), move |el, t| {
+        el.relative().top(from * (1. - t)).opacity(t)
+    })
 }
 
 pub(crate) fn button(id: impl Into<ElementId>) -> Button {

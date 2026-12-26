@@ -7,7 +7,7 @@ use gpui_kit::component::{
         PanelEvent, PanelId, PanelInfo, PanelState, panel_handle, register_panel,
     },
 };
-use gpui_kit::{AnyElement, AnyView, EventEmitter, FontWeight, Pixels, SharedString, Size};
+use gpui_kit::{AnyElement, AnyView, EventEmitter, FontWeight, Pixels, Size, relative};
 use insights_i18n::{t, tf, tr};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -34,6 +34,7 @@ struct DockPanel {
     content: AnyView,
     focus: FocusHandle,
     visible: bool,
+    active: bool,
     measured: Rc<Cell<Option<Size<Pixels>>>>,
 }
 impl EventEmitter<PanelEvent> for DockPanel {}
@@ -49,31 +50,54 @@ impl BasePanel for DockPanel {
     fn visible(&self, _: &App) -> bool {
         self.visible
     }
+    fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.active = active;
+        cx.notify();
+    }
     fn closable(&self, _: &App) -> bool {
         !matches!(self.name, "timeline" | "comparison")
     }
 }
 impl Panel for DockPanel {
-    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn title(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = style::ChromeStyle::new(cx.theme());
+        let motion = &cx.theme().motion;
+        let t = transition(
+            (self.name, "selection"),
+            if self.active { 1_f32 } else { 0. },
+            Transition::new(motion.duration_normal).easing(motion.easing_move.clone()),
+            window,
+            cx,
+        );
         div()
+            .relative()
             .text_size(px(12.))
-            .text_color(cx.theme().foreground)
+            .text_color(colors.secondary.blend(colors.accent.opacity(t)))
             .font_weight(FontWeight::MEDIUM)
             .child(tr(self.title))
-    }
-    fn tab_name(&self, _: &App) -> Option<SharedString> {
-        Some(tr(self.title).into())
+            .child(
+                div()
+                    .debug_selector(|| format!("{}-indicator", self.name))
+                    .absolute()
+                    .bottom(px(-2.))
+                    .left(relative((1. - t) / 2.))
+                    .w(relative(t))
+                    .h(px(2.))
+                    .rounded_full()
+                    .bg(colors.accent.opacity(t)),
+            )
     }
     fn inner_padding(&self, _: &App) -> bool {
         false
     }
 }
 impl Render for DockPanel {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let measured = self.measured.clone();
         let content = self.content.entity_id();
         div()
             .track_focus(&self.focus)
+            .debug_selector(|| format!("{}-panel", self.name))
             .size_full()
             .overflow_hidden()
             .on_children_prepainted(move |bounds, window, _| {
@@ -83,6 +107,12 @@ impl Render for DockPanel {
                 }
             })
             .child(self.content.clone())
+            .with_animation(self.name, style::enter_animation(cx.theme()), |panel, t| {
+                panel
+                    .relative()
+                    .top(px(8. * (1. - t)))
+                    .opacity(0.25 + 0.75 * t)
+            })
     }
 }
 
@@ -175,6 +205,7 @@ impl ModeLayout {
                     content,
                     focus: cx.focus_handle(),
                     visible: true,
+                    active: false,
                     measured: Default::default(),
                 });
                 let weak = panel.downgrade();
