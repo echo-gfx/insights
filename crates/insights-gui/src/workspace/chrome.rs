@@ -360,9 +360,7 @@ impl Workspace {
         let active_load = self
             .active_load()
             .map(|(side, label)| (side, label.to_owned()));
-        let busy = active_load.is_some()
-            || self.downloading_tp
-            || (compare && (self.pair.loading || self.pair.locating));
+        let busy = self.is_busy();
         let context_text = if let Some(msg) = self
             .status_message
             .clone()

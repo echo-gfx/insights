@@ -239,6 +239,15 @@ impl Workspace {
             .find_map(|(side, load)| load.as_ref().map(|active| (side, active.label.as_str())))
     }
 
+    /// Whether any session load, trace-processor download or comparison work is
+    /// in flight. Pair work counts only while the Compare page is on screen,
+    /// matching what the status bar reports.
+    pub(super) fn is_busy(&self) -> bool {
+        self.active_load().is_some()
+            || self.downloading_tp
+            || (self.page == AppPage::Compare && (self.pair.loading || self.pair.locating))
+    }
+
     pub(crate) fn cancel_load(&mut self, side: usize, cx: &mut Context<Self>) {
         if side < self.active_loads.len() && self.active_loads[side].take().is_some() {
             self.load_generation[side] += 1;
