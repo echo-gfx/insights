@@ -7,6 +7,7 @@ pub mod manifest;
 pub mod perfetto;
 pub mod rdc;
 pub mod sqlite;
+#[cfg(feature = "synthetic")]
 pub mod synthetic;
 pub mod tabular;
 mod vendor_cli;
@@ -14,15 +15,9 @@ mod vendor_cli;
 use insights_model::{SourceFormat, TraceSession};
 use std::path::Path;
 
-/// A trace source that can be converted into the shared intermediate representation.
-pub trait Ingestor {
-    fn can_ingest(&self, path: &Path) -> bool;
-    fn ingest(&self, path: &Path) -> anyhow::Result<TraceSession>;
-}
-
 use anyhow::{Context, bail};
 pub use manifest::SUPPORTED_TRACE_EXTENSIONS;
-use manifest::{ManifestAssetKind as Kind, ManifestIngestor, SessionBundle};
+use manifest::{ManifestAssetKind as Kind, SessionBundle};
 use std::io::{BufRead, BufReader, Read};
 use tabular::Columns;
 
@@ -66,8 +61,7 @@ fn open_with(path: &Path, reader: Reader<'_>) -> anyhow::Result<SessionBundle> {
         return manifest::assemble_with(&file, manifest, reader);
     }
     let kind = Kind::from_path(path);
-    if ManifestIngestor.can_ingest(path)
-        || (kind == Kind::ChromeTrace && looks_like_manifest(path)?)
+    if manifest::is_manifest_name(path) || (kind == Kind::ChromeTrace && looks_like_manifest(path)?)
     {
         return manifest::assemble_with(path, manifest::load(path)?, reader);
     }

@@ -12,7 +12,7 @@ rustc-hash.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
-insights-ingest.workspace = true
+insights-ingest = { workspace = true, features = ["synthetic"] }
 criterion = "0.8"
 
 [lints]

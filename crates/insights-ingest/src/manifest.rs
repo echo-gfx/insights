@@ -7,7 +7,6 @@ use anyhow::{Context, bail};
 use insights_model::TraceSession;
 use serde::{Deserialize, Serialize};
 
-use crate::Ingestor;
 use crate::rdc::{RdcMetadata, scan_path};
 use crate::tabular::Columns;
 pub use insights_model::CaptureMetadata as ManifestMetadata;
@@ -413,22 +412,14 @@ pub fn merge_metadata(
     Ok(())
 }
 
-pub struct ManifestIngestor;
-
-impl Ingestor for ManifestIngestor {
-    fn can_ingest(&self, path: &Path) -> bool {
-        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
-            return false;
-        };
-        let lower = file_name.to_ascii_lowercase();
-        lower == MANIFEST_FILE_NAME
-            || lower.ends_with(".manifest.json")
-            || lower.ends_with(".insights.json")
-    }
-
-    fn ingest(&self, path: &Path) -> anyhow::Result<TraceSession> {
-        Ok(load_bundle(path)?.session)
-    }
+pub(crate) fn is_manifest_name(path: &Path) -> bool {
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let lower = file_name.to_ascii_lowercase();
+    lower == MANIFEST_FILE_NAME
+        || lower.ends_with(".manifest.json")
+        || lower.ends_with(".insights.json")
 }
 
 /// Enumerate direct children only. Never execute files from an imported directory.
@@ -445,7 +436,7 @@ pub fn discover_directory(
         let path = PathBuf::from(entry.file_name());
         let kind = ManifestAssetKind::from_path(&path);
         if kind == ManifestAssetKind::Attachment
-            || ManifestIngestor.can_ingest(&path)
+            || is_manifest_name(&path)
             || matches!(
                 path.to_str(),
                 Some("summary.json" | "analysis.json" | "comparison.json")
@@ -648,11 +639,11 @@ mod tests {
     }
 
     #[test]
-    fn manifest_ingestor_rejects_arbitrary_json_files() {
-        assert!(ManifestIngestor.can_ingest(Path::new("insights.manifest.json")));
-        assert!(ManifestIngestor.can_ingest(Path::new("scene.insights.json")));
-        assert!(!ManifestIngestor.can_ingest(Path::new("package.json")));
-        assert!(!ManifestIngestor.can_ingest(Path::new("themes/echo.json")));
+    fn manifest_name_check_rejects_arbitrary_json_files() {
+        assert!(is_manifest_name(Path::new("insights.manifest.json")));
+        assert!(is_manifest_name(Path::new("scene.insights.json")));
+        assert!(!is_manifest_name(Path::new("package.json")));
+        assert!(!is_manifest_name(Path::new("themes/echo.json")));
     }
 
     #[test]

@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+# Dev-only fixture generator used by benches, examples, and tests.
+[features]
+synthetic = []
+
 [dependencies]
 anyhow.workspace = true
 csv = "1.4"

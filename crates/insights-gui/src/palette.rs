@@ -23,7 +23,10 @@ pub(crate) fn domain_ink(theme: &Theme, domain: TrackDomain) -> Hsla {
 }
 
 pub(crate) fn name_color_index(name: &str) -> u8 {
-    (xxhash_rust::xxh3::xxh3_64(name.as_bytes()) % 8) as u8
+    use std::hash::Hasher;
+    let mut hasher = rustc_hash::FxHasher::default();
+    hasher.write(name.as_bytes());
+    (hasher.finish() % 8) as u8
 }
 
 pub(crate) struct TimelinePalette {

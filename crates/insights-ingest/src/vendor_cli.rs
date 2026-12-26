@@ -755,26 +755,32 @@ pub(crate) fn parse_pix_event_list_csv(path: &Path) -> Result<TraceSession> {
     let norm: Vec<String> = headers.iter().map(tabular::key).collect();
 
     let name_col = tabular::column(&norm, &["Name", "Event", "Event Name", "EventName", "Call"]);
-    let dur_col = tabular::column(&norm, &[
-        "Duration (ns)",
-        "Duration (us)",
-        "Duration (ms)",
-        "Execution Duration (ns)",
-        "Execution Duration",
-        "GPU Duration (ns)",
-        "GPU Duration",
-        "Duration",
-        "Time (ns)",
-        "Time (ms)",
-    ])
+    let dur_col = tabular::column(
+        &norm,
+        &[
+            "Duration (ns)",
+            "Duration (us)",
+            "Duration (ms)",
+            "Execution Duration (ns)",
+            "Execution Duration",
+            "GPU Duration (ns)",
+            "GPU Duration",
+            "Duration",
+            "Time (ns)",
+            "Time (ms)",
+        ],
+    )
     .context("PIX event list CSV missing a Duration column")?;
-    let start_col = tabular::column(&norm, &[
-        "Start Time (ns)",
-        "Start Time",
-        "StartTime",
-        "BeginTimestamp",
-        "Timestamp",
-    ]);
+    let start_col = tabular::column(
+        &norm,
+        &[
+            "Start Time (ns)",
+            "Start Time",
+            "StartTime",
+            "BeginTimestamp",
+            "Timestamp",
+        ],
+    );
     let queue_col = tabular::column(&norm, &["Queue", "Command Queue", "CommandQueue", "Track"]);
     let eid_col = tabular::column(&norm, &["Event ID", "EventID", "EID", "ID"]);
 
