@@ -457,7 +457,9 @@ impl Workspace {
                         )
                     })
                     .when(
-                        self.pending_tp_retry.is_some() && !self.downloading_tp,
+                        self.pending_tp_retry.is_some()
+                            && self.tool_action.is_none()
+                            && !self.downloads.is_empty(),
                         |this| {
                             this.child(
                                 Button::new("download-trace-processor-btn")
@@ -465,7 +467,16 @@ impl Workspace {
                                     .xsmall()
                                     .label(t!("ui.load.download_trace_processor"))
                                     .on_click(cx.listener(|ws, _, _, cx| {
-                                        ws.download_trace_processor(cx);
+                                        if let Some(status) = ws.downloads.iter().find(|s| {
+                                            s.package.kind
+                                                == insights_tools::ToolKind::TraceProcessor
+                                        }) {
+                                            ws.manage_tool(
+                                                status.package,
+                                                super::ToolAction::Download,
+                                                cx,
+                                            );
+                                        }
                                     })),
                             )
                         },

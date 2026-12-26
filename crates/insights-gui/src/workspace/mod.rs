@@ -37,7 +37,7 @@ use insights_tools::{ToolInstallation, ToolKind, discover_all};
 use crate::panels::{SummaryPanel, TimelinePanel};
 use crate::views::CompareInspector;
 use docking::Layouts;
-pub(crate) use load::{ActiveLoad, GpuGaps, SessionSlot};
+pub(crate) use load::{ActiveLoad, GpuGaps, SessionSlot, ToolAction};
 use pair::PairState;
 
 /// Loads the initial sessions (or empty Welcome state when `source` is `None`)
@@ -194,7 +194,8 @@ pub(crate) struct Workspace {
     _subscriptions: Vec<Subscription>,
     pub(crate) status_message: Option<String>,
     pub(crate) pending_tp_retry: Option<(load::LoadTarget, PathBuf, bool)>,
-    pub(crate) downloading_tp: bool,
+    pub(crate) downloads: Vec<insights_tools::downloads::DownloadStatus>,
+    pub(crate) tool_action: Option<(ToolKind, ToolAction)>,
     pub(crate) cache_stats: insights_tools::cache::CacheStats,
     compare: Entity<ComparePage>,
     settings: Entity<SettingsPage>,
@@ -287,7 +288,8 @@ impl Workspace {
             _subscriptions: vec![search_sub],
             status_message: None,
             pending_tp_retry: None,
-            downloading_tp: false,
+            downloads: insights_tools::downloads::scan(),
+            tool_action: None,
             cache_stats: insights_tools::cache::decode_cache_stats(),
             compare: cx.new(|cx| ComparePage::new(workspace.clone(), window, cx)),
             settings: cx.new(|cx| SettingsPage::new(workspace, cx)),
@@ -620,6 +622,7 @@ impl Workspace {
         let tools = discover_all();
         let count = tools.len();
         self.bridge_tools = std::rc::Rc::new(tools);
+        self.downloads = insights_tools::downloads::scan();
         self.cache_stats = insights_tools::cache::decode_cache_stats();
         self.status_message = Some(tf!(
             "ui.workspace.tool_scan_complete_detected",

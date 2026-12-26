@@ -55,8 +55,13 @@ Under **Settings → External tools**, click **Choose…** to set an executable 
 
 1. Environment variable (see [CLI Reference](cli.md#environment-variables))
 2. Saved Settings path
-3. `PATH`
-4. Standard install directories
+3. Downloads in `bin/` beside the running application, then the CLI's Trace Processor cache
+4. `PATH`
+5. Standard install directories
+
+**Settings → Downloads & cache** downloads pinned releases over HTTPS and verifies SHA-256 before installation. Windows x64 supports Perfetto Trace Processor, PresentMon and Tracy (viewer, capture and CSV export). Each package has a separate directory inside `bin/`, including in portable builds. Installing under Program Files may prompt for administrator approval.
+
+Each **System PATH** switch on Windows adds only that package directory for all users. Only enable it in a trusted location protected against changes by other users. Open a new terminal after changing PATH. Switching off removes only the entry Echo Insights added and keeps the downloaded files. Existing PATH entries are read-only. Turn switches off before moving or deleting a portable copy.
 
 Run `insights doctor` to inspect resolved paths, environment variables, and built-in reader support. Detection only confirms that an executable exists at that path.
 

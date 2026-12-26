@@ -17,7 +17,7 @@ use insights_tools::{Role, ToolKind};
 use crate::{
     style::{self, ChromeStyle, DETAIL, GROUP_GAP, INSET, ROW, TEXT},
     theme::{ALLOWED_TARGET_FPS, TimeUnit, UserPreferences},
-    workspace::Workspace,
+    workspace::{ToolAction, Workspace},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -494,12 +494,7 @@ impl SettingsPage {
         ws: &Workspace,
         compact: bool,
     ) -> impl IntoElement {
-        let download_ws = self.workspace.clone();
         let clear_ws = self.workspace.clone();
-        let tp_detected = ws
-            .bridge_tools
-            .iter()
-            .any(|t| t.kind == ToolKind::TraceProcessor);
         let cache = &ws.cache_stats;
         let cache_mb = format!("{:.2}", cache.bytes as f64 / (1024.0 * 1024.0));
         let row = || {
@@ -512,11 +507,82 @@ impl SettingsPage {
                 .border_color(theme.table_row_border)
         };
         let label = || div().w(label_width(compact)).flex_shrink_0();
-        let tp_label = if ws.downloading_tp {
-            t!("ui.settings.downloading")
-        } else {
-            t!("ui.settings.download")
-        };
+        let busy = ws.tool_action.is_some();
+        let packages = ws.downloads.iter().enumerate().map(|(idx, status)| {
+            let package = status.package;
+            let name = package.kind.display_name();
+            let download_ws = self.workspace.clone();
+            let button = if ws.tool_action == Some((package.kind, ToolAction::Download)) {
+                t!("ui.settings.downloading")
+            } else if status.installed {
+                t!("ui.settings.redownload")
+            } else {
+                t!("ui.settings.download")
+            };
+            let row = row()
+                .child(
+                    label()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_size(DETAIL)
+                        .text_color(theme.muted_foreground)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(format!("{}  ·  bin/{}", package.version, package.folder)),
+                )
+                .child(
+                    style::button(("settings-download", idx))
+                        .secondary()
+                        .disabled(busy)
+                        .tooltip(package.url)
+                        .accessibility_label(format!("{button} {name}"))
+                        .label(button)
+                        .on_click(move |_, _, cx| {
+                            let _ = download_ws.update(cx, |ws, cx| {
+                                ws.manage_tool(package, ToolAction::Download, cx)
+                            });
+                        }),
+                );
+            #[cfg(windows)]
+            let row = {
+                use gpui_kit::component::switch::Switch;
+                use insights_tools::downloads::PathState;
+                let path_ws = self.workspace.clone();
+                let label = match status.path {
+                    PathState::Preexisting => t!("ui.settings.path_existing"),
+                    PathState::Unavailable => t!("ui.settings.path_unavailable"),
+                    _ => t!("ui.settings.system_path"),
+                };
+                row.child(
+                    Switch::new(("settings-path", idx))
+                        .xsmall()
+                        .checked(matches!(
+                            status.path,
+                            PathState::On | PathState::Preexisting
+                        ))
+                        .disabled(
+                            busy || !(status.path == PathState::On
+                                || (status.path == PathState::Off && status.installed)),
+                        )
+                        .label(label)
+                        .accessibility_label(format!("{name} {label}"))
+                        .on_change(move |&enable, _, cx| {
+                            let _ = path_ws.update(cx, |ws, cx| {
+                                ws.manage_tool(package, ToolAction::SystemPath(enable), cx)
+                            });
+                        }),
+                )
+            };
+            row
+        });
 
         div()
             .id("settings-storage")
@@ -533,47 +599,16 @@ impl SettingsPage {
                         t!("ui.settings.storage_and_downloads"),
                     )),
             )
-            .child(
-                row()
-                    .child(
-                        label()
-                            .whitespace_nowrap()
-                            .child(ToolKind::TraceProcessor.display_name()),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .text_size(DETAIL)
-                            .text_color(theme.muted_foreground)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(tf!(
-                                "ui.settings.trace_processor_download_desc",
-                                version = insights_tools::trace_processor::TRACE_PROCESSOR_VERSION
-                            )),
-                    )
-                    .child(
-                        style::button("settings-download-tp")
-                            .secondary()
-                            .disabled(
-                                ws.downloading_tp
-                                    || tp_detected
-                                    || insights_tools::trace_processor::current_prebuilt()
-                                        .is_none(),
-                            )
-                            .label(if tp_detected {
-                                t!("ui.settings.detected")
-                            } else {
-                                tp_label
-                            })
-                            .on_click(move |_, _, cx| {
-                                let _ = download_ws
-                                    .update(cx, |ws, cx| ws.download_trace_processor(cx));
-                            }),
-                    ),
-            )
+            .when(cfg!(windows) && !ws.downloads.is_empty(), |section| {
+                section.child(
+                    div()
+                        .py_1()
+                        .text_size(DETAIL)
+                        .text_color(theme.muted_foreground)
+                        .child(t!("ui.settings.path_hint")),
+                )
+            })
+            .children(packages)
             .child(
                 row()
                     .child(

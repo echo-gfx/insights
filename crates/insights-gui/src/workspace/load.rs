@@ -14,7 +14,14 @@ use insights_model::{SourceFormat, TraceSession, TrackId};
 use insights_query::{
     GpuBubble, GpuBubbleReport, MarkerSummary, detect_gpu_bubbles, summarize_markers,
 };
-use insights_tools::process::CancelToken;
+use insights_tools::{ToolKind, downloads::Package, process::CancelToken};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolAction {
+    Download,
+    #[cfg(windows)]
+    SystemPath(bool),
+}
 
 /// Owned in-flight load for one workspace slot (single-flight per side).
 ///
@@ -410,46 +417,54 @@ impl Workspace {
         self.swap_pair(cx);
         self.status_message = Some(t!("ui.load.swapped_base_and_head").into());
     }
-    pub(crate) fn download_trace_processor(&mut self, cx: &mut Context<Self>) {
-        if self.downloading_tp {
+    pub(crate) fn manage_tool(
+        &mut self,
+        package: Package,
+        action: ToolAction,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tool_action.is_some() {
             return;
         }
-        self.downloading_tp = true;
-        self.status_message = Some(tf!(
-            "ui.load.downloading_trace_processor",
-            version = insights_tools::trace_processor::TRACE_PROCESSOR_VERSION
-        ));
+        let kind = package.kind;
+        let name = kind.display_name();
+        self.tool_action = Some((kind, action));
+        self.status_message = Some(match action {
+            ToolAction::Download => tf!(
+                "ui.load.downloading_tool",
+                name = name,
+                version = package.version
+            ),
+            #[cfg(windows)]
+            ToolAction::SystemPath(_) => tf!("ui.load.updating_path", name = name),
+        });
         App::notify(cx, self.settings.entity_id());
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { insights_tools::trace_processor::download_prebuilt() });
+        let task = cx.background_executor().spawn(async move {
+            match action {
+                ToolAction::Download => package.download().map(Some),
+                #[cfg(windows)]
+                ToolAction::SystemPath(enable) => package.set_system_path(enable).map(|_| None),
+            }
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |ws, cx| {
-                ws.downloading_tp = false;
-                match result {
-                    Ok(installed) => {
-                        ws.rescan_bridge_tools(cx);
-                        // Re-check live pending_tp_retry so opening another trace mid-download is never clobbered.
-                        if let Some((target, path, no_cache)) = ws.pending_tp_retry.take() {
+                ws.tool_action = None;
+                ws.rescan_bridge_tools(cx);
+                ws.status_message = Some(match result {
+                    Ok(Some(dir)) => {
+                        if kind == ToolKind::TraceProcessor
+                            && let Some((target, path, no_cache)) = ws.pending_tp_retry.take()
+                        {
                             ws.start_load(target, Some(path), no_cache, cx);
-                        } else {
-                            ws.status_message = Some(tf!(
-                                "ui.load.downloaded_trace_processor",
-                                path = installed.display()
-                            ));
-                            App::notify(cx, ws.settings.entity_id());
-                            cx.notify();
+                            return;
                         }
+                        tf!("ui.load.downloaded_tool", name = name, path = dir.display())
                     }
-                    Err(err) => {
-                        ws.status_message =
-                            Some(tf!("ui.load.failed_download_trace_processor", err = err));
-                        App::notify(cx, ws.settings.entity_id());
-                        cx.notify();
-                    }
-                }
+                    Ok(None) => tf!("ui.load.updated_path", name = name),
+                    Err(err) => tf!("ui.load.tool_action_failed", name = name, err = err),
+                });
             });
         })
         .detach();

@@ -1,6 +1,7 @@
 //! Discovery and launching of vendor GPU analysis tools.
 
 pub mod cache;
+pub mod downloads;
 pub mod paths;
 pub mod process;
 pub mod trace_processor;
@@ -119,8 +120,10 @@ pub fn discover(kind: ToolKind) -> Option<ToolInstallation> {
     if kind == ToolKind::RenderDocPython {
         return None;
     }
-    // Prefer Echo Insights' SHA-256 verified pinned `trace_processor_shell` over unverified
-    // or older system binaries on PATH, while still falling back to PATH when not downloaded.
+    if let Some(path) = downloads::installed(kind) {
+        return Some(installation(path));
+    }
+    // Keep the CLI's per-user Trace Processor cache as a fallback.
     if kind == ToolKind::TraceProcessor
         && let Some(managed) = trace_processor::discover_managed_binary()
     {

@@ -16,7 +16,7 @@ use crate::{ToolKind, cache_dir, discover, is_executable};
 /// Pinned official Perfetto Trace Processor release version.
 pub const TRACE_PROCESSOR_VERSION: &str = "v60.0";
 
-const DOWNLOAD_TIMEOUT_SECS: u64 = 180;
+const DOWNLOAD_TIMEOUT_SECS: u64 = 300;
 
 /// Official prebuilt release metadata for a single host platform/architecture.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -145,7 +145,7 @@ pub(crate) fn discover_managed_binary() -> Option<PathBuf> {
 
 /// Discover an installed `trace_processor_shell` binary in trusted locations:
 /// 1. `INSIGHTS_TRACE_PROCESSOR` env var or saved Settings override.
-/// 2. Echo Insights' SHA-256 verified managed cache (`cache_dir()/tools/trace_processor_shell-*`).
+/// 2. Desktop download in `bin/perfetto`, then the CLI's managed cache.
 /// 3. `PATH` / standard system install directories.
 pub fn discover_binary() -> Option<PathBuf> {
     discover(ToolKind::TraceProcessor).map(|inst| inst.executable)
@@ -180,20 +180,25 @@ pub fn download_prebuilt() -> io::Result<PathBuf> {
 
     let temp_dir = tempfile::tempdir_in(parent)?;
     let staged = temp_dir.path().join(spec.file_name);
+    fetch(spec.url, &staged)?;
+    verify_and_install_staged(&staged, &dest, spec.sha256)?;
+    Ok(dest)
+}
 
+pub(crate) fn fetch(url: &str, staged: &Path) -> io::Result<()> {
     let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
     let mut cmd = Command::new(curl);
-    cmd.args(["-fsSL", "--retry", "2", "-o"])
-        .arg(&staged)
-        .arg(spec.url);
+    cmd.args(["-q", "-fsSL", "--proto", "=https", "--retry", "2", "-o"])
+        .arg(staged)
+        .arg(url);
 
     let out = run_with_timeout(&mut cmd, Duration::from_secs(DOWNLOAD_TIMEOUT_SECS))
-        .map_err(|e| io::Error::other(format!("failed to download {}: {e}", spec.url)))?;
+        .map_err(|e| io::Error::other(format!("failed to download {url}: {e}")))?;
     if !out.status.success() {
         let stderr = out.stderr_lossy();
         return Err(io::Error::other(format!(
             "downloading {} failed ({}): {}",
-            spec.url,
+            url,
             out.status,
             if stderr.is_empty() {
                 "curl exited with error"
@@ -203,8 +208,7 @@ pub fn download_prebuilt() -> io::Result<PathBuf> {
         )));
     }
 
-    verify_and_install_staged(&staged, &dest, spec.sha256)?;
-    Ok(dest)
+    Ok(())
 }
 
 /// Verify `staged`'s SHA-256 against `expected_sha256`, mark executable on Unix, and atomically move to `dest`.

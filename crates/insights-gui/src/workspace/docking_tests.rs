@@ -308,6 +308,47 @@ fn settings_fit_minimum_window_and_apply_preferences(cx: &mut TestAppContext) {
     });
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[gpui_kit::test]
+fn settings_path_switches_allow_undo_even_when_the_file_is_gone(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    use insights_tools::downloads::PathState;
+    let (ws, mut cx) = mount(cx, false);
+    cx.simulate_resize(size(px(720.), px(460.)));
+    cx.simulate_keystrokes("ctrl-,");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.settings
+                .read(cx)
+                .scroll_handle()
+                .scroll_to_top_of_item(2);
+            for (item, state) in
+                ws.downloads
+                    .iter_mut()
+                    .zip([PathState::Off, PathState::On, PathState::Preexisting])
+            {
+                item.installed = false;
+                item.path = state;
+            }
+            App::notify(cx, ws.settings.entity_id());
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        for (idx, (checked, disabled)) in [(false, true), (true, false), (true, true)]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(window.find(("settings-download", idx)).visible());
+            let switch = window.find(("settings-path", idx));
+            assert!(switch.visible());
+            assert_eq!(switch.checked(), Some(checked));
+            assert_eq!(switch.disabled() == Some(true), disabled);
+        }
+    });
+}
+
 #[gpui_kit::test]
 fn settings_tool_links_scroll_once_and_follow_keyboard_focus(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;

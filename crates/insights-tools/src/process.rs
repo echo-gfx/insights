@@ -404,6 +404,7 @@ pub fn run_with_output_file(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
 
     #[cfg(unix)]
