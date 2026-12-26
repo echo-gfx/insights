@@ -22,25 +22,24 @@ use crate::views::SettingsSection;
 use super::{AppPage, Workspace};
 
 impl Workspace {
-    pub(super) fn render_activity_rail(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_activity_rail(&self, expansion: f32, cx: &mut Context<Self>) -> Div {
         let colors = style::ChromeStyle::new(cx.theme());
-        let item = |id: &'static str, page: Option<AppPage>, icon, label: &'static str| {
+        let width = style::RAIL_WIDTH + (style::SIDEBAR_WIDTH - style::RAIL_WIDTH) * expansion;
+        let item = |id: &'static str,
+                    page: Option<AppPage>,
+                    icon,
+                    title: &'static str,
+                    hint: &'static str| {
             let active = page == Some(self.page);
             let marked = page == Some(AppPage::Compare) && self.comparison.is_some();
             let icon = div()
+                .debug_selector(|| format!("{id}-icon"))
                 .relative()
                 .flex()
                 .items_center()
                 .justify_center()
                 .size(px(32.))
-                .rounded(style::SURFACE_RADIUS)
-                .text_color(colors.secondary)
-                .when(active, |el| {
-                    el.bg(colors.selected).text_color(colors.accent)
-                })
-                .when(!active, |el| {
-                    el.group_hover(id, |s| s.bg(colors.hover).text_color(colors.text))
-                })
+                .flex_shrink_0()
                 .child(Icon::new(icon).size(px(18.)))
                 .when(marked, |el| {
                     el.child(
@@ -57,7 +56,7 @@ impl Workspace {
                 .group(id)
                 .relative()
                 .flex_shrink_0()
-                .w(style::RAIL_WIDTH)
+                .w(width)
                 .h(px(40.))
                 .child(
                     Button::new(id)
@@ -66,9 +65,38 @@ impl Workspace {
                         .p_0()
                         .bg(gpui_kit::transparent_black())
                         .when(page.is_some(), |button| button.aria_selected(active))
-                        .accessibility_label(label)
-                        .tooltip(label)
-                        .child(icon)
+                        .accessibility_label(hint)
+                        .tooltip(hint)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .w(width - px(12.))
+                                .overflow_hidden()
+                                .rounded(style::SURFACE_RADIUS)
+                                .text_color(colors.secondary)
+                                .when(active, |el| {
+                                    el.bg(colors.selected).text_color(colors.accent)
+                                })
+                                .when(!active, |el| {
+                                    el.group_hover(id, |s| {
+                                        s.bg(colors.hover).text_color(colors.text)
+                                    })
+                                })
+                                .child(icon)
+                                .when(expansion > 0., |el| {
+                                    el.child(
+                                        div()
+                                            .debug_selector(|| format!("{id}-title"))
+                                            .flex_shrink_0()
+                                            .ml_1()
+                                            .whitespace_nowrap()
+                                            .text_size(style::TEXT)
+                                            .opacity(expansion)
+                                            .child(title),
+                                    )
+                                }),
+                        )
                         .on_click(cx.listener(move |ws, _, window, cx| match page {
                             Some(AppPage::Settings) => {
                                 ws.open_settings(SettingsSection::Preferences, window, cx)
@@ -96,7 +124,7 @@ impl Workspace {
         let dark = cx.theme().is_dark();
         div()
             .relative()
-            .w(style::RAIL_WIDTH)
+            .w(width)
             .h_full()
             .flex_shrink_0()
             .flex()
@@ -119,12 +147,14 @@ impl Workspace {
                 "rail-timeline",
                 Some(AppPage::Workspace),
                 IconName::SquareActivity,
+                t!("ui.common.timeline"),
                 t!("ui.workspace.timeline_ctrl_1"),
             ))
             .child(item(
                 "rail-compare",
                 Some(AppPage::Compare),
                 IconName::GitCompare,
+                tr("Compare"),
                 t!("ui.workspace.compare_ctrl_2"),
             ))
             .child(div().flex_1())
@@ -132,6 +162,7 @@ impl Workspace {
                 "toggle-theme-btn",
                 None,
                 if dark { IconName::Sun } else { IconName::Moon },
+                t!("ui.settings.theme"),
                 if dark {
                     t!("ui.workspace.switch_to_light_theme")
                 } else {
@@ -142,6 +173,7 @@ impl Workspace {
                 "rail-settings",
                 Some(AppPage::Settings),
                 IconName::Settings,
+                t!("ui.common.settings"),
                 t!("ui.workspace.settings_ctrl"),
             ))
     }

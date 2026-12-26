@@ -238,7 +238,7 @@
       "toggle_gpui_element_inspector": "切换 GPUI 元素检查器",
       "toggle_inspector": "切换检查器",
       "toggle_light_dark_theme": "切换浅色 / 深色主题",
-      "toggle_sidebar": "切换侧栏"
+      "toggle_sidebar": "显示或隐藏侧栏标题"
     },
     "common": {
       "auto": "自动",
@@ -569,7 +569,7 @@
       "searching": "正在搜索…",
       "toggle_analysis_panels_ctrl_j": "切换分析面板 (Ctrl+J)",
       "toggle_inspector_ctrl_i": "切换检查器 (Ctrl+I)",
-      "toggle_sidebar_ctrl_b": "切换侧栏 (Ctrl+B)"
+      "toggle_sidebar_ctrl_b": "显示或隐藏侧栏标题 (Ctrl+B)"
     },
     "workspace": {
       "base_f_head_f": "基准 %{p0} 帧 · %{p1}    对比 %{p2} 帧 · %{p3}",
@@ -604,7 +604,7 @@
       "switch_to_light_theme": "切换至浅色主题",
       "switch_views_settings": "切换视图 · 设置",
       "timeline_ctrl_1": "时间线 (Ctrl+1)",
-      "toggle_sidebar_drawer_inspector": "切换侧栏 / 分析区 / 检查器",
+      "toggle_sidebar_drawer_inspector": "侧栏标题 / 分析区 / 检查器",
       "tool_scan_complete_detected": "扫描完成 · 检测到 %{count} 个工具",
       "track_column_scroll": "在轨道列滚动",
       "two_finger_swipe_x": "双指横滑",

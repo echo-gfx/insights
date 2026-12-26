@@ -123,7 +123,7 @@ fn advance_frame(cx: &mut VisualTestContext, millis: u64) {
 }
 
 #[gpui_kit::test]
-fn sidebar_slides_reversibly_and_respects_reduced_motion(cx: &mut TestAppContext) {
+fn sidebar_expands_reversibly_and_respects_reduced_motion(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
     let (_, mut cx) = mount(cx, false);
     let rail_right = |cx: &mut VisualTestContext| {
@@ -134,7 +134,7 @@ fn sidebar_slides_reversibly_and_respects_reduced_motion(cx: &mut TestAppContext
     advance_frame(&mut cx, 60);
     let partial = rail_right(&mut cx);
     assert!(
-        partial > px(0.) && partial < style::RAIL_WIDTH,
+        partial > style::RAIL_WIDTH && partial < style::SIDEBAR_WIDTH,
         "{partial:?}"
     );
     cx.simulate_keystrokes("ctrl-b");
@@ -143,10 +143,19 @@ fn sidebar_slides_reversibly_and_respects_reduced_motion(cx: &mut TestAppContext
     assert_eq!(rail_right(&mut cx), style::RAIL_WIDTH);
 
     cx.update(|_, cx| cx.set_reduce_motion(true));
-    cx.simulate_keystrokes("ctrl-b");
-    cx.update(|window, _| assert!(window.try_find("rail-timeline").is_none()));
+    cx.update(|window, cx| window.click("toggle-sidebar", cx));
+    assert_eq!(rail_right(&mut cx), style::SIDEBAR_WIDTH);
+    #[cfg(debug_assertions)]
+    {
+        let icon = cx.debug_bounds("rail-timeline-icon").unwrap();
+        let title = cx.debug_bounds("rail-timeline-title").unwrap();
+        assert_eq!(icon.center().x, style::RAIL_WIDTH / 2.);
+        assert!(title.left() >= icon.right() && title.right() < style::SIDEBAR_WIDTH);
+    }
     cx.simulate_keystrokes("ctrl-b");
     assert_eq!(rail_right(&mut cx), style::RAIL_WIDTH);
+    #[cfg(debug_assertions)]
+    assert!(cx.debug_bounds("rail-timeline-title").is_none());
 }
 
 #[gpui_kit::test]
@@ -369,6 +378,27 @@ fn language_switch_keeps_recordings_and_english_command_search(cx: &mut TestAppC
         ws.read_with(&cx, |ws, _| ws.prefs.language),
         Language::English
     );
+}
+
+#[gpui_kit::test]
+fn settings_center_sections_and_scroll_to_the_window_edge(cx: &mut TestAppContext) {
+    let (ws, mut cx) = mount(cx, false);
+    cx.simulate_keystrokes("ctrl-,");
+    let scroll = ws.read_with(&cx, |ws, cx| ws.settings.read(cx).scroll_handle().clone());
+    for (width, rail) in [(1280., style::RAIL_WIDTH), (720., style::SIDEBAR_WIDTH)] {
+        cx.simulate_resize(size(px(width), px(460.)));
+        advance_frame(&mut cx, 200);
+        let bounds = scroll.bounds();
+        assert_eq!(bounds.left(), rail);
+        assert_eq!(bounds.right(), px(width));
+        for i in 0..3 {
+            let section = scroll.bounds_for_item(i).unwrap();
+            assert_eq!(section.center().x, bounds.center().x);
+            assert!(section.left() >= rail + px(20.));
+            assert!(section.size.width <= px(1040.));
+        }
+        cx.simulate_keystrokes("ctrl-b");
+    }
 }
 
 #[gpui_kit::test]
