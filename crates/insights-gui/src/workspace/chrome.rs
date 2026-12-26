@@ -6,10 +6,12 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::{
-    Anchor, ClickEvent, Context, ExternalPaths, FontWeight, IntoElement, div, prelude::*, px,
+    Anchor, AnimationExt, ClickEvent, Context, Div, ExternalPaths, FontWeight, IntoElement, div,
+    prelude::*, px,
 };
 use insights_i18n::{t, tf, tr};
 
@@ -20,7 +22,7 @@ use crate::views::SettingsSection;
 use super::{AppPage, Workspace};
 
 impl Workspace {
-    pub(super) fn render_activity_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_activity_rail(&self, cx: &mut Context<Self>) -> Div {
         let colors = style::ChromeStyle::new(cx.theme());
         let item = |id: &'static str, page: Option<AppPage>, icon, label: &'static str| {
             let active = page == Some(self.page);
@@ -80,11 +82,14 @@ impl Workspace {
                         div()
                             .absolute()
                             .left(px(1.))
-                            .top(px(11.))
                             .w(px(3.))
-                            .h(px(18.))
                             .rounded(px(1.5))
-                            .bg(colors.accent),
+                            .bg(colors.accent)
+                            .with_animation(
+                                ("rail-indicator", self.page as usize),
+                                style::enter_animation(cx.theme()),
+                                |bar, t| bar.top(px(20. - 9. * t)).h(px(18. * t)),
+                            ),
                     )
                 })
         };
@@ -323,6 +328,9 @@ impl Workspace {
         let active_load = self
             .active_load()
             .map(|(side, label)| (side, label.to_owned()));
+        let busy = active_load.is_some()
+            || self.downloading_tp
+            || (compare && (self.pair.loading || self.pair.locating));
         let context_text = if let Some(msg) = self
             .status_message
             .clone()
@@ -437,6 +445,9 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .overflow_hidden()
+                    .when(busy, |row| {
+                        row.child(Spinner::new().with_size(px(14.)).color(colors.accent))
+                    })
                     .child(
                         div()
                             .min_w_0()

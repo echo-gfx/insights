@@ -17,8 +17,11 @@ use std::sync::Arc;
 use crate::actions::*;
 use crate::panels::WorkbenchPanels;
 use crate::session::LoadedSession;
+use crate::style;
 use crate::theme::{UserPreferences, save_preferences};
 use crate::views::{ComparePage, SettingsPage, SettingsSection};
+use gpui_kit::AnimationExt;
+use gpui_kit::base::{Transition, transition};
 use gpui_kit::component::command::CommandState;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::theme::{ActiveTheme, Theme, ThemeMode};
@@ -695,15 +698,28 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let window_width = f32::from(window.viewport_size().width);
-        let content = match self.page {
+        let rail_width = transition(
+            "activity-rail-width",
+            if self.sidebar_visible {
+                style::RAIL_WIDTH
+            } else {
+                px(0.)
+            },
+            Transition::new(theme.motion.duration_normal).easing(theme.motion.easing_move.clone()),
+            window,
+            cx,
+        );
+        let (page_id, content) = match self.page {
             AppPage::Workspace if !self.has_loaded_session => {
-                self.render_welcome(cx).into_any_element()
+                ("welcome-page", self.render_welcome(cx).into_any_element())
             }
-            AppPage::Compare if !self.has_loaded_session || self.comparison.is_none() => {
-                self.compare.clone().into_any_element()
-            }
-            AppPage::Workspace | AppPage::Compare => self.dock_content(window, cx),
-            AppPage::Settings => self.settings.clone().into_any_element(),
+            AppPage::Compare if !self.has_loaded_session || self.comparison.is_none() => (
+                "compare-setup-page",
+                self.compare.clone().into_any_element(),
+            ),
+            AppPage::Workspace => ("timeline-page", self.dock_content(window, cx)),
+            AppPage::Compare => ("compare-page", self.dock_content(window, cx)),
+            AppPage::Settings => ("settings-page", self.settings.clone().into_any_element()),
         };
         div()
             .id("app-shell")
@@ -794,8 +810,11 @@ impl Render for Workspace {
                     .w_full()
                     .flex()
                     .overflow_hidden()
-                    .when(self.sidebar_visible, |this| {
-                        this.child(self.render_activity_rail(cx))
+                    .when(rail_width > px(0.), |this| {
+                        this.child(
+                            self.render_activity_rail(cx)
+                                .ml(rail_width - style::RAIL_WIDTH),
+                        )
                     })
                     .child(
                         div()
@@ -803,7 +822,10 @@ impl Render for Workspace {
                             .h_full()
                             .min_w_0()
                             .overflow_hidden()
-                            .child(content),
+                            .child(content)
+                            .with_animation(page_id, style::enter_animation(&theme), |page, t| {
+                                page.opacity(0.5 + 0.5 * t)
+                            }),
                     ),
             )
             .child(self.render_status_bar(window_width, cx))

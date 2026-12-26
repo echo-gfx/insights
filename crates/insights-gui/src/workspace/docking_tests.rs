@@ -79,6 +79,8 @@ fn title_bar_and_rail_stay_aligned_with_search_and_long_filenames(cx: &mut TestA
         (1920., 360.),
     ] {
         cx.simulate_resize(size(px(width), px(600.)));
+        // The title bar applies its measured native window controls inset on the next frame.
+        cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
         for keys in ["ctrl-f s h a d o w", "escape"] {
             cx.simulate_keystrokes(keys);
@@ -112,6 +114,38 @@ fn title_bar_and_rail_stay_aligned_with_search_and_long_filenames(cx: &mut TestA
             });
         }
     }
+}
+
+#[gpui_kit::test]
+fn sidebar_slides_reversibly_and_respects_reduced_motion(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (_, mut cx) = mount(cx, false);
+    let rail_right = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.find("rail-timeline").bounds().right())
+    };
+    let advance = |cx: &mut VisualTestContext, millis| {
+        cx.executor().advance_clock(Duration::from_millis(millis));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    };
+
+    cx.simulate_keystrokes("ctrl-b");
+    advance(&mut cx, 60);
+    let partial = rail_right(&mut cx);
+    assert!(
+        partial > px(0.) && partial < style::RAIL_WIDTH,
+        "{partial:?}"
+    );
+    cx.simulate_keystrokes("ctrl-b");
+    assert_eq!(rail_right(&mut cx), partial);
+    advance(&mut cx, 200);
+    assert_eq!(rail_right(&mut cx), style::RAIL_WIDTH);
+
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.simulate_keystrokes("ctrl-b");
+    cx.update(|window, _| assert!(window.try_find("rail-timeline").is_none()));
+    cx.simulate_keystrokes("ctrl-b");
+    assert_eq!(rail_right(&mut cx), style::RAIL_WIDTH);
 }
 
 #[gpui_kit::test]

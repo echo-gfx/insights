@@ -82,6 +82,11 @@ impl ChromeStyle {
     }
 }
 
+pub(crate) fn enter_animation(theme: &Theme) -> gpui_kit::Animation {
+    let easing = theme.motion.easing_enter.clone();
+    gpui_kit::Animation::new(theme.motion.duration_normal).with_easing(move |t| easing.sample(t))
+}
+
 pub(crate) fn button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .xsmall()
