@@ -250,13 +250,12 @@ fn open_with_trace_processor_prompt(
             let confirmed = if auto {
                 true
             } else if let Some(spec) = insights_tools::trace_processor::current_prebuilt() {
-                let mb = format!("{:.1}", spec.file_size as f64 / (1024.0 * 1024.0));
                 eprintln!(
                     "{}",
                     tf!(
                         "cli.tools.trace_processor_missing_prompt",
                         version = spec.version,
-                        mb = mb
+                        arch = spec.arch
                     )
                 );
                 eprint!("{}", t!("cli.tools.trace_processor_download_confirm"));

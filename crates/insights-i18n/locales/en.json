@@ -37,13 +37,13 @@
       "clear_decode_cache_help": "Clear cached decode and replay artifacts without removing downloaded tools",
       "cleared_decode_cache": "Cleared %{files} cached decode file(s) (%{mb} MB).",
       "decode_cache_line": "Decode cache · %{files} file(s) · %{mb} MB%{path}",
-      "download_trace_processor_help": "Download and SHA-256 verify Google's official trace_processor_shell",
+      "download_trace_processor_help": "Download Google's latest official trace_processor_shell for this platform",
       "installed_trace_processor": "Installed official Perfetto Trace Processor (%{version}) at %{path}",
       "linux_perf_event_paranoid_kernel": "Linux perf_event_paranoid = %{v}. Kernel tracing may require separate permissions.",
       "look_up_a_single_action_id_instead": "Look up a single action ID instead of listing all actions",
       "renderdoc_replay_backend": "RenderDoc replay · %{kind} · %{detail}",
       "trace_processor_download_confirm": "Download from Google Perfetto now? [y/N]: ",
-      "trace_processor_missing_prompt": "Perfetto Trace Processor (%{version}, Apache-2.0, %{mb} MB, SHA-256 verified) is not installed."
+      "trace_processor_missing_prompt": "Perfetto Trace Processor (%{version}, Apache-2.0, %{arch}) is not installed."
     }
   },
   "common": {
@@ -407,7 +407,7 @@
       "could_not_save_manifest": "Could not save manifest · %{e}",
       "download_trace_processor": "Download Trace Processor",
       "downloaded_tool": "Installed %{name} in %{path}",
-      "downloading_tool": "Downloading %{name} %{version} and verifying SHA-256…",
+      "downloading_tool": "Downloading the latest %{name} package for this platform…",
       "updating_path": "Updating system PATH for %{name}…",
       "updated_path": "Updated system PATH for %{name}. Reopen your terminal to apply the change.",
       "tool_action_failed": "%{name} operation failed · %{err}",

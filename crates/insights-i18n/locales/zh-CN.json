@@ -37,13 +37,13 @@
       "clear_decode_cache_help": "清理缓存的解码和重放文件（保留已下载的工具二进制）",
       "cleared_decode_cache": "已清理 %{files} 个解码缓存文件（%{mb} MB）。",
       "decode_cache_line": "解码缓存 · %{files} 个文件 · %{mb} MB%{path}",
-      "download_trace_processor_help": "下载并经 SHA-256 校验安装 Google 官方 trace_processor_shell",
+      "download_trace_processor_help": "下载当前平台对应的 Google 官方最新 trace_processor_shell",
       "installed_trace_processor": "已安装官方 Perfetto Trace Processor（%{version}）：%{path}",
       "linux_perf_event_paranoid_kernel": "Linux perf_event_paranoid = %{v}。内核追踪可能需要额外权限。",
       "look_up_a_single_action_id_instead": "只查询指定动作号，省略时列出全部动作",
       "renderdoc_replay_backend": "RenderDoc 重放 · %{kind} · %{detail}",
       "trace_processor_download_confirm": "是否立即从 Google Perfetto 下载？[y/N]: ",
-      "trace_processor_missing_prompt": "尚未安装 Perfetto Trace Processor（%{version}，Apache-2.0，%{mb} MB，SHA-256 校验）。"
+      "trace_processor_missing_prompt": "尚未安装 Perfetto Trace Processor（%{version}，Apache-2.0，%{arch}）。"
     }
   },
   "common": {
@@ -407,7 +407,7 @@
       "could_not_save_manifest": "无法保存清单 · %{e}",
       "download_trace_processor": "下载 Trace Processor",
       "downloaded_tool": "已将 %{name} 安装到 %{path}",
-      "downloading_tool": "正在下载 %{name} %{version} 并校验 SHA-256…",
+      "downloading_tool": "正在下载当前平台对应的最新 %{name} 分包…",
       "updating_path": "正在更新 %{name} 的系统 PATH…",
       "updated_path": "已更新 %{name} 的系统 PATH，重新打开终端后生效。",
       "tool_action_failed": "%{name} 操作失败 · %{err}",

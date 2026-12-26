@@ -1,4 +1,4 @@
-use super::{Package, PathState, packages, tp};
+use super::{Package, PathState, packages};
 use std::{
     ffi::{OsStr, OsString},
     io,
@@ -196,9 +196,9 @@ pub fn run_worker(args: impl Iterator<Item = OsString>) -> io::Result<()> {
     let enable = match action.to_str() {
         Some("install") => return package.install(Path::new(source), &dest),
         Some("enable") => {
-            for (_, name, hash) in package.files() {
-                if tp::sha256_file_hex(&dest.join(name))? != hash {
-                    return Err(io::Error::other("SHA-256 mismatch"));
+            for (_, name) in package.files() {
+                if !crate::is_executable(&dest.join(name)) {
+                    return Err(io::Error::other("tool file is missing or empty"));
                 }
             }
             true
