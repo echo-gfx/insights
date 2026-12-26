@@ -29,6 +29,12 @@ pub(crate) fn name_color_index(name: &str) -> u8 {
     (hasher.finish() % 8) as u8
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Swatch {
+    pub fill: Hsla,
+    pub ink: Hsla,
+}
+
 pub(crate) struct TimelinePalette {
     bands: [[Hsla; 8]; 3],
     pub ink: Hsla,

@@ -8,6 +8,7 @@ use insights_model::{FlowKind, TrackId};
 use insights_query::{DrawPrimitive, flows_for_slice, query_visible_flows};
 use rustc_hash::FxHashMap;
 
+use crate::palette::{Swatch, TimelinePalette};
 use crate::session::{format_duration, format_tick};
 use crate::theme::TimeUnit;
 
@@ -23,7 +24,6 @@ pub(super) struct LanePaintData {
     row_alt: Hsla,
     crosshair_color: Hsla,
     select_border: Hsla,
-    label_ink: Hsla,
     label_font_family: SharedString,
     frame_boundary_color: Hsla,
     search_border: Hsla,
@@ -71,8 +71,7 @@ impl TimelinePanel {
             ..
         } = params;
         let dark = theme.is_dark();
-        let palette = crate::palette::TimelinePalette::get(dark);
-        let mixed_agg = palette.mixed;
+        let palette = TimelinePalette::get(dark);
         let has_search = *search_active;
         let (vis_start, vis_end) = self.viewport.visible_range();
 
@@ -254,8 +253,12 @@ impl TimelinePanel {
                 };
                 let track = &session.tracks[track_index];
                 let domain = track.domain();
-                let base_ink =
+                let named =
                     |id: u32| palette.slice(domain, colors.get(id as usize).copied().unwrap_or(0));
+                let name_swatch = |fill| Swatch {
+                    fill,
+                    ink: palette.ink,
+                };
                 let is_container = *depth == 0 && *has_children;
                 let bars = primitives
                     .iter()
@@ -287,15 +290,10 @@ impl TimelinePanel {
                                         )
                                 });
                             let search_hit = has_search && search_matching_ids.contains(name_id);
-                            let base_color = if is_container {
-                                palette.container
+                            let swatch = if is_container {
+                                name_swatch(palette.container)
                             } else {
-                                base_ink(*name_id)
-                            };
-                            let color = if has_search && !search_hit && !selected {
-                                base_color.opacity(0.24)
-                            } else {
-                                base_color
+                                name_swatch(named(*name_id))
                             };
                             let label = if width_px >= MIN_LABEL_PX {
                                 name.map(|n| {
@@ -320,7 +318,14 @@ impl TimelinePanel {
                                 height: BAR_HEIGHT,
                                 x_start: x_offset + *x_start,
                                 x_end: x_offset + *x_end,
-                                color,
+                                swatch: if has_search && !search_hit && !selected {
+                                    Swatch {
+                                        fill: swatch.fill.opacity(0.24),
+                                        ink: palette.ink.opacity(0.45),
+                                    }
+                                } else {
+                                    swatch
+                                },
                                 selected,
                                 search_hit,
                                 label,
@@ -338,18 +343,9 @@ impl TimelinePanel {
                         } => {
                             let width_px = (*x_end - *x_start).max(1.0);
                             let name = name_id.and_then(|id| session.strings.get(id));
-                            let selected = false;
                             let search_hit = has_search
                                 && name_id.is_some_and(|id| search_matching_ids.contains(&id));
-                            let base_color = match name_id {
-                                Some(id) => base_ink(*id),
-                                None => mixed_agg,
-                            };
-                            let color = if has_search && !search_hit && !selected {
-                                base_color.opacity(0.22)
-                            } else {
-                                base_color
-                            };
+                            let swatch = name_swatch(name_id.map_or(palette.mixed, named));
                             let label = if width_px >= 48.0 {
                                 Some(match name {
                                     Some(n) if width_px >= 100.0 => format!("{n} ×{count}"),
@@ -366,8 +362,15 @@ impl TimelinePanel {
                                 height: (BAR_HEIGHT * busy as f32).max(2.),
                                 x_start: x_offset + *x_start,
                                 x_end: x_offset + *x_end,
-                                color,
-                                selected,
+                                swatch: if has_search && !search_hit {
+                                    Swatch {
+                                        fill: swatch.fill.opacity(0.22),
+                                        ink: palette.ink.opacity(0.45),
+                                    }
+                                } else {
+                                    swatch
+                                },
+                                selected: false,
                                 search_hit,
                                 label,
                             }
@@ -388,7 +391,6 @@ impl TimelinePanel {
             } else {
                 hsla(210.0 / 360.0, 0.92, 0.24, 0.95)
             },
-            label_ink: palette.ink,
             label_font_family: theme.font_family.clone(),
             frame_boundary_color: if dark {
                 theme.cyan.opacity(0.20)
@@ -639,11 +641,11 @@ fn paint_bars(
                 point(left + px(bar.x_start), bar_y + px(BAR_HEIGHT - bar.height)),
                 size(px(bar_w), px(bar.height)),
             );
-            window.paint_quad(fill(bar_bounds, bar.color));
+            window.paint_quad(fill(bar_bounds, bar.swatch.fill));
             if bar_w > 4. && bar.height == BAR_HEIGHT {
                 window.paint_quad(fill(
                     bounds(bar_bounds.origin, size(px(bar_w), px(1.))),
-                    data.label_ink.opacity(0.10),
+                    bar.swatch.ink.opacity(0.10),
                 ));
             }
             if bar.selected || bar.search_hit {
@@ -672,9 +674,7 @@ fn paint_bars(
                 let runs = [TextRun {
                     len: text.len(),
                     font: font.clone(),
-                    color: data
-                        .label_ink
-                        .opacity(if bar.color.a < 0.5 { 0.45 } else { 1. }),
+                    color: bar.swatch.ink,
                     background_color: None,
                     underline: None,
                     strikethrough: None,
