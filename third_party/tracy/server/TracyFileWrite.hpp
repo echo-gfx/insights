@@ -14,13 +14,13 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include <zstd.h>
 
 #include "TracyFileHeader.hpp"
 #include "TracyFileMeta.hpp"
 #include "../public/common/tracy_lz4.hpp"
 #include "../public/common/tracy_lz4hc.hpp"
 #include "../public/common/TracyForceInline.hpp"
-#include "../zstd/zstd.h"
 
 namespace tracy
 {
@@ -54,7 +54,7 @@ public:
             break;
         case FileCompression::Extreme:
             m_streamHC = LZ4_createStreamHC();
-            LZ4_resetStreamHC( m_streamHC, LZ4HC_CLEVEL_MAX );
+            LZ4_resetStreamHC_fast( m_streamHC, LZ4HC_CLEVEL_MAX );
             break;
         case FileCompression::Zstd:
             m_streamZstd = ZSTD_createCStream();
@@ -146,8 +146,7 @@ public:
 
     ~FileWrite()
     {
-        Finish();
-        fclose( m_file );
+        Close();
     }
 
     void Finish()
@@ -161,7 +160,16 @@ public:
             v->signal.notify_one();
         }
         for( auto& v : m_streams ) v->thread.join();
+        fflush( m_file );
         m_streams.clear();
+    }
+
+    void Close()
+    {
+        if( m_file == nullptr ) return;
+        Finish();
+        fclose( m_file );
+        m_file = nullptr;
     }
 
     tracy_force_inline void Write( const void* ptr, size_t size )

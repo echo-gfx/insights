@@ -10,13 +10,20 @@ use insights_model::{
 };
 use thiserror::Error;
 
-// Force Cargo to link the shared vendored Zstandard library required by TracyServer.
-use insights_zstd_sys as _;
+// Force Cargo to link `zstd-sys` required by TracyServer.
+use zstd_sys as _;
+
+/// Minimum `.tracy` file format version supported by the vendored `TracyWorker`.
+pub const SUPPORTED_MIN_VERSION: &str = "0.11.0";
+/// Maximum `.tracy` file format version supported by the vendored `TracyWorker`.
+pub const SUPPORTED_MAX_VERSION: &str = "0.15.1";
 
 #[derive(Debug, Error)]
 pub enum TracyError {
     #[error("path contains interior NUL byte: {0}")]
     InvalidPath(String),
+    #[error("unsupported Tracy file version: {0}")]
+    VersionMismatch(String),
     #[error("failed to parse Tracy trace: {0}")]
     ParseFailed(String),
 }
@@ -691,9 +698,16 @@ pub fn parse_file(path: &Path) -> Result<TraceSession, TracyError> {
         )
     };
     if rc != 0 {
-        return Err(ffi_parse_error(&err_buf, || {
+        let msg = unsafe { cstr_to_str(err_buf.as_ptr()) };
+        let detail = if msg.is_empty() {
             format!("TracyWorker returned error code {rc}")
-        }));
+        } else {
+            msg.to_owned()
+        };
+        if matches!(rc, 5 | 6) {
+            return Err(TracyError::VersionMismatch(detail));
+        }
+        return Err(TracyError::ParseFailed(detail));
     }
 
     Ok(collector.into_session())
@@ -811,19 +825,35 @@ mod tests {
         assert_eq!(vram.samples.len(), 2);
     }
 
+    fn frame_zstd_tracy(raw: &[u8]) -> Vec<u8> {
+        // SAFETY: `zstd_sys` is a direct dependency; buffer capacity comes from `ZSTD_compressBound`.
+        let bound = unsafe { zstd_sys::ZSTD_compressBound(raw.len()) };
+        let mut compressed = vec![0_u8; bound];
+        let written = unsafe {
+            zstd_sys::ZSTD_compress(
+                compressed.as_mut_ptr().cast(),
+                compressed.len(),
+                raw.as_ptr().cast(),
+                raw.len(),
+                1,
+            )
+        };
+        assert_eq!(
+            unsafe { zstd_sys::ZSTD_isError(written) },
+            0,
+            "ZSTD_compress failed"
+        );
+        compressed.truncate(written);
+
+        let mut framed = Vec::with_capacity(8 + compressed.len());
+        framed.extend_from_slice(b"tZst");
+        framed.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        framed.extend_from_slice(&compressed);
+        framed
+    }
+
     #[test]
     fn rejects_malformed_tracy_header_with_oversized_string_without_crash() {
-        unsafe extern "C" {
-            fn ZSTD_compressBound(src_size: usize) -> usize;
-            fn ZSTD_compress(
-                dst: *mut u8,
-                dst_capacity: usize,
-                src: *const u8,
-                src_size: usize,
-                compression_level: i32,
-            ) -> usize;
-        }
-
         // Construct a Zstd-framed Tracy capture (version 0.11.1) whose `captureName`
         // length is 2048 (>= 1024) to verify the build-time bounds patch fires cleanly.
         let mut raw = Vec::new();
@@ -837,23 +867,7 @@ mod tests {
         raw.extend_from_slice(&2048_u64.to_le_bytes()); // oversized captureName length
         raw.extend_from_slice(&vec![b'A'; 2048]);
 
-        let bound = unsafe { ZSTD_compressBound(raw.len()) };
-        let mut compressed = vec![0_u8; bound];
-        let written = unsafe {
-            ZSTD_compress(
-                compressed.as_mut_ptr(),
-                compressed.len(),
-                raw.as_ptr(),
-                raw.len(),
-                1,
-            )
-        };
-        compressed.truncate(written);
-
-        let mut framed = Vec::new();
-        framed.extend_from_slice(b"tZst");
-        framed.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
-        framed.extend_from_slice(&compressed);
+        let framed = frame_zstd_tracy(&raw);
 
         let path = unique_temp_path("-oversized-name.tracy");
         std::fs::write(&path, &framed).unwrap();
@@ -862,6 +876,24 @@ mod tests {
         assert!(
             err.to_string().contains("exceeds 1024 bytes"),
             "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn reports_version_mismatch_for_future_tracy_version() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"tracy");
+        raw.extend_from_slice(&[0, 99, 0]); // Future version 0.99.0
+
+        let framed = frame_zstd_tracy(&raw);
+
+        let path = unique_temp_path("-future-ver.tracy");
+        std::fs::write(&path, &framed).unwrap();
+        let err = parse_file(&path).expect_err("future version must fail with VersionMismatch");
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            matches!(err, TracyError::VersionMismatch(_)),
+            "expected VersionMismatch, got: {err:?}"
         );
     }
 }

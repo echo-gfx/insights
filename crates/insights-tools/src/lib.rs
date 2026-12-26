@@ -1,6 +1,9 @@
 //! Discovery and launching of vendor GPU analysis tools.
 
+pub mod cache;
 pub mod paths;
+pub mod process;
+pub mod trace_processor;
 
 use std::env;
 use std::io;
@@ -36,10 +39,13 @@ tools! {
     NsightSystems => ("Nsight Systems","NSYS_UI",["nsys-ui"],"timeline viewer"),
     Nsys => ("Nsight Systems CLI","NSYS",["nsys"],"capture and SQLite export"),
     NsightGraphics => ("Nsight Graphics","NGFX",["ngfx-ui","nv-nsight-gfx"],"frame debugger"),
+    NsightTrace => ("Nsight GPU Trace CLI","NGFX_TRACE",["ngfx-trace"],"Nsight GPU Trace JSON decoder"),
     Pix => ("PIX","PIX",["WinPixGpuCapturerUI","PIX","WinPixUI"],"Windows D3D12 viewer"),
+    PixTool => ("PIX CLI","PIXTOOL",["pixtool"],"Windows GPU capture export"),
     PresentMon => ("PresentMon","PRESENTMON",["PresentMon","PresentMon-2.3.1-x64","PresentMon-2.4.0-x64"],"Windows frame pacing"),
     MangoHud => ("MangoHud","MANGOHUD",["mangohud"],"Linux frame pacing"),
     Perfetto => ("Perfetto","PERFETTO",["perfetto"],"system tracing"),
+    TraceProcessor => ("Perfetto Trace Processor","TRACE_PROCESSOR",["trace_processor_shell"],"Perfetto SQL trace decoder"),
     Unreal => ("Unreal Insights","UNREAL",["UnrealInsights"],"timing viewer"),
 }
 
@@ -113,6 +119,13 @@ pub fn discover(kind: ToolKind) -> Option<ToolInstallation> {
     if kind == ToolKind::RenderDocPython {
         return None;
     }
+    // Prefer Echo Insights' SHA-256 verified pinned `trace_processor_shell` over unverified
+    // or older system binaries on PATH, while still falling back to PATH when not downloaded.
+    if kind == ToolKind::TraceProcessor
+        && let Some(managed) = trace_processor::discover_managed_binary()
+    {
+        return Some(installation(managed));
+    }
     let mut directories: Vec<_> = env::var_os("PATH")
         .as_deref()
         .into_iter()
@@ -130,6 +143,7 @@ pub fn discover(kind: ToolKind) -> Option<ToolInstallation> {
             "NVIDIA Corporation/Nsight Systems",
             "NVIDIA Corporation/Nsight Graphics",
             "PresentMon",
+            "Epic Games",
         ] {
             let base = root.join(name);
             directories.push(base.clone());
@@ -143,12 +157,44 @@ pub fn discover(kind: ToolKind) -> Option<ToolInstallation> {
                 for v in versions.into_iter().rev() {
                     directories.push(v.join("Host-Windows-x64"));
                     directories.push(v.join("host/windows-desktop-nomad-x64"));
+                    directories.push(v.join("target-windows-x64"));
+                    directories.push(v.join("Engine/Binaries/Win64"));
                     directories.push(v);
                 }
             }
         }
     } else {
-        directories.extend(["/usr/bin", "/usr/local/bin", "/opt/renderdoc"].map(PathBuf::from));
+        directories.extend(
+            [
+                "/usr/bin",
+                "/usr/local/bin",
+                "/opt/renderdoc",
+                "/usr/local/cuda/bin",
+            ]
+            .map(PathBuf::from),
+        );
+        if let Ok(items) = std::fs::read_dir("/opt/nvidia") {
+            let mut entries: Vec<_> = items
+                .flatten()
+                .map(|v| v.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            entries.sort();
+            for dir in entries.into_iter().rev() {
+                directories.push(dir.join("bin"));
+                if let Ok(subs) = std::fs::read_dir(&dir) {
+                    let mut versions: Vec<_> = subs
+                        .flatten()
+                        .map(|v| v.path())
+                        .filter(|p| p.is_dir())
+                        .collect();
+                    versions.sort();
+                    for v in versions.into_iter().rev() {
+                        directories.push(v.join("bin"));
+                    }
+                }
+            }
+        }
     }
     directories.into_iter().find_map(|dir| {
         kind.executable_names()
@@ -157,6 +203,71 @@ pub fn discover(kind: ToolKind) -> Option<ToolInstallation> {
             .find(|p| is_executable(p))
             .map(installation)
     })
+}
+
+/// Resolve a trusted `PixStorage.dll` path for PIX Timing Capture SQLite expansion.
+///
+/// Sources checked in order (capture directories and manifests are NEVER consulted):
+/// 1. Explicit `INSIGHTS_PIX_STORAGE` environment variable (returns an error if invalid).
+/// 2. Saved user tool setting (`config_dir()/tools/INSIGHTS_PIX_STORAGE`).
+/// 3. Sibling `PixStorage.dll` next to an installed PIX UI or `pixtool` executable.
+/// 4. Official `Program Files\Microsoft PIX\<latest>\PixStorage.dll` on Windows.
+pub fn resolve_pix_storage() -> io::Result<Option<PathBuf>> {
+    if let Some(raw) = env::var_os("INSIGHTS_PIX_STORAGE").filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(raw);
+        if path.is_absolute() && path.is_file() {
+            return Ok(Some(path));
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "set INSIGHTS_PIX_STORAGE to the absolute path of the trusted Microsoft PixStorage.dll",
+        ));
+    }
+    if let Some(pref_file) = config_dir().map(|d| d.join("tools").join("INSIGHTS_PIX_STORAGE"))
+        && let Ok(text) = std::fs::read_to_string(pref_file)
+    {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            if path.is_absolute() && path.is_file() {
+                return Ok(Some(path));
+            }
+        }
+    }
+    for kind in [ToolKind::Pix, ToolKind::PixTool] {
+        if let Some(inst) = discover(kind)
+            && let Some(dir) = inst.executable.parent()
+        {
+            let dll = dir.join("PixStorage.dll");
+            if dll.is_absolute() && dll.is_file() {
+                return Ok(Some(dll));
+            }
+        }
+    }
+    if cfg!(windows)
+        && let Some(pf) = env::var_os("ProgramFiles")
+    {
+        let base = PathBuf::from(pf).join("Microsoft PIX");
+        if let Ok(items) = std::fs::read_dir(&base) {
+            let mut versions: Vec<_> = items
+                .flatten()
+                .map(|v| v.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            versions.sort();
+            for v in versions.into_iter().rev() {
+                let dll = v.join("PixStorage.dll");
+                if dll.is_absolute() && dll.is_file() {
+                    return Ok(Some(dll));
+                }
+            }
+        }
+        let direct = base.join("PixStorage.dll");
+        if direct.is_absolute() && direct.is_file() {
+            return Ok(Some(direct));
+        }
+    }
+    Ok(None)
 }
 pub fn discover_all() -> Vec<ToolInstallation> {
     ToolKind::ALL.iter().copied().filter_map(discover).collect()
@@ -172,7 +283,11 @@ pub enum Role {
 impl ToolKind {
     pub fn group(self) -> Role {
         match self {
-            Self::TracyExport | Self::RenderDocPython => Role::Exporter,
+            Self::TracyExport
+            | Self::RenderDocPython
+            | Self::PixTool
+            | Self::TraceProcessor
+            | Self::NsightTrace => Role::Exporter,
             Self::RenderDocCmd
             | Self::RadeonDeveloperPanel
             | Self::TracyCapture
@@ -185,7 +300,7 @@ impl ToolKind {
     }
     pub fn supported(self) -> bool {
         match self {
-            Self::Pix | Self::PresentMon => cfg!(windows),
+            Self::Pix | Self::PixTool | Self::PresentMon => cfg!(windows),
             Self::MangoHud => cfg!(target_os = "linux"),
             _ => true,
         }
@@ -232,8 +347,8 @@ impl ToolAction {
                 .to_ascii_lowercase()
                 .as_str()
             {
-                "csv" | "json" | "gz" | "sqlite" | "sqlite3" | "pftrace" | "perfetto-trace"
-                | "pb" => Self::InEcho,
+                "csv" | "etl" | "json" | "gz" | "sqlite" | "sqlite3" | "pftrace"
+                | "perfetto-trace" | "pb" => Self::InEcho,
                 _ => Self::Attachment,
             };
         };

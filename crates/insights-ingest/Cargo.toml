@@ -12,9 +12,8 @@ flate2.workspace = true
 insights-model.workspace = true
 insights-rdc.workspace = true
 insights-rgp.workspace = true
+insights-tools.workspace = true
 insights-tracy.workspace = true
-prost.workspace = true
-rayon.workspace = true
 rusqlite = { version = "0.44", features = ["bundled", "load_extension"] }
 rustc-hash.workspace = true
 serde.workspace = true

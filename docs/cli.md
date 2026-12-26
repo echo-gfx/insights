@@ -68,7 +68,7 @@ insights analyze <PATH> [OPTIONS]
 | `--budget-ms <MS>` | `16.667` (60 FPS) | Explicit frame budget in milliseconds. Mutually exclusive with `--fps`. |
 | `--warmup-frames <N>` | `0` | Minimum number of leading frames to exclude as warm-up (effective count is `max(metadata.warmup_frames, N)`). |
 | `--top <N>` | `10` | Maximum number of anomalous episodes to report, sorted by worst frame duration. |
-| `--no-cache` | `false` | Bypass the local RenderDoc replay cache when opening a primary `.rdc` capture. |
+| `--no-cache` | `false` | Bypass local decode and replay caches (Perfetto, vendor CLI converters, `.rdc` replay) and force a fresh conversion. |
 | `--format <FMT>` | `markdown` | `markdown`, `json`, or `html`. |
 | `-o`, `--output <FILE>` | stdout | Destination path. |
 
@@ -95,7 +95,7 @@ insights compare <BASE> <HEAD> [OPTIONS]
 | `--fps <N>` / `--budget-ms <MS>` | `16.667` ms | Frame budget for pacing summaries. |
 | `--warmup-frames <N>` | `0` | Minimum warm-up frames skipped on each side. |
 | `--top <N>` | `10` | Maximum anomalous episodes included when rendering HTML reports. |
-| `--no-cache` | `false` | Bypass the local RenderDoc replay cache when opening primary `.rdc` captures. |
+| `--no-cache` | `false` | Bypass local decode and replay caches (Perfetto, vendor CLI converters, `.rdc` replay) and force fresh conversions. |
 | `--format <FMT>` | `markdown` | `markdown`, `json`, or `html`. |
 | `-o`, `--output <FILE>` | stdout | Destination path. |
 
@@ -109,14 +109,21 @@ insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --forma
 
 ### `doctor`
 
-Inspect built-in readers, desktop build status, detected external tools, RenderDoc replay backend availability, environment variables, and platform diagnostics (`perf_event_paranoid` on Linux, ETW reminder on Windows).
+Inspect built-in readers, desktop build status, detected external tools, RenderDoc replay backend availability, decode cache size, environment variables, and platform diagnostics (`perf_event_paranoid` on Linux, ETW reminder on Windows).
 
 ```sh
-insights doctor [--format <markdown|json|html>] [-o <FILE>]
+insights doctor [--download-trace-processor] [--clear-cache] [--format <markdown|json|html>] [-o <FILE>]
 ```
+
+| Option | Description |
+| --- | --- |
+| `--download-trace-processor` | Download and SHA-256 verify Google's official `trace_processor_shell` (Apache-2.0) into Echo Insights' managed cache. |
+| `--clear-cache` | Clear cached decode and replay artifacts (`perfetto`, `nsys`, `utrace`, `pix`, `pix-timing`, `tracy`, `ngfx`, `etl`, `rdc`) without removing downloaded tool binaries. |
 
 ```sh
 insights doctor
+insights doctor --download-trace-processor
+insights doctor --clear-cache
 insights --lang zh-CN doctor
 insights doctor --format json
 ```
@@ -226,8 +233,13 @@ All executable overrides require an **absolute path** to an existing executable 
 | `INSIGHTS_RENDERDOC_PYTHON` | Absolute path to a Python interpreter that can `import renderdoc` (preferred headless replay backend) |
 | `INSIGHTS_RDC_CACHE_DIR` | Override the `.rdc` replay cache directory (default: `$XDG_CACHE_HOME/echo-insights/rdc`, `%LOCALAPPDATA%\echo-insights\rdc`, or `$HOME/.cache/echo-insights/rdc`) |
 | `INSIGHTS_RDC_REPLAY_TIMEOUT_SECS` | Replay subprocess timeout in seconds (positive integer; default: `120`) |
-| `INSIGHTS_TRACY_EXPORT` | Path to `tracy-csvexport` (reported by `doctor` / Settings) |
-| `INSIGHTS_PIX_STORAGE` | Absolute path to a trusted `PixStorage.dll` on Windows |
+| `INSIGHTS_TRACY_EXPORT` | Path to `tracy-csvexport` (fallback for `.tracy` versions outside native support) |
+| `INSIGHTS_TRACE_PROCESSOR` | Path to Google's official `trace_processor_shell` (Perfetto SQL decoder) |
+| `INSIGHTS_AUTO_DOWNLOAD_TRACE_PROCESSOR` | Set to `1` / `true` to auto-download SHA-256 verified `trace_processor_shell` in non-interactive CLI runs |
+| `INSIGHTS_PIXTOOL` | Path to `pixtool` (Windows PIX GPU Capture CSV export) |
+| `INSIGHTS_PIX_STORAGE` | Absolute path to a trusted `PixStorage.dll` on Windows (runs inside an isolated child subprocess) |
+| `INSIGHTS_NGFX_TRACE` | Optional path to `ngfx-trace` (subprocess-isolated `.ngfx-gputrace` timeline decoder) |
+| `INSIGHTS_CONVERTER_TIMEOUT_SECS` | Subprocess timeout in seconds for external CLI converters (default: `180`) |
 
 ### Discovered capture collectors
 

@@ -47,7 +47,7 @@ nix develop --no-write-lock-file
   ```sh
   cargo build --locked -p insights-cli --no-default-features
   ```
-- **内置读取器：** 支持 Perfetto、Chrome Trace、CSV/JSON 帧日志与计时导出、Tracy（0.9.0–0.11.1）、AMD RGP 队列计时、Nsight Systems SQLite、PIX Timing Capture SQLite 以及 RenderDoc `.rdc`（支持本机重放与磁盘缓存，无重放环境时降级为文件头和缩略图）。编译原生读取器需要 C/C++20 工具链；已验证的 Linux / Windows 构建配置见 [CI 工作流](.github/workflows/ci.yml)。
+- **内置读取器：** 支持 Perfetto（官方 `trace_processor_shell` + SQLite 缓存）、Chrome Trace、CSV/JSON 帧日志与计时导出、Windows PresentMon `.etl`（`PresentMon` CLI 自动转换 + 缓存）、Tracy（0.11.0–0.15.1 原生读取 + `tracy-csvexport` 透明回退）、AMD RGP 队列计时、Nsight Systems（SQLite 及 `nsys` 自动转换 `.nsys-rep`）、可选 Nsight Graphics `.ngfx-gputrace`（子进程隔离 `ngfx-trace`）、Unreal `.utrace`（`UnrealInsights` 自动导出）、PIX Timing/GPU 抓包（子进程隔离的 `PixStorage.dll` / `pixtool`）以及 RenderDoc `.rdc`（支持本机重放与磁盘缓存，无重放环境时降级为文件头和缩略图）。编译原生读取器需要 C/C++20 工具链；已验证的 Linux / Windows 构建配置见 [CI 工作流](.github/workflows/ci.yml)。
 
 ## 文档导航
 

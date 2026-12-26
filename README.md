@@ -47,7 +47,7 @@ Run `insights doctor` to inspect built-in readers, detected viewers, and RenderD
   ```sh
   cargo build --locked -p insights-cli --no-default-features
   ```
-- **Built-in readers:** Perfetto, Chrome Trace, CSV/JSON frame logs and timing exports, Tracy (0.9.0–0.11.1), AMD RGP queue timings, Nsight Systems SQLite, PIX Timing Capture SQLite, and RenderDoc `.rdc` (local replay with disk caching, falling back to header + thumbnail). A C/C++20 toolchain is required to compile the native readers. See the [CI workflow](.github/workflows/ci.yml) for tested Linux and Windows configurations.
+- **Built-in readers:** Perfetto (via Google `trace_processor_shell` + SQLite cache), Chrome Trace, CSV/JSON frame logs and timing exports, Windows PresentMon `.etl` (via PresentMon CLI + cache), Tracy (0.11.0–0.15.1 native + transparent `tracy-csvexport` fallback), AMD RGP queue timings, Nsight Systems SQLite (`.nsys-rep` via `nsys`), optional Nsight Graphics `.ngfx-gputrace` (via isolated `ngfx-trace`), Unreal `.utrace` (via `UnrealInsights`), PIX Timing & GPU Captures (isolated `PixStorage.dll` / `pixtool`), and RenderDoc `.rdc` (local replay with disk caching, falling back to header + thumbnail). A C/C++20 toolchain is required to compile the native readers. See the [CI workflow](.github/workflows/ci.yml) for tested Linux and Windows configurations.
 
 ## Documentation
 

@@ -17,7 +17,7 @@ pub use header::{
 };
 pub use replay::{
     BackendStatus, CounterDefinition, REPLAY_SCHEMA_VERSION, ReplayAction, ReplayBackend,
-    ReplayCapture, ReplayOptions, backend_status, discover_backend, replay_capture,
+    ReplayCapture, ReplayOptions, backend_status, discover_backend, is_cancelled, replay_capture,
     replay_with_options,
 };
 
@@ -36,6 +36,7 @@ pub fn open_session(path: &Path, options: &ReplayOptions) -> Result<TraceSession
     scan_path(path)?;
     match replay_with_options(path, options) {
         Ok((capture, fp)) => Ok(to_trace_session(&capture, &fp.metadata)),
+        Err(err) if replay::is_cancelled(&err) => Err(err),
         Err(err) => Ok(header_only_fallback(&err)),
     }
 }

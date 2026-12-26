@@ -342,7 +342,7 @@ def _write_atomic(out_path, payload):
     os.replace(pending, out_path)
 
 
-def _open_and_extract(rd, capture_path, out_path, request):
+def _open_and_extract(rd, capture_path, out_path, request, skip_shutdown=False):
     capture = rd.OpenCaptureFile()
     controller = None
     try:
@@ -359,9 +359,10 @@ def _open_and_extract(rd, capture_path, out_path, request):
         _write_atomic(out_path, {"error": str(exc)})
         return False
     finally:
-        if controller is not None:
-            controller.Shutdown()
-        capture.Shutdown()
+        if not skip_shutdown:
+            if controller is not None:
+                controller.Shutdown()
+            capture.Shutdown()
 
 
 def _run_standalone():
@@ -390,7 +391,9 @@ def _run_qrenderdoc():
         if not out_path:
             raise RuntimeError("Missing ECHO_RDC_OUT environment variable")
         request = json.loads(os.environ.pop("ECHO_RDC_REQ", "{}"))
-        ok = _open_and_extract(rd, capture_path, out_path, request)
+        # `os._exit` tears down the process immediately below; skip driver/Qt
+        # Shutdown() calls that can deadlock on Windows after atomic output write.
+        ok = _open_and_extract(rd, capture_path, out_path, request, skip_shutdown=True)
     except Exception as exc:
         if out_path:
             try:

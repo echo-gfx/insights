@@ -87,7 +87,8 @@ fn external_captures() {
     assert_eq!(frames.p95_ns, 18_755_364);
     assert_eq!(frames.worst_ns, 35_013_802);
     assert!(context_warnings(&scoped, &scoped).is_empty());
-    assert_eq!(s.total_slice_count(), 131242);
+    // Official Trace Processor v60.0 decodes all completed slices (including DRM/Vulkan/thread tracks).
+    assert_eq!(s.total_slice_count(), 148_041);
     let gpu = detect_gpu_bubbles(&s, None, 100_000);
     assert!(gpu.total_active_ns > 0);
     assert!(gpu.total_bubble_ns + gpu.total_active_ns <= s.end_ns);

@@ -761,7 +761,7 @@ fn stale_focus_and_load_results_do_not_override_the_latest_request(cx: &mut Test
     cx.run_until_parked();
     ws.read_with(&cx, |ws, _| {
         assert_eq!(ws.base.session.frames.len(), 12);
-        assert!(ws.pending_loads.iter().all(Option::is_none));
+        assert!(ws.active_loads.iter().all(Option::is_none));
         assert!(!ws.pair.loading && !ws.pair.locating);
     });
 }
@@ -902,5 +902,110 @@ fn compare_hover_does_not_hijack_active_side_and_preset_clears_search_cursor(
     ws.read_with(&cx, |ws, _| {
         assert_eq!(ws.page, AppPage::Workspace);
         assert!(ws.search_cursor.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn toolbar_controls_stop_mouse_down_propagation_for_windows_titlebar(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, PlatformInput, test::TestWindowExt};
+
+    let (ws, mut cx) = mount(cx, false);
+    let dispatch_down = |cx: &mut VisualTestContext, pos: gpui_kit::Point<gpui_kit::Pixels>| {
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: pos,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            )
+        })
+    };
+
+    // Every interactive toolbar control in analysis mode must consume MouseDown
+    // propagation so Win32 `WM_NCLBUTTONDOWN` does not enter the caption drag loop.
+    for id in [
+        "toggle-sidebar",
+        "session-menu",
+        "commands",
+        "toggle-bottom-drawer",
+        "toggle-inspector",
+    ] {
+        let pos = cx.update(|window, _| window.find(id).bounds().center());
+        let res = dispatch_down(&mut cx, pos);
+        assert!(
+            !res.propagate,
+            "toolbar control `{id}` must stop MouseDown propagation on TitleBar"
+        );
+    }
+
+    // Empty drag space between search-center and right panel toggles remains draggable.
+    let empty_pos = cx.update(|window, _| {
+        let search = window.find("search-center").bounds();
+        let right = window.find("toggle-bottom-drawer").bounds();
+        gpui_kit::point((search.right() + right.left()) / 2., search.center().y)
+    });
+    assert!(
+        dispatch_down(&mut cx, empty_pos).propagate,
+        "empty toolbar spacer must stay draggable"
+    );
+
+    // Welcome/Settings wide command palette button must also stop propagation and open on click.
+    cx.simulate_keystrokes("ctrl-,");
+    cx.run_until_parked();
+    let wide_cmd = cx.update(|window, _| window.find("commands").bounds().center());
+    assert!(
+        !dispatch_down(&mut cx, wide_cmd).propagate,
+        "wide commands button must stop MouseDown propagation on TitleBar"
+    );
+    cx.update(|window, cx| window.click("commands", cx));
+    cx.run_until_parked();
+    assert!(ws.read_with(&cx, |ws, _| ws.commands_open));
+}
+
+#[gpui_kit::test]
+fn active_load_cancel_button_cancels_token_and_preserves_session(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    use insights_tools::process::CancelToken;
+
+    let (ws, mut cx) = mount(cx, false);
+    let initial_frames = ws.read_with(&cx, |ws, _| ws.base.session.frames.len());
+    assert!(initial_frames > 0);
+
+    // Simulate an in-flight RDC replay on slot 0.
+    let token1 = CancelToken::new();
+    let token2 = CancelToken::new();
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.active_loads[0] = Some(ActiveLoad::for_test("Replaying a.rdc…", token1.clone(), cx));
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(!token1.is_cancelled());
+
+    // Replacing slot 0 (single-flight) must immediately cancel the previous token.
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.active_loads[0] = Some(ActiveLoad::for_test("Replaying b.rdc…", token2.clone(), cx));
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(token1.is_cancelled());
+    assert!(!token2.is_cancelled());
+
+    // Clicking the status-bar Cancel button cancels the active load, clears the
+    // indicator, sets the cancelled message, and preserves the existing session.
+    cx.update(|window, cx| window.click("cancel-load-btn", cx));
+    cx.run_until_parked();
+    assert!(token2.is_cancelled());
+    ws.read_with(&cx, |ws, _| {
+        assert!(ws.active_loads[0].is_none());
+        assert_eq!(ws.base.session.frames.len(), initial_frames);
+        assert_eq!(ws.status_message.as_deref(), Some(t!("ui.load.cancelled")));
     });
 }

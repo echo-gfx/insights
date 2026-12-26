@@ -1,7 +1,7 @@
 //! A single scrollable property list. Only explicit navigation moves the view.
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Icon, Selectable, Sizable,
+    Disableable, Icon, Selectable, Sizable,
     button::{ButtonGroup, ButtonVariants},
     checkbox::Checkbox,
     scroll::ScrollableElement,
@@ -487,6 +487,127 @@ impl SettingsPage {
             )
             .children(rows)
     }
+
+    fn storage_and_downloads(
+        &self,
+        theme: &Theme,
+        ws: &Workspace,
+        compact: bool,
+    ) -> impl IntoElement {
+        let download_ws = self.workspace.clone();
+        let clear_ws = self.workspace.clone();
+        let tp_detected = ws
+            .bridge_tools
+            .iter()
+            .any(|t| t.kind == ToolKind::TraceProcessor);
+        let cache = &ws.cache_stats;
+        let cache_mb = format!("{:.2}", cache.bytes as f64 / (1024.0 * 1024.0));
+        let row = || {
+            div()
+                .h(ROW)
+                .flex()
+                .items_center()
+                .gap_2()
+                .border_b_1()
+                .border_color(theme.table_row_border)
+        };
+        let label = || div().w(label_width(compact)).flex_shrink_0();
+        let tp_label = if ws.downloading_tp {
+            t!("ui.settings.downloading")
+        } else {
+            t!("ui.settings.download")
+        };
+
+        div()
+            .id("settings-storage")
+            .flex_shrink_0()
+            .child(
+                div()
+                    .h(ROW)
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(section_heading(
+                        theme,
+                        IconName::Layers,
+                        t!("ui.settings.storage_and_downloads"),
+                    )),
+            )
+            .child(
+                row()
+                    .child(
+                        label()
+                            .whitespace_nowrap()
+                            .child(ToolKind::TraceProcessor.display_name()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_size(DETAIL)
+                            .text_color(theme.muted_foreground)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(tf!(
+                                "ui.settings.trace_processor_download_desc",
+                                version = insights_tools::trace_processor::TRACE_PROCESSOR_VERSION
+                            )),
+                    )
+                    .child(
+                        style::button("settings-download-tp")
+                            .secondary()
+                            .disabled(
+                                ws.downloading_tp
+                                    || tp_detected
+                                    || insights_tools::trace_processor::current_prebuilt()
+                                        .is_none(),
+                            )
+                            .label(if tp_detected {
+                                t!("ui.settings.detected")
+                            } else {
+                                tp_label
+                            })
+                            .on_click(move |_, _, cx| {
+                                let _ = download_ws
+                                    .update(cx, |ws, cx| ws.download_trace_processor(cx));
+                            }),
+                    ),
+            )
+            .child(
+                row()
+                    .child(
+                        label()
+                            .whitespace_nowrap()
+                            .child(t!("ui.settings.decode_cache")),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(DETAIL)
+                            .text_color(theme.muted_foreground)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(tf!(
+                                "ui.settings.decode_cache_summary",
+                                files = cache.files,
+                                mb = cache_mb
+                            )),
+                    )
+                    .child(
+                        style::button("settings-clear-cache")
+                            .secondary()
+                            .disabled(cache.files == 0)
+                            .label(t!("ui.settings.clear_cache"))
+                            .on_click(move |_, _, cx| {
+                                let _ = clear_ws.update(cx, |ws, cx| ws.clear_decode_cache(cx));
+                            }),
+                    ),
+            )
+    }
 }
 
 impl Focusable for SettingsPage {
@@ -527,7 +648,8 @@ impl Render for SettingsPage {
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
                             .child(self.preferences(theme, &ws.prefs, compact))
-                            .child(self.tools(theme, ws, compact)),
+                            .child(self.tools(theme, ws, compact))
+                            .child(self.storage_and_downloads(theme, ws, compact)),
                     )
                     .vertical_scrollbar(&self.scroll),
             )

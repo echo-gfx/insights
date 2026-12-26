@@ -423,4 +423,16 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn all_tool_roles_have_chinese_translations() {
+        for &kind in insights_tools::ToolKind::ALL {
+            let role = kind.role();
+            assert_ne!(
+                Locale::SimplifiedChinese.translate(role),
+                role,
+                "ToolKind::{kind:?} role {role:?} is missing a diag.* zh-CN translation"
+            );
+        }
+    }
 }

@@ -3,7 +3,7 @@
     "app": {
       "analyze_spikes_over_budget_runs": "Analyze spikes, over-budget runs, contributors, counters, scheduling, or RenderDoc captures",
       "bind_a_linked_asset_to_an_explicit": "Bind a linked asset to an explicit frame or marker in an existing manifest",
-      "bypass_rdc_replay_cache": "Bypass the local RenderDoc replay cache and force a fresh replay",
+      "bypass_rdc_replay_cache": "Bypass local decode and replay caches and force a fresh conversion or replay",
       "compare_two_recordings_for": "Compare two recordings for investigation and optionally write an HTML report",
       "follow_a_frame_or_pass_from_a_local": "Follow a frame or pass from a local trace into a graphics debugger",
       "language_of_human_readable_cli": "Language of human-readable CLI output and reports. The GUI uses Settings",
@@ -34,9 +34,16 @@
       "absolute_python_interpreter_path": "Absolute Python interpreter path with the matching RenderDoc module available",
       "allow_etw_access_for_presentmon_run": "Allow ETW access for PresentMon. Run with the permissions appropriate for your machine.",
       "built_in_readers_perfetto_chrome": "Built-in readers: Perfetto, Chrome Trace, frame logs, timing CSV, Tracy, RGP, SQLite (Nsight Systems, PIX), RenderDoc (.rdc) · desktop %{v}",
+      "clear_decode_cache_help": "Clear cached decode and replay artifacts without removing downloaded tools",
+      "cleared_decode_cache": "Cleared %{files} cached decode file(s) (%{mb} MB).",
+      "decode_cache_line": "Decode cache · %{files} file(s) · %{mb} MB%{path}",
+      "download_trace_processor_help": "Download and SHA-256 verify Google's official trace_processor_shell",
+      "installed_trace_processor": "Installed official Perfetto Trace Processor (%{version}) at %{path}",
       "linux_perf_event_paranoid_kernel": "Linux perf_event_paranoid = %{v}. Kernel tracing may require separate permissions.",
       "look_up_a_single_action_id_instead": "Look up a single action ID instead of listing all actions",
-      "renderdoc_replay_backend": "RenderDoc replay · %{kind} · %{detail}"
+      "renderdoc_replay_backend": "RenderDoc replay · %{kind} · %{detail}",
+      "trace_processor_download_confirm": "Download from Google Perfetto now? [y/N]: ",
+      "trace_processor_missing_prompt": "Perfetto Trace Processor (%{version}, Apache-2.0, %{mb} MB, SHA-256 verified) is not installed."
     }
   },
   "common": {
@@ -97,6 +104,7 @@
     "no_complete_frames_after_warm_up": "No complete frames after warm-up. Frame metrics unavailable.",
     "no_matching_evidence": "No matching evidence",
     "no_pix_timing_capture_tables_found": "No PIX Timing Capture tables found. Open the original capture in PIX.",
+    "nsight_gpu_trace_json_decoder": "Nsight GPU Trace JSON decoder",
     "headless_frame_replay": "headless frame replay",
     "offline_export": "offline export",
     "open_the_matched_file_and_copy": "Open the matched file and copy context (Ctrl+Enter)",
@@ -105,6 +113,7 @@
     "optional_missing": "optional, missing",
     "other": "Other",
     "other_platform": "other platform",
+    "perfetto_sql_trace_decoder": "Perfetto SQL trace decoder",
     "periodic": "periodic",
     "profile_viewer": "profile viewer",
     "python": "python",
@@ -139,6 +148,7 @@
     "warm_up": "Warm-up",
     "windows_d3d12_viewer": "Windows D3D12 viewer",
     "windows_frame_pacing": "Windows frame pacing",
+    "windows_gpu_capture_export": "Windows GPU capture export",
     "wrapper_stripped_marker_path": "Wrapper-stripped marker path"
   },
   "report": {
@@ -391,14 +401,21 @@
       "vs_mean": "vs Mean"
     },
     "load": {
+      "cancel": "Cancel",
+      "cancelled": "Load cancelled",
       "could_not_load_trace": "Could not load trace · %{err}",
       "could_not_save_manifest": "Could not save manifest · %{e}",
+      "download_trace_processor": "Download Trace Processor",
+      "downloaded_trace_processor": "Installed Perfetto Trace Processor at %{path}",
+      "downloading_trace_processor": "Downloading official Perfetto Trace Processor (%{version}, SHA-256 verified)…",
+      "failed_download_trace_processor": "Failed to download Perfetto Trace Processor · %{err}",
       "generating_demo": "Generating demo…",
       "loading": "Loading %{v}…",
       "replaying_rdc": "Replaying %{v}…",
       "saved": "Saved %{v}",
       "swapped_base_and_head": "Swapped Base and Head",
-      "trace_or_manifest": "Trace or manifest"
+      "trace_or_manifest": "Trace or manifest",
+      "trace_processor_not_installed": "Perfetto Trace Processor (%{version}, Apache-2.0) is not installed yet."
     },
     "mod": {
       "range_x": "Range %{duration} ×"
@@ -444,17 +461,24 @@
       "change_the_interface_language": "Change the interface language without closing any recordings.",
       "choose": "Choose…",
       "choose_executable": "Choose %{v} executable",
+      "clear_cache": "Clear cache",
+      "cleared_decode_cache": "Cleared %{files} cached file(s) (%{mb} MB)",
       "ctrl_scroll_always_zooms_at_the": "Ctrl+scroll always zooms at the cursor.",
       "dark": "Dark",
+      "decode_cache": "Decode cache",
+      "decode_cache_summary": "%{files} file(s) · %{mb} MB",
       "detected": "Detected",
       "disabled": "Disabled",
       "display_durations_in_the_timeline": "Display durations in the timeline, tables and inspector.",
+      "download": "Download",
+      "downloading": "Downloading…",
       "enabled": "Enabled",
       "environment_variables_take_priority": "Environment variables take priority over chosen paths and PATH.",
       "executable_environment_variable": "Executable / environment variable",
       "executable_variable": "Executable / variable",
       "exporters": "Exporters",
       "external_tools": "External tools",
+      "failed_clear_decode_cache": "Could not clear cache · %{err}",
       "inspector_on_launch": "Inspector on launch",
       "language": "Language",
       "light": "Light",
@@ -470,11 +494,13 @@
       "show_analysis_panels_on_launch": "Show analysis panels on launch",
       "show_inspector_on_launch": "Show Inspector on launch",
       "status": "Status",
+      "storage_and_downloads": "Downloads & cache",
       "system": "System",
       "target_fps": "Target FPS",
       "theme": "Theme",
       "time_unit": "Time unit",
       "tool": "Tool",
+      "trace_processor_download_desc": "Official Google Perfetto SQL decoder (%{version}, Apache-2.0, SHA-256 verified).",
       "viewers": "Viewers",
       "workbench": "Workbench",
       "zoom": "Zoom"

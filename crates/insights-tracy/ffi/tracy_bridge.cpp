@@ -41,6 +41,16 @@ const char* gpu_backend_label(tracy::GpuContextType type) {
             return "Direct3D 12";
         case tracy::GpuContextType::Direct3D11:
             return "Direct3D 11";
+        case tracy::GpuContextType::Metal:
+            return "Metal";
+        case tracy::GpuContextType::CUDA:
+            return "CUDA";
+        case tracy::GpuContextType::Rocprof:
+            return "ROCm";
+        case tracy::GpuContextType::WebGPU:
+            return "WebGPU";
+        case tracy::GpuContextType::Custom:
+            return "Custom";
         default:
             return "";
     }

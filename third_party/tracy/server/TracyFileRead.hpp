@@ -9,16 +9,16 @@
 #include <stdio.h>
 #include <string.h>
 #include <string>
+#include <sys/stat.h>
 #include <thread>
 #include <utility>
 #include <vector>
-
-#include <sys/stat.h>
+#include <zstd.h>
 
 #ifdef _MSC_VER
 #  define stat64 _stat64
 #endif
-#if defined __APPLE__ || defined __FreeBSD__
+#if defined __APPLE__ || defined __FreeBSD__ || (defined __linux__ && !defined __GLIBC__)
 #  define stat64 stat
 #endif
 
@@ -28,7 +28,6 @@
 #include "../public/common/TracyYield.hpp"
 #include "../public/common/tracy_lz4.hpp"
 #include "../public/common/TracyForceInline.hpp"
-#include "../zstd/zstd.h"
 
 namespace tracy
 {
@@ -99,6 +98,12 @@ private:
 
 class FileRead
 {
+#ifdef __EMSCRIPTEN__
+    static constexpr int ThreadedStreams = 4;
+#else
+    static constexpr int ThreadedStreams = 256;
+#endif
+
     struct StreamHandle
     {
         StreamHandle( uint8_t type ) : stream( type ), outputReady( false ) {}
@@ -115,6 +120,7 @@ class FileRead
         std::condition_variable signal;
 
         std::thread thread;
+        bool threaded = true;
     };
 
 public:
@@ -132,7 +138,7 @@ public:
             v->exit = true;
             v->signal.notify_one();
         }
-        for( auto& v : m_streams ) v->thread.join();
+        for( auto& v : m_streams ) if( v->threaded ) v->thread.join();
         m_streams.clear();
         if( m_data ) munmap( m_data, m_dataSize );
     }
@@ -459,6 +465,12 @@ private:
             throw NotTracyDump();
         }
 
+        if( streams == 0 )
+        {
+            fclose( f );
+            throw FileReadError();
+        }
+
         struct stat64 buf;
         if( stat64( fn, &buf ) == 0 )
         {
@@ -468,6 +480,26 @@ private:
         {
             fclose( f );
             throw FileReadError();
+        }
+
+        // Block framing is `u32 size + payload`; a truncated file must be rejected
+        // before the decompression threads are started, since their size fields
+        // would authorize out-of-bounds reads.
+        {
+            const auto dataLen = m_dataSize - m_dataOffset;
+            uint64_t consumed = 0;
+            while( consumed != dataLen )
+            {
+                uint32_t sz;
+                if( fread( &sz, 1, sizeof( sz ), f ) != sizeof( sz ) ||
+                    sz > dataLen - consumed - sizeof( sz ) ||
+                    ( consumed + sizeof( sz ) + sz != dataLen && fseek( f, sz, SEEK_CUR ) != 0 ) )
+                {
+                    fclose( f );
+                    throw FileReadError();
+                }
+                consumed += sizeof( sz ) + sz;
+            }
         }
 
         m_data = (char*)mmap( nullptr, m_dataSize, PROT_READ, MAP_SHARED, fileno( f ), 0 );
@@ -486,12 +518,22 @@ private:
             uptr->src = m_data + m_dataOffset;
             uptr->size = sz;
             uptr->inputReady = true;
-            uptr->thread = std::thread( [ptr = uptr.get()] { Worker( ptr ); } );
+            uptr->threaded = i < ThreadedStreams;
+            if( uptr->threaded )
+            {
+                uptr->thread = std::thread( [ptr = uptr.get()] { Worker( ptr ); } );
+            }
             m_streams.emplace_back( std::move( uptr ) );
             m_dataOffset += sz;
-       }
+        }
 
-       GetNextDataBlock();
+        if( m_streams.empty() )
+        {
+            munmap( m_data, m_dataSize );
+            throw FileReadError();
+        }
+
+        GetNextDataBlock();
     }
 
     tracy_force_inline uint32_t ReadBlockSize()
@@ -564,8 +606,16 @@ private:
     void GetNextDataBlock()
     {
         auto& hnd = *m_streams[m_streamId];
-        while( hnd.outputReady.load( std::memory_order_acquire ) == false ) { YieldThread(); }
-        hnd.outputReady.store( false, std::memory_order_relaxed );
+        if( hnd.threaded )
+        {
+            while( hnd.outputReady.load( std::memory_order_acquire ) == false ) { YieldThread(); }
+            hnd.outputReady.store( false, std::memory_order_relaxed );
+        }
+        else if( hnd.inputReady )
+        {
+            hnd.stream.Decompress( hnd.src, hnd.size );
+            hnd.inputReady = false;
+        }
         m_buf = hnd.stream.GetBuffer();
         m_offset = 0;
 
@@ -576,7 +626,7 @@ private:
             hnd.src = m_data + m_dataOffset;
             hnd.size = sz;
             hnd.inputReady = true;
-            hnd.signal.notify_one();
+            if( hnd.threaded ) hnd.signal.notify_one();
             lock.unlock();
             m_dataOffset += sz;
         }

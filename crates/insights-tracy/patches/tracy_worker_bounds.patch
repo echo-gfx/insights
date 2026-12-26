@@ -1,6 +1,6 @@
 --- a/server/TracyWorker.cpp
 +++ b/server/TracyWorker.cpp
-@@ -611,26 +611,26 @@
+@@ -441,26 +441,26 @@
      uint64_t sz;
      {
          f.Read( sz );
@@ -30,7 +30,7 @@
          char tmp[1024];
          f.Read( tmp, sz );
          m_hostInfo = std::string( tmp, tmp+sz );
-@@ -705,6 +705,7 @@
+@@ -563,6 +563,7 @@
          }
          m_data.frames.Data()[i] = ptr;
      }

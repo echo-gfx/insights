@@ -470,3 +470,92 @@ fn html_report_noscript_and_links_do_not_double_escape() {
         "double-escaped links HTML: {links_html}"
     );
 }
+
+#[test]
+fn doctor_reports_new_tools_and_clears_decode_cache() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    let cache_root = d.join("xdg_cache");
+    let app_cache = cache_root.join("echo-insights");
+    fs::create_dir_all(app_cache.join("perfetto")).unwrap();
+    fs::create_dir_all(app_cache.join("tools")).unwrap();
+    fs::write(
+        app_cache.join("perfetto").join("v1-sample.sqlite"),
+        b"cached-db",
+    )
+    .unwrap();
+    fs::write(
+        app_cache.join("tools").join("trace_processor_shell"),
+        b"keep-me",
+    )
+    .unwrap();
+
+    let run_doctor = |extra: &[&str]| -> Value {
+        let mut args = vec!["doctor", "--format", "json"];
+        args.extend_from_slice(extra);
+        let out = Command::new(env!("CARGO_BIN_EXE_insights"))
+            .current_dir(d)
+            .env("XDG_CACHE_HOME", &cache_root)
+            .env("LOCALAPPDATA", &cache_root)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    let before = run_doctor(&[]);
+    let tool_names: Vec<&str> = before["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(tool_names.contains(&"Perfetto Trace Processor"));
+    assert!(tool_names.contains(&"Nsight GPU Trace CLI"));
+    assert!(tool_names.contains(&"PIX CLI"));
+    assert_eq!(before["decode_cache"]["files"], 1);
+    assert_eq!(before["decode_cache"]["bytes"], 9);
+
+    let after = run_doctor(&["--clear-cache"]);
+    assert_eq!(after["decode_cache"]["files"], 0);
+    assert_eq!(after["decode_cache"]["bytes"], 0);
+    assert!(
+        app_cache
+            .join("tools")
+            .join("trace_processor_shell")
+            .is_file(),
+        "--clear-cache must preserve managed tool binaries"
+    );
+}
+
+#[test]
+fn missing_trace_processor_fails_cleanly_in_non_interactive_mode() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    let trace = d.join("sample.pftrace");
+    fs::write(&trace, b"dummy-pftrace").unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_insights"))
+        .current_dir(d)
+        .env("INSIGHTS_TRACE_PROCESSOR", d.join("nonexistent-tp"))
+        .env("INSIGHTS_AUTO_DOWNLOAD_TRACE_PROCESSOR", "0")
+        .env("PATH", "")
+        .env("HOME", d.join("empty-home"))
+        .env("XDG_CACHE_HOME", d.join("empty-cache"))
+        .env("LOCALAPPDATA", d.join("empty-cache"))
+        .args(["analyze", "sample.pftrace"])
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("trace_processor") || stderr.contains("Trace Processor"),
+        "expected actionable Trace Processor error, got: {stderr}"
+    );
+}

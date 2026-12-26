@@ -37,7 +37,7 @@ use insights_tools::{ToolInstallation, ToolKind, discover_all};
 use crate::panels::{SummaryPanel, TimelinePanel};
 use crate::views::CompareInspector;
 use docking::Layouts;
-pub(crate) use load::{GpuGaps, SessionSlot};
+pub(crate) use load::{ActiveLoad, GpuGaps, SessionSlot};
 use pair::PairState;
 
 /// Loads the initial sessions (or empty Welcome state when `source` is `None`)
@@ -157,7 +157,7 @@ pub(crate) struct Workspace {
     command: Entity<CommandState>,
     commands_open: bool,
     load_generation: [u64; 2],
-    pending_loads: [Option<String>; 2],
+    active_loads: [Option<ActiveLoad>; 2],
     focus_generation: u64,
     search_generation: u64,
     #[cfg(feature = "ui-perf")]
@@ -193,6 +193,9 @@ pub(crate) struct Workspace {
     pub(crate) search_cursor: Option<usize>,
     _subscriptions: Vec<Subscription>,
     pub(crate) status_message: Option<String>,
+    pub(crate) pending_tp_retry: Option<(load::LoadTarget, PathBuf, bool)>,
+    pub(crate) downloading_tp: bool,
+    pub(crate) cache_stats: insights_tools::cache::CacheStats,
     compare: Entity<ComparePage>,
     settings: Entity<SettingsPage>,
     focus: FocusHandle,
@@ -261,7 +264,7 @@ impl Workspace {
             commands_open: false,
             command: cx.new(|cx| CommandState::new(window, cx)),
             load_generation: [0; 2],
-            pending_loads: Default::default(),
+            active_loads: Default::default(),
             focus_generation: 0,
             search_generation: 0,
             #[cfg(feature = "ui-perf")]
@@ -283,6 +286,9 @@ impl Workspace {
             search_cursor: None,
             _subscriptions: vec![search_sub],
             status_message: None,
+            pending_tp_retry: None,
+            downloading_tp: false,
+            cache_stats: insights_tools::cache::decode_cache_stats(),
             compare: cx.new(|cx| ComparePage::new(workspace.clone(), window, cx)),
             settings: cx.new(|cx| SettingsPage::new(workspace, cx)),
             focus: cx.focus_handle(),
@@ -614,12 +620,31 @@ impl Workspace {
         let tools = discover_all();
         let count = tools.len();
         self.bridge_tools = std::rc::Rc::new(tools);
+        self.cache_stats = insights_tools::cache::decode_cache_stats();
         self.status_message = Some(tf!(
             "ui.workspace.tool_scan_complete_detected",
             count = count
         ));
         self.panels.notify_all(cx);
         self.notify_compare(cx);
+        App::notify(cx, self.settings.entity_id());
+        cx.notify();
+    }
+
+    pub(crate) fn clear_decode_cache(&mut self, cx: &mut Context<Self>) {
+        match insights_tools::cache::clear_decode_caches() {
+            Ok(cleared) => {
+                self.cache_stats = insights_tools::cache::decode_cache_stats();
+                self.status_message = Some(tf!(
+                    "ui.settings.cleared_decode_cache",
+                    files = cleared.files,
+                    mb = format!("{:.2}", cleared.bytes as f64 / (1024.0 * 1024.0))
+                ));
+            }
+            Err(err) => {
+                self.status_message = Some(tf!("ui.settings.failed_clear_decode_cache", err = err));
+            }
+        }
         App::notify(cx, self.settings.entity_id());
         cx.notify();
     }

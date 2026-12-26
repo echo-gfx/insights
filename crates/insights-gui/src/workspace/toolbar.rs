@@ -79,6 +79,20 @@ fn shortcut(label: &'static str, colors: ChromeStyle) -> impl IntoElement {
         .child(label)
 }
 
+/// Stops pointer-press propagation in the bubble phase so Win32 `WM_NCLBUTTONDOWN`
+/// inside `TitleBar`'s `WindowControlArea::Drag` region never falls through to
+/// `DefWindowProcW`'s native caption move loop and swallows `MouseUp` on toolbar
+/// controls, while keeping empty toolbar space draggable and letting child
+/// `Button`/`Input`/`Popover` press handlers run first.
+fn toolbar_control(child: impl IntoElement) -> impl IntoElement {
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+        .child(child)
+}
+
 impl Workspace {
     pub(super) fn render_toolbar(
         &self,
@@ -99,7 +113,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .flex()
                     .justify_center()
-                    .child(
+                    .child(toolbar_control(
                         panel_button(
                             "toggle-sidebar",
                             IconName::PanelLeft,
@@ -108,30 +122,47 @@ impl Workspace {
                             colors,
                         )
                         .on_click(cx.listener(|ws, _, _, cx| ws.toggle_sidebar(cx))),
-                    ),
-            )
-            .child(self.session_menu(layout, cx));
-        let right = side().justify_end().gap_0p5().when(analysis, |this| {
-            this.child(
-                panel_button(
-                    "toggle-bottom-drawer",
-                    IconName::PanelBottom,
-                    t!("ui.toolbar.toggle_analysis_panels_ctrl_j"),
-                    bottom,
-                    colors,
-                )
-                .on_click(cx.listener(|ws, _, window, cx| ws.toggle_bottom_drawer(window, cx))),
+                    )),
             )
             .child(
-                panel_button(
-                    "toggle-inspector",
-                    IconName::PanelRight,
-                    t!("ui.toolbar.toggle_inspector_ctrl_i"),
-                    inspector || window.has_active_sheet(cx),
-                    colors,
-                )
-                .mr_2()
-                .on_click(cx.listener(|ws, _, window, cx| ws.toggle_inspector(window, cx))),
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .child(self.session_menu(layout, cx)),
+            );
+        let right = side().justify_end().when(analysis, |this| {
+            this.child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_0p5()
+                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        panel_button(
+                            "toggle-bottom-drawer",
+                            IconName::PanelBottom,
+                            t!("ui.toolbar.toggle_analysis_panels_ctrl_j"),
+                            bottom,
+                            colors,
+                        )
+                        .on_click(
+                            cx.listener(|ws, _, window, cx| ws.toggle_bottom_drawer(window, cx)),
+                        ),
+                    )
+                    .child(
+                        panel_button(
+                            "toggle-inspector",
+                            IconName::PanelRight,
+                            t!("ui.toolbar.toggle_inspector_ctrl_i"),
+                            inspector || window.has_active_sheet(cx),
+                            colors,
+                        )
+                        .mr_2()
+                        .on_click(cx.listener(|ws, _, window, cx| ws.toggle_inspector(window, cx))),
+                    ),
             )
         });
 
@@ -193,37 +224,39 @@ impl Workspace {
         };
 
         if !self.analysis_visible() {
-            return Button::new("commands")
-                .ghost()
-                .small()
-                .flex_shrink_0()
-                .w(layout.search)
-                .h(SEARCH)
-                .p_0()
-                .rounded(px(7.))
-                .bg(colors.field)
-                .border_1()
-                .border_color(colors.border)
-                .accessibility_label(t!("ui.toolbar.search_commands"))
-                .child(
-                    div()
-                        .flex()
-                        .w_full()
-                        .px_2()
-                        .items_center()
-                        .gap_2()
-                        .child(search_icon())
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(style::TEXT)
-                                .text_color(colors.secondary)
-                                .child(t!("ui.common.search_commands")),
-                        )
-                        .child(shortcut("Ctrl Shift P", colors)),
-                )
-                .on_click(open)
-                .into_any_element();
+            return toolbar_control(
+                Button::new("commands")
+                    .ghost()
+                    .small()
+                    .flex_shrink_0()
+                    .w(layout.search)
+                    .h(SEARCH)
+                    .p_0()
+                    .rounded(px(7.))
+                    .bg(colors.field)
+                    .border_1()
+                    .border_color(colors.border)
+                    .accessibility_label(t!("ui.toolbar.search_commands"))
+                    .child(
+                        div()
+                            .flex()
+                            .w_full()
+                            .px_2()
+                            .items_center()
+                            .gap_2()
+                            .child(search_icon())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(style::TEXT)
+                                    .text_color(colors.secondary)
+                                    .child(t!("ui.common.search_commands")),
+                            )
+                            .child(shortcut("Ctrl Shift P", colors)),
+                    )
+                    .on_click(open),
+            )
+            .into_any_element();
         }
 
         let has_query = !self.search_query.is_empty();
@@ -271,6 +304,7 @@ impl Workspace {
             .items_center()
             .pl_2()
             .pr_0p5()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(div().min_w_0().flex_1().child(input))
             .when(has_query, |bar| {
                 let count = self.search_count();

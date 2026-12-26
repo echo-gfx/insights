@@ -4,10 +4,13 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use insights_tools::process::{
+    CancelToken, RunError, run_with_output_file, run_with_timeout_and_cancel,
+};
 use insights_tools::{ToolKind, discover, is_executable};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -17,6 +20,7 @@ use crate::header::{HeaderFingerprint, fingerprint_path};
 
 pub const REPLAY_SCHEMA_VERSION: u32 = 1;
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
+const DEFAULT_OUTPUT_GRACE_SECS: u64 = 2;
 const PROBE_TIMEOUT_SECS: u64 = 5;
 const WORKER_SCRIPT: &str = include_str!("worker.py");
 
@@ -59,6 +63,10 @@ pub struct ReplayOptions {
     pub include_timings: bool,
     pub include_counters: bool,
     pub timeout: Duration,
+    /// Grace window given to the worker to exit cleanly after `replay.json` is atomically written.
+    pub output_grace: Duration,
+    /// Optional cooperative cancellation token that terminates the replay process tree promptly.
+    pub cancel: Option<CancelToken>,
 }
 
 impl Default for ReplayOptions {
@@ -75,8 +83,16 @@ impl Default for ReplayOptions {
             include_timings: true,
             include_counters: true,
             timeout: Duration::from_secs(secs),
+            output_grace: Duration::from_secs(DEFAULT_OUTPUT_GRACE_SECS),
+            cancel: None,
         }
     }
+}
+
+/// Returns `true` if `err` represents cooperative replay cancellation.
+pub fn is_cancelled(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(|cause| matches!(cause.downcast_ref::<RunError>(), Some(RunError::Cancelled)))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -134,8 +150,8 @@ pub fn backend_status() -> BackendStatus {
     let configured_python = discover(ToolKind::RenderDocPython).map(|t| t.executable);
     let python_configured = configured_python.is_some();
     let probed_python = configured_python
-        .filter(|exe| python_has_renderdoc(exe))
-        .or_else(probe_path_python);
+        .filter(|exe| python_has_renderdoc(exe, None))
+        .or_else(|| probe_path_python(None));
     let qrenderdoc = discover(ToolKind::RenderDoc).map(|t| t.executable);
     let active = if let Some(exe) = probed_python.clone() {
         Some(ReplayBackend::Python { executable: exe })
@@ -159,6 +175,16 @@ pub fn backend_status() -> BackendStatus {
 /// 3. Auto-probed Python on `PATH` that can `import renderdoc`
 /// 4. Installed official `qrenderdoc` (`INSIGHTS_QRENDERDOC` / Settings / `PATH` / standard install dirs)
 pub fn discover_backend(explicit_python: Option<&Path>) -> Result<Option<ReplayBackend>> {
+    discover_backend_with_cancel(explicit_python, None)
+}
+
+fn discover_backend_with_cancel(
+    explicit_python: Option<&Path>,
+    cancel: Option<&CancelToken>,
+) -> Result<Option<ReplayBackend>> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(RunError::Cancelled.into());
+    }
     if let Some(exe) = explicit_python {
         ensure!(
             exe.is_absolute() && is_executable(exe),
@@ -169,14 +195,20 @@ pub fn discover_backend(explicit_python: Option<&Path>) -> Result<Option<ReplayB
         }));
     }
     if let Some(tool) = discover(ToolKind::RenderDocPython)
-        && python_has_renderdoc(&tool.executable)
+        && python_has_renderdoc(&tool.executable, cancel)
     {
         return Ok(Some(ReplayBackend::Python {
             executable: tool.executable,
         }));
     }
-    if let Some(exe) = probe_path_python() {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(RunError::Cancelled.into());
+    }
+    if let Some(exe) = probe_path_python(cancel) {
         return Ok(Some(ReplayBackend::Python { executable: exe }));
+    }
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(RunError::Cancelled.into());
     }
     if let Some(tool) = discover(ToolKind::RenderDoc) {
         return Ok(Some(ReplayBackend::QRenderDoc {
@@ -186,7 +218,18 @@ pub fn discover_backend(explicit_python: Option<&Path>) -> Result<Option<ReplayB
     Ok(None)
 }
 
-fn probe_path_python() -> Option<PathBuf> {
+fn is_windows_app_alias(path: &Path) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    path.components().any(|c| {
+        c.as_os_str()
+            .to_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case("WindowsApps"))
+    })
+}
+
+fn probe_path_python(cancel: Option<&CancelToken>) -> Option<PathBuf> {
     let names: &[&str] = if cfg!(windows) {
         &["python.exe", "python3.exe"]
     } else {
@@ -195,13 +238,19 @@ fn probe_path_python() -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
     let mut seen = Vec::new();
     for dir in env::split_paths(&path_var).filter(|p| p.is_absolute()) {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return None;
+        }
+        if is_windows_app_alias(&dir) {
+            continue;
+        }
         for name in names {
             let candidate = dir.join(name);
             if !is_executable(&candidate) || seen.contains(&candidate) {
                 continue;
             }
             seen.push(candidate.clone());
-            if python_has_renderdoc(&candidate) {
+            if python_has_renderdoc(&candidate, cancel) {
                 return Some(candidate);
             }
         }
@@ -209,30 +258,14 @@ fn probe_path_python() -> Option<PathBuf> {
     None
 }
 
-fn python_has_renderdoc(exe: &Path) -> bool {
+fn python_has_renderdoc(exe: &Path, cancel: Option<&CancelToken>) -> bool {
     let mut cmd = Command::new(exe);
     cmd.env("PYTHONSAFEPATH", "1")
-        .args(["-c", "import renderdoc"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let Ok(mut child) = cmd.spawn() else {
-        return false;
-    };
-    let deadline = Instant::now() + Duration::from_secs(PROBE_TIMEOUT_SECS);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
-    }
+        .args(["-c", "import renderdoc"]);
+    matches!(
+        run_with_timeout_and_cancel(&mut cmd, Duration::from_secs(PROBE_TIMEOUT_SECS), cancel),
+        Ok(out) if out.status.success()
+    )
 }
 
 /// Replay an `.rdc` capture with default options (cache enabled, timings + standard counters).
@@ -245,6 +278,13 @@ pub fn replay_with_options(
     path: &Path,
     options: &ReplayOptions,
 ) -> Result<(ReplayCapture, HeaderFingerprint)> {
+    if options
+        .cancel
+        .as_ref()
+        .is_some_and(CancelToken::is_cancelled)
+    {
+        return Err(RunError::Cancelled.into());
+    }
     let fingerprint = fingerprint_path(path)?;
     let cacheable = options.event.is_none() && options.include_timings;
     let key = cacheable.then(|| cache::cache_key(path, &fingerprint, options.include_counters));
@@ -256,9 +296,10 @@ pub fn replay_with_options(
         return Ok((cached, fingerprint));
     }
 
-    let backend = discover_backend(options.python.as_deref())?.context(
-        "no RenderDoc replay backend found (install RenderDoc or set INSIGHTS_RENDERDOC_PYTHON)",
-    )?;
+    let backend = discover_backend_with_cancel(options.python.as_deref(), options.cancel.as_ref())?
+        .context(
+            "no RenderDoc replay backend found (install RenderDoc or set INSIGHTS_RENDERDOC_PYTHON)",
+        )?;
     let capture = run_backend(&backend, path, options)?;
 
     if let Some(ref k) = key {
@@ -276,6 +317,7 @@ fn run_backend(
     let canonical = insights_tools::canonical_path(path)?;
     let temp_dir = tempfile::tempdir()?;
     let out_path = temp_dir.path().join("replay.json");
+    let stderr_path = temp_dir.path().join("stderr.log");
     let request = json!({
         "event": options.event,
         "timings": options.include_timings,
@@ -289,10 +331,7 @@ fn run_backend(
                 .args(["-u", "-c", WORKER_SCRIPT, "--standalone"])
                 .arg(&canonical)
                 .arg(&out_path)
-                .arg(request.to_string())
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped());
+                .arg(request.to_string());
             c
         }
         ReplayBackend::QRenderDoc { executable } => {
@@ -304,10 +343,7 @@ fn run_backend(
                 .env("ECHO_RDC_MODE", "qrenderdoc")
                 .env("ECHO_RDC_FILE", &canonical)
                 .env("ECHO_RDC_OUT", &out_path)
-                .env("ECHO_RDC_REQ", request.to_string())
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped());
+                .env("ECHO_RDC_REQ", request.to_string());
             // `--python` runs before the Qt UI opens, so offscreen Qt works headlessly on Linux.
             if cfg!(target_os = "linux") && env::var_os("QT_QPA_PLATFORM").is_none() {
                 c.env("QT_QPA_PLATFORM", "offscreen");
@@ -316,53 +352,30 @@ fn run_backend(
         }
     };
 
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("failed to launch {} replay backend", backend.label()))?;
+    let run = match run_with_output_file(
+        &mut cmd,
+        &out_path,
+        &stderr_path,
+        options.timeout,
+        options.output_grace,
+        options.cancel.as_ref(),
+    ) {
+        Ok(run) => run,
+        Err(RunError::Cancelled) => return Err(RunError::Cancelled.into()),
+        Err(RunError::TimedOut(d)) => {
+            bail!("RenderDoc replay timed out after {}s", d.as_secs())
+        }
+        Err(RunError::Spawn(err)) => {
+            return Err(err)
+                .with_context(|| format!("failed to launch {} replay backend", backend.label()));
+        }
+        Err(RunError::Io(err)) => {
+            return Err(err)
+                .with_context(|| format!("failed while waiting for {} replay", backend.label()));
+        }
+    };
 
-    // Drain stderr continuously on a background thread so verbose Qt/RenderDoc
-    // logging cannot fill the OS pipe buffer and deadlock the child process.
-    let stderr_handle = child.stderr.take().map(|mut pipe| {
-        std::thread::spawn(move || {
-            use std::io::Read;
-            const MAX_STDERR_BYTES: usize = 64 * 1024;
-            let mut captured = Vec::new();
-            let mut chunk = [0_u8; 8192];
-            let mut truncated = false;
-            loop {
-                match pipe.read(&mut chunk) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let remaining = MAX_STDERR_BYTES.saturating_sub(captured.len());
-                        if remaining > 0 {
-                            let take = n.min(remaining);
-                            captured.extend_from_slice(&chunk[..take]);
-                            if take < n {
-                                truncated = true;
-                            }
-                        } else {
-                            truncated = true;
-                        }
-                    }
-                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
-            let mut text = String::from_utf8_lossy(&captured).into_owned();
-            if truncated {
-                text.push_str("\n... [stderr truncated]");
-            }
-            text
-        })
-    });
-
-    let status = wait_with_timeout(&mut child, options.timeout, &out_path)?;
-
-    let stderr_text = stderr_handle
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_default();
-
-    if out_path.is_file() {
+    if run.output_ready {
         let raw = fs::read(&out_path).context("failed to read RenderDoc replay output")?;
         let value: serde_json::Value =
             serde_json::from_slice(&raw).context("invalid RenderDoc replay JSON")?;
@@ -374,44 +387,22 @@ fn run_backend(
         return Ok(capture);
     }
 
-    let detail = stderr_text.trim();
+    let status_desc = run
+        .status
+        .map_or_else(|| "terminated".to_owned(), |s| s.to_string());
+    let detail = run.stderr.trim();
     if detail.is_empty() {
         bail!(
             "RenderDoc {} replay exited with {} without producing output",
             backend.label(),
-            status
+            status_desc
         );
     } else {
         bail!(
             "RenderDoc {} replay failed ({}): {}",
             backend.label(),
-            status,
+            status_desc,
             detail
         );
-    }
-}
-
-fn wait_with_timeout(
-    child: &mut Child,
-    timeout: Duration,
-    out_path: &Path,
-) -> Result<std::process::ExitStatus> {
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
-        }
-        if start.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            if out_path.is_file() {
-                bail!(
-                    "RenderDoc replay produced output but process did not exit within {}s",
-                    timeout.as_secs()
-                );
-            }
-            bail!("RenderDoc replay timed out after {}s", timeout.as_secs());
-        }
-        std::thread::sleep(Duration::from_millis(40));
     }
 }

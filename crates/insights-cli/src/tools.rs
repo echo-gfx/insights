@@ -6,7 +6,30 @@ use insights_tools::{ToolKind, discover};
 use serde_json::json;
 use std::{fs, path::PathBuf};
 
-pub fn doctor(output: &Output) -> Result<()> {
+pub fn doctor(output: &Output, download_trace_processor: bool, clear_cache: bool) -> Result<()> {
+    if clear_cache {
+        let cleared = insights_tools::cache::clear_decode_caches()?;
+        let mb = format!("{:.2}", cleared.bytes as f64 / (1024.0 * 1024.0));
+        eprintln!(
+            "{}",
+            tf!(
+                "cli.tools.cleared_decode_cache",
+                files = cleared.files,
+                mb = mb
+            )
+        );
+    }
+    if download_trace_processor {
+        let installed = insights_tools::trace_processor::download_prebuilt()?;
+        eprintln!(
+            "{}",
+            tf!(
+                "cli.tools.installed_trace_processor",
+                version = insights_tools::trace_processor::TRACE_PROCESSOR_VERSION,
+                path = installed.display()
+            )
+        );
+    }
     let mut lines = vec![
         format!(
             "Echo Insights {} · {}",
@@ -70,16 +93,34 @@ pub fn doctor(output: &Output) -> Result<()> {
         detail = rdc_detail
     ));
     let settings = ["INSIGHTS_RENDERDOC_PYTHON", "INSIGHTS_PIX_STORAGE"].map(|key| {
-        let ok = std::env::var_os(key)
-            .map(PathBuf::from)
-            .is_some_and(|p| p.is_absolute() && p.is_file());
+        let resolved = if key == "INSIGHTS_PIX_STORAGE" {
+            insights_tools::resolve_pix_storage().ok().flatten()
+        } else {
+            std::env::var_os(key)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute() && p.is_file())
+        };
+        let ok = resolved.is_some();
         lines.push(format!(
             "{key} · {}",
             tr(if ok { "configured" } else { "unset or invalid" })
         ));
-        json!({"env":key,"configured":ok})
+        json!({"env":key,"configured":ok,"path":resolved})
     });
-    output.write(&json!({"platform":std::env::consts::OS,"tracy":true,"rgp":true,"rdc":true,"rdc_replay":rdc_replay,"sqlite":true,"gui":cfg!(feature="gui"),"tools":entries,"settings":settings,"perf_event_paranoid":perf}),||lines.join("\n"))
+    let cache_stats = insights_tools::cache::decode_cache_stats();
+    let cache_mb = format!("{:.2}", cache_stats.bytes as f64 / (1024.0 * 1024.0));
+    let cache_path = cache_stats
+        .root
+        .as_ref()
+        .map(|p| format!(" · {}", p.display()))
+        .unwrap_or_default();
+    lines.push(tf!(
+        "cli.tools.decode_cache_line",
+        files = cache_stats.files,
+        mb = cache_mb,
+        path = cache_path
+    ));
+    output.write(&json!({"platform":std::env::consts::OS,"tracy":true,"rgp":true,"rdc":true,"rdc_replay":rdc_replay,"sqlite":true,"gui":cfg!(feature="gui"),"tools":entries,"settings":settings,"decode_cache":{"files":cache_stats.files,"bytes":cache_stats.bytes,"path":cache_stats.root},"perf_event_paranoid":perf}),||lines.join("\n"))
 }
 
 #[derive(clap::Args)]

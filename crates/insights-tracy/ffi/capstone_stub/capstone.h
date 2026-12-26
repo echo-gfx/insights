@@ -21,6 +21,7 @@ typedef enum cs_err {
 typedef enum cs_arch {
     CS_ARCH_ARM = 0,
     CS_ARCH_ARM64 = 1,
+    CS_ARCH_AARCH64 = 1,
     CS_ARCH_X86 = 3
 } cs_arch;
 
@@ -52,7 +53,8 @@ typedef enum arm_op_type {
 } arm_op_type;
 
 typedef enum arm64_op_type {
-    ARM64_OP_IMM = 2
+    ARM64_OP_IMM = 2,
+    AARCH64_OP_IMM = 2
 } arm64_op_type;
 
 typedef struct cs_x86_op {
@@ -91,6 +93,7 @@ typedef struct cs_detail {
     cs_x86 x86;
     cs_arm arm;
     cs_arm64 arm64;
+    cs_arm64 aarch64;
 } cs_detail;
 
 typedef struct cs_insn {

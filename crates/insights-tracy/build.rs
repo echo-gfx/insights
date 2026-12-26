@@ -8,6 +8,8 @@ const TRACY_SOURCES: &[&str] = &[
     "public/common/TracySocket.cpp",
     "public/common/TracyStackFrames.cpp",
     "public/common/TracySystem.cpp",
+    "server/TracyBroadcast.cpp",
+    "server/TracyLocks.cpp",
     "server/TracyMemory.cpp",
     "server/TracyMmap.cpp",
     "server/TracyPrint.cpp",
@@ -107,13 +109,17 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let tracy_dir = dunce::canonicalize(manifest_dir.join("../../third_party/tracy"))
         .expect("vendored third_party/tracy directory must exist");
-    let zstd_include = PathBuf::from(
-        env::var("DEP_INSIGHTS_ZSTD_INCLUDE")
-            .expect("insights-zstd-sys must export DEP_INSIGHTS_ZSTD_INCLUDE"),
-    );
+    let zstd_include =
+        PathBuf::from(env::var("DEP_ZSTD_INCLUDE").expect("zstd-sys must export DEP_ZSTD_INCLUDE"));
+
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        // TracySystem.cpp calls GetUserNameA (advapi32); Rust std only pre-links kernel32 et al.
+        println!("cargo:rustc-link-lib=advapi32");
+    }
 
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=ffi/capstone_stub/capstone.h");
+    println!("cargo:rerun-if-changed=ffi/ppqsort_stub/ppqsort.h");
     println!("cargo:rerun-if-changed=ffi/tracy_bridge.hpp");
     println!("cargo:rerun-if-changed=ffi/tracy_bridge.cpp");
 
@@ -124,6 +130,7 @@ fn main() {
         .define("NO_PARALLEL_SORT", None)
         .define("TRACY_NO_STATISTICS", None)
         .include(manifest_dir.join("ffi/capstone_stub"))
+        .include(manifest_dir.join("ffi/ppqsort_stub"))
         .include(manifest_dir.join("ffi"))
         .include(&zstd_include)
         .include(tracy_dir.join("public/common"))

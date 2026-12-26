@@ -6,7 +6,7 @@ use insights_cli::{
 
 use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use insights_i18n::{Language, set_locale, t};
+use insights_i18n::{Language, set_locale, t, tf};
 use insights_ingest::{OpenOptions, manifest};
 use insights_model::TrackDomain;
 use insights_query::{
@@ -59,6 +59,10 @@ enum Command {
     },
     #[command(about = t!("cli.app.list_built_in_readers_and_optional"))]
     Doctor {
+        #[arg(long, help = t!("cli.tools.download_trace_processor_help"))]
+        download_trace_processor: bool,
+        #[arg(long, help = t!("cli.tools.clear_decode_cache_help"))]
+        clear_cache: bool,
         #[command(flatten)]
         output: Output,
     },
@@ -170,7 +174,34 @@ fn requested_language() -> Language {
     language
 }
 
+fn try_run_internal_worker() -> Option<ExitCode> {
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next()?;
+    if first != insights_ingest::sqlite::INTERNAL_PIX_WORKER_ARG {
+        return None;
+    }
+    let (Some(capture), Some(dll), Some(out_json)) = (args.next(), args.next(), args.next()) else {
+        eprintln!("error: internal PIX SQLite worker expects <capture> <dll> <out_json>");
+        return Some(ExitCode::FAILURE);
+    };
+    match insights_ingest::sqlite::run_pix_sqlite_worker(
+        std::path::Path::new(&capture),
+        std::path::Path::new(&dll),
+        std::path::Path::new(&out_json),
+    ) {
+        Ok(()) => Some(ExitCode::SUCCESS),
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            Some(ExitCode::FAILURE)
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    if let Some(code) = try_run_internal_worker() {
+        return code;
+    }
+    insights_ingest::sqlite::enable_self_worker_isolation();
     set_locale(requested_language().resolve());
     let cli = match Cli::try_parse() {
         Ok(c) => c,
@@ -192,6 +223,59 @@ fn main() -> ExitCode {
     }
 }
 
+fn open_with_trace_processor_prompt(
+    path: &std::path::Path,
+    options: OpenOptions,
+) -> Result<manifest::SessionBundle> {
+    match insights_ingest::open_with_options(path, options.clone()) {
+        Ok(bundle) => Ok(bundle),
+        Err(err) if insights_ingest::perfetto::is_missing_trace_processor(&err) => {
+            use std::io::{IsTerminal, Write};
+            let auto = std::env::var("INSIGHTS_AUTO_DOWNLOAD_TRACE_PROCESSOR")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+            if !auto && !interactive {
+                return Err(err);
+            }
+            let confirmed = if auto {
+                true
+            } else if let Some(spec) = insights_tools::trace_processor::current_prebuilt() {
+                let mb = format!("{:.1}", spec.file_size as f64 / (1024.0 * 1024.0));
+                eprintln!(
+                    "{}",
+                    tf!(
+                        "cli.tools.trace_processor_missing_prompt",
+                        version = spec.version,
+                        mb = mb
+                    )
+                );
+                eprint!("{}", t!("cli.tools.trace_processor_download_confirm"));
+                let _ = std::io::stderr().flush();
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                let trimmed = answer.trim();
+                trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes")
+            } else {
+                false
+            };
+            if !confirmed {
+                return Err(err);
+            }
+            let installed = insights_tools::trace_processor::download_prebuilt()?;
+            eprintln!(
+                "{}",
+                tf!(
+                    "cli.tools.installed_trace_processor",
+                    version = insights_tools::trace_processor::TRACE_PROCESSOR_VERSION,
+                    path = installed.display()
+                )
+            );
+            insights_ingest::open_with_options(path, options)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 fn run(command: Option<Command>) -> Result<()> {
     let Some(command) = command else {
         #[cfg(feature = "gui")]
@@ -208,10 +292,11 @@ fn run(command: Option<Command>) -> Result<()> {
             options,
             output,
         } => {
-            let bundle = insights_ingest::open_with_options(
+            let bundle = open_with_trace_processor_prompt(
                 &path,
                 OpenOptions {
-                    rdc_no_cache: options.no_cache,
+                    no_cache: options.no_cache,
+                    ..OpenOptions::default()
                 },
             )?;
             let a = analyze(
@@ -234,10 +319,11 @@ fn run(command: Option<Command>) -> Result<()> {
             output,
         } => {
             let open_opts = OpenOptions {
-                rdc_no_cache: options.no_cache,
+                no_cache: options.no_cache,
+                ..OpenOptions::default()
             };
-            let base = insights_ingest::open_with_options(&base, open_opts)?;
-            let head = insights_ingest::open_with_options(&head, open_opts)?;
+            let base = open_with_trace_processor_prompt(&base, open_opts.clone())?;
+            let head = open_with_trace_processor_prompt(&head, open_opts)?;
             let budget = options.budget()?;
             let c = compare(
                 &base.session,
@@ -253,12 +339,21 @@ fn run(command: Option<Command>) -> Result<()> {
                 output.write(&c, || report::diff(&c))?;
             }
         }
-        Command::Doctor { output } => tools::doctor(&output)?,
+        Command::Doctor {
+            download_trace_processor,
+            clear_cache,
+            output,
+        } => tools::doctor(&output, download_trace_processor, clear_cache)?,
         Command::Bundle { directory, primary } => {
             let file = manifest::save_directory(&directory, primary.as_deref())?;
             println!("{}", file.display());
         }
-        Command::Links { path, output } => report::links(&insights_ingest::open(&path)?, &output)?,
+        Command::Links { path, output } => {
+            report::links(
+                &open_with_trace_processor_prompt(&path, OpenOptions::default())?,
+                &output,
+            )?;
+        }
         Command::Bind {
             manifest: file,
             asset,

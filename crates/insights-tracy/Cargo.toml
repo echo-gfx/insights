@@ -7,7 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 insights-model.workspace = true
-insights-zstd-sys.workspace = true
+zstd-sys.workspace = true
 thiserror.workspace = true
 
 [build-dependencies]

@@ -571,3 +571,103 @@ class OpenCaptureFile:
         counter.samples
     );
 }
+
+#[test]
+fn lingering_shutdown_after_atomic_output_is_reaped_and_cached() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let Some(python) = find_python() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().join("cache");
+    let rdc_path = dir.path().join("hang_shutdown.rdc");
+    let log_path = dir.path().join("runs.log");
+    write_dummy_rdc(&rdc_path);
+
+    // Simulate a Windows Vulkan/Qt driver that hangs inside Shutdown() after
+    // `worker.py` has already atomically written `replay.json`.
+    let hanging_rd = FAKE_RENDERDOC_TIMED.replace(
+        "    def Shutdown(self):\n        pass",
+        "    def Shutdown(self):\n        import time\n        time.sleep(30)",
+    );
+    fs::write(dir.path().join("renderdoc.py"), hanging_rd).unwrap();
+
+    let _env = EnvGuard::set(&[
+        ("PYTHONPATH", Some(dir.path().to_str().unwrap())),
+        ("INSIGHTS_RDC_CACHE_DIR", Some(cache_dir.to_str().unwrap())),
+        ("FAKE_REPLAY_LOG", Some(log_path.to_str().unwrap())),
+        ("FAKE_NO_TIMING", None),
+        ("FAKE_UNSUPPORTED", None),
+        ("FAKE_STDERR_BYTES", None),
+    ]);
+
+    let opts = ReplayOptions {
+        python: Some(python),
+        use_cache: true,
+        timeout: Duration::from_secs(15),
+        output_grace: Duration::from_millis(150),
+        ..ReplayOptions::default()
+    };
+    let started = std::time::Instant::now();
+    let session = open_session(&rdc_path, &opts).unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "must reap lingering Shutdown() promptly after atomic output write"
+    );
+    assert_eq!(session.frames.len(), 1);
+    assert_eq!(session.frames[0].duration_ns(), 3_500_000);
+    assert_eq!(fs::read_to_string(&log_path).unwrap().lines().count(), 1);
+
+    // Result must have been persisted to the disk cache.
+    let cached = open_session(&rdc_path, &opts).unwrap();
+    assert_eq!(cached.frames[0].duration_ns(), 3_500_000);
+    assert_eq!(fs::read_to_string(&log_path).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn cancelling_replay_terminates_worker_without_header_only_fallback() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let Some(python) = find_python() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().join("cache");
+    let rdc_path = dir.path().join("slow_cancel.rdc");
+    write_dummy_rdc(&rdc_path);
+
+    let slow_rd = FAKE_RENDERDOC_TIMED.replace(
+        "    def OpenCapture(self, *args):\n        return 0, Controller()",
+        "    def OpenCapture(self, *args):\n        import time\n        time.sleep(30)\n        return 0, Controller()",
+    );
+    fs::write(dir.path().join("renderdoc.py"), slow_rd).unwrap();
+
+    let _env = EnvGuard::set(&[
+        ("PYTHONPATH", Some(dir.path().to_str().unwrap())),
+        ("INSIGHTS_RDC_CACHE_DIR", Some(cache_dir.to_str().unwrap())),
+        ("FAKE_NO_TIMING", None),
+        ("FAKE_UNSUPPORTED", None),
+        ("FAKE_STDERR_BYTES", None),
+    ]);
+
+    let cancel = insights_tools::process::CancelToken::new();
+    let cancel_bg = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        cancel_bg.cancel();
+    });
+
+    let opts = ReplayOptions {
+        python: Some(python),
+        use_cache: false,
+        timeout: Duration::from_secs(15),
+        cancel: Some(cancel),
+        ..ReplayOptions::default()
+    };
+    let started = std::time::Instant::now();
+    let err = open_session(&rdc_path, &opts).unwrap_err();
+    assert!(
+        insights_rdc::is_cancelled(&err),
+        "unexpected error: {err:#}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+}

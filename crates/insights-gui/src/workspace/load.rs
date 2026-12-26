@@ -8,15 +8,52 @@ use super::{AppPage, GPU_BUBBLE_THRESHOLD_NS, Workspace};
 #[cfg(test)]
 use crate::session::load_synthetic_demo;
 use crate::session::{FrameSummaryStats, LoadedSession, load_session_with_options};
-use gpui_kit::{App, Context, Window};
+use gpui_kit::{App, Context, Task, Window};
 use insights_ingest::manifest::LinkedAsset;
-use insights_model::{TraceSession, TrackId};
+use insights_model::{SourceFormat, TraceSession, TrackId};
 use insights_query::{
     GpuBubble, GpuBubbleReport, MarkerSummary, detect_gpu_bubbles, summarize_markers,
 };
+use insights_tools::process::CancelToken;
+
+/// Owned in-flight load for one workspace slot (single-flight per side).
+///
+/// Dropping an unfinished `ActiveLoad` (when superseded, cancelled, or when the
+/// workspace closes) immediately signals its [`CancelToken`] to terminate any
+/// underlying replay/converter process tree and drops the UI completion task.
+pub(crate) struct ActiveLoad {
+    pub(crate) label: String,
+    pub(crate) cancel: CancelToken,
+    finished: bool,
+    _task: Task<()>,
+}
+
+impl ActiveLoad {
+    fn finish(mut self) {
+        self.finished = true;
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(label: &str, cancel: CancelToken, cx: &Context<Workspace>) -> Self {
+        Self {
+            label: label.to_owned(),
+            cancel,
+            finished: false,
+            _task: cx.spawn(async move |_, _| {}),
+        }
+    }
+}
+
+impl Drop for ActiveLoad {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.cancel.cancel();
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum LoadTarget {
+pub(crate) enum LoadTarget {
     Primary,
     Comparison,
     CompareBase,
@@ -183,26 +220,7 @@ impl Workspace {
             let picked = rfd::AsyncFileDialog::new()
                 .add_filter(
                     t!("ui.load.trace_or_manifest"),
-                    &[
-                        "pftrace",
-                        "perfetto-trace",
-                        "pb",
-                        "gz",
-                        "json",
-                        "csv",
-                        "tracy",
-                        "rgp",
-                        "sqlite",
-                        "sqlite3",
-                        "nsys-rep",
-                        "utrace",
-                        "pix3",
-                        "ngfx-gputrace",
-                        "ngfx-capture",
-                        "ngfx-bincap",
-                        "wpix",
-                        "rdc",
-                    ],
+                    insights_ingest::SUPPORTED_TRACE_EXTENSIONS,
                 )
                 .pick_file()
                 .await;
@@ -214,18 +232,37 @@ impl Workspace {
         })
         .detach();
     }
+    pub(super) fn active_load(&self) -> Option<(usize, &str)> {
+        self.active_loads
+            .iter()
+            .enumerate()
+            .find_map(|(side, load)| load.as_ref().map(|active| (side, active.label.as_str())))
+    }
+
+    pub(crate) fn cancel_load(&mut self, side: usize, cx: &mut Context<Self>) {
+        if side < self.active_loads.len() && self.active_loads[side].take().is_some() {
+            self.load_generation[side] += 1;
+            self.status_message = Some(t!("ui.load.cancelled").into());
+            cx.notify();
+        }
+    }
+
     fn start_load(
         &mut self,
         target: LoadTarget,
         path: Option<PathBuf>,
-        rdc_no_cache: bool,
+        no_cache: bool,
         cx: &mut Context<Self>,
     ) {
         let side = usize::from(target == LoadTarget::Comparison);
         self.load_generation[side] += 1;
         let ticket = self.load_generation[side];
+        // Dropping the previous slot cancels its underlying subprocess tree immediately.
+        self.active_loads[side] = None;
         self.status_message = None;
-        self.pending_loads[side] = Some(path.as_ref().map_or_else(
+        self.pending_tp_retry = None;
+        let retry_path = path.clone();
+        let label = path.as_ref().map_or_else(
             || t!("ui.load.generating_demo").to_owned(),
             |p| {
                 let is_rdc = p
@@ -238,43 +275,80 @@ impl Workspace {
                     tf!("ui.load.loading", v = p.display())
                 }
             },
-        ));
-        cx.notify();
-        let options = insights_ingest::OpenOptions { rdc_no_cache };
-        let task = cx.background_executor().spawn(async move {
-            let loaded = match target {
-                #[cfg(test)]
-                LoadTarget::Demo(slices, frames) => load_synthetic_demo(slices, frames)?,
-                _ => load_session_with_options(path.as_deref(), options)?,
-            };
-            Ok::<_, anyhow::Error>(SessionSlot::new(loaded, path))
+        );
+        let cancel = CancelToken::new();
+        let options = insights_ingest::OpenOptions {
+            no_cache,
+            cancel: Some(cancel.clone()),
+        };
+        let bg_task = cx.background_executor().spawn(async move {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let loaded = match target {
+                    #[cfg(test)]
+                    LoadTarget::Demo(slices, frames) => load_synthetic_demo(slices, frames)?,
+                    _ => load_session_with_options(path.as_deref(), options)?,
+                };
+                Ok::<_, anyhow::Error>(SessionSlot::new(loaded, path))
+            }));
+            match outcome {
+                Ok(result) => result,
+                Err(payload) => {
+                    let detail = payload
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_owned())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "unexpected internal error".to_owned());
+                    Err(anyhow::anyhow!("trace loader panicked: {detail}"))
+                }
+            }
         });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
+        let ui_task = cx.spawn(async move |this, cx| {
+            let result = bg_task.await;
             let _ = this.update(cx, |ws, cx| {
                 if ws.load_generation[side] != ticket {
                     return;
                 }
-                ws.pending_loads[side] = None;
+                if let Some(active) = ws.active_loads[side].take() {
+                    active.finish();
+                }
                 let slot = match result {
                     Ok(slot) => slot,
+                    Err(err) if insights_ingest::is_cancelled(&err) => {
+                        ws.status_message = Some(t!("ui.load.cancelled").into());
+                        cx.notify();
+                        return;
+                    }
                     Err(err) => {
-                        ws.status_message = Some(tf!(
-                            "ui.load.could_not_load_trace",
-                            err = format!("{:#}", err)
-                        ));
+                        if insights_ingest::perfetto::is_missing_trace_processor(&err) {
+                            ws.pending_tp_retry = retry_path.clone().map(|p| (target, p, no_cache));
+                            ws.status_message = Some(tf!(
+                                "ui.load.trace_processor_not_installed",
+                                version = insights_tools::trace_processor::TRACE_PROCESSOR_VERSION
+                            ));
+                        } else {
+                            ws.status_message = Some(tf!(
+                                "ui.load.could_not_load_trace",
+                                err = format!("{:#}", err)
+                            ));
+                        }
                         cx.notify();
                         return;
                     }
                 };
+                let rdc_fallback_warning = (slot.session.source_format == SourceFormat::RenderDoc
+                    && slot.session.tracks.is_empty())
+                .then(|| slot.session.warnings.first().cloned())
+                .flatten();
                 if let Some(path) = slot.session_path.clone() {
                     let path = std::path::absolute(&path).unwrap_or(path);
                     ws.update_preferences(|prefs| prefs.record_recent_file(path), cx);
                 }
                 ws.evidence.reset();
+                ws.cache_stats = insights_tools::cache::decode_cache_stats();
                 if target == LoadTarget::Comparison {
                     ws.comparison = Some(slot);
                     ws.recompute_search_matches(cx);
+                    App::notify(cx, ws.settings.entity_id());
                 } else {
                     ws.base = slot;
                     ws.has_loaded_session = true;
@@ -286,16 +360,26 @@ impl Workspace {
                     LoadTarget::Demo(..) => true,
                     _ => false,
                 };
-                ws.page = if open_single && ws.comparison.is_none() && ws.pending_loads[1].is_none()
+                ws.page = if open_single && ws.comparison.is_none() && ws.active_loads[1].is_none()
                 {
                     AppPage::Workspace
                 } else {
                     AppPage::Compare
                 };
                 ws.reset_comparison(cx);
+                if let Some(warning) = rdc_fallback_warning {
+                    ws.status_message = Some(warning);
+                    cx.notify();
+                }
             });
-        })
-        .detach();
+        });
+        self.active_loads[side] = Some(ActiveLoad {
+            label,
+            cancel,
+            finished: false,
+            _task: ui_task,
+        });
+        cx.notify();
     }
     pub(super) fn reset_primary(&mut self, cx: &mut Context<Self>) {
         self.selection = None;
@@ -306,6 +390,7 @@ impl Workspace {
         self.panels
             .timeline
             .update(cx, |panel, cx| panel.sync_session(&self.base.session, cx));
+        self.cache_stats = insights_tools::cache::decode_cache_stats();
         self.recompute_search_matches(cx);
         self.panels.notify_all(cx);
         App::notify(cx, self.settings.entity_id());
@@ -320,10 +405,54 @@ impl Workspace {
         self.evidence.reset();
         std::mem::swap(&mut self.base, head);
         self.load_generation.iter_mut().for_each(|v| *v += 1);
-        self.pending_loads = [None, None];
+        self.active_loads = [None, None];
         self.reset_primary(cx);
         self.swap_pair(cx);
         self.status_message = Some(t!("ui.load.swapped_base_and_head").into());
+    }
+    pub(crate) fn download_trace_processor(&mut self, cx: &mut Context<Self>) {
+        if self.downloading_tp {
+            return;
+        }
+        self.downloading_tp = true;
+        self.status_message = Some(tf!(
+            "ui.load.downloading_trace_processor",
+            version = insights_tools::trace_processor::TRACE_PROCESSOR_VERSION
+        ));
+        App::notify(cx, self.settings.entity_id());
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { insights_tools::trace_processor::download_prebuilt() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |ws, cx| {
+                ws.downloading_tp = false;
+                match result {
+                    Ok(installed) => {
+                        ws.rescan_bridge_tools(cx);
+                        // Re-check live pending_tp_retry so opening another trace mid-download is never clobbered.
+                        if let Some((target, path, no_cache)) = ws.pending_tp_retry.take() {
+                            ws.start_load(target, Some(path), no_cache, cx);
+                        } else {
+                            ws.status_message = Some(tf!(
+                                "ui.load.downloaded_trace_processor",
+                                path = installed.display()
+                            ));
+                            App::notify(cx, ws.settings.entity_id());
+                            cx.notify();
+                        }
+                    }
+                    Err(err) => {
+                        ws.status_message =
+                            Some(tf!("ui.load.failed_download_trace_processor", err = err));
+                        App::notify(cx, ws.settings.entity_id());
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 }
 

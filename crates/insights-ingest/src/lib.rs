@@ -5,10 +5,11 @@ pub mod chrome;
 mod events;
 pub mod manifest;
 pub mod perfetto;
-mod perfetto_proto;
 pub mod rdc;
+pub mod sqlite;
 pub mod synthetic;
 pub mod tabular;
+mod vendor_cli;
 
 use insights_model::{SourceFormat, TraceSession};
 use std::path::Path;
@@ -19,9 +20,8 @@ pub trait Ingestor {
     fn ingest(&self, path: &Path) -> anyhow::Result<TraceSession>;
 }
 
-mod sqlite;
-
 use anyhow::{Context, bail};
+pub use manifest::SUPPORTED_TRACE_EXTENSIONS;
 use manifest::{ManifestAssetKind as Kind, ManifestIngestor, SessionBundle};
 use std::io::{BufRead, BufReader, Read};
 use tabular::Columns;
@@ -29,10 +29,17 @@ use tabular::Columns;
 type Reader<'a> = &'a dyn Fn(&Path, Kind, &Columns) -> anyhow::Result<TraceSession>;
 
 /// Options controlling how a capture or manifest is opened.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct OpenOptions {
-    /// Bypass the local RenderDoc replay cache and force a fresh replay.
-    pub rdc_no_cache: bool,
+    /// Bypass local decode and replay caches and force a fresh conversion or replay.
+    pub no_cache: bool,
+    /// Optional cooperative cancellation token propagated to long-running backends.
+    pub cancel: Option<insights_tools::process::CancelToken>,
+}
+
+/// Returns `true` if `err` was produced by cooperative cancellation.
+pub fn is_cancelled(err: &anyhow::Error) -> bool {
+    insights_rdc::is_cancelled(err)
 }
 
 /// Open a trace file, manifest, or capture directory into a session bundle.
@@ -43,7 +50,7 @@ pub fn open(path: &Path) -> anyhow::Result<SessionBundle> {
 /// Open a trace file, manifest, or capture directory with explicit ingest options.
 pub fn open_with_options(path: &Path, options: OpenOptions) -> anyhow::Result<SessionBundle> {
     let reader = |p: &Path, kind: Kind, columns: &Columns| {
-        read_asset_with_options(p, kind, columns, options)
+        read_asset_with_options(p, kind, columns, options.clone())
     };
     open_with(path, &reader)
 }
@@ -131,62 +138,84 @@ pub fn read_asset_with_options(
     columns: &Columns,
     options: OpenOptions,
 ) -> anyhow::Result<TraceSession> {
+    if options
+        .cancel
+        .as_ref()
+        .is_some_and(insights_tools::process::CancelToken::is_cancelled)
+    {
+        return Err(insights_tools::process::RunError::Cancelled.into());
+    }
+    let use_cache = !options.no_cache;
     if let Some(prefix) = &columns.track_prefix {
         anyhow::ensure!(
             kind == Kind::Perfetto,
             "columns.track_prefix requires a Perfetto trace"
         );
-        return perfetto::read_filtered(path, prefix);
+        return perfetto::read_filtered_with_options(path, prefix, use_cache);
     }
     let extension = path
         .extension()
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase();
-    // Native reports can be opened in their own viewer even with no timeline reader.
-    let native = match (kind, extension.as_str()) {
-        (Kind::Unreal, "utrace") => Some(SourceFormat::Unreal),
-        (Kind::NsightSystems, "nsys-rep") => Some(SourceFormat::NsightSystems),
-        (Kind::NsightGraphics, "ngfx-gputrace" | "ngfx-bincap" | "ngfx-capture") => {
-            Some(SourceFormat::NsightGraphics)
+    // Native vendor recordings delegate to official CLI exporters (with caching) when
+    // installed, and otherwise stay available as viewer-only captures.
+    match (kind, extension.as_str()) {
+        (Kind::Unreal, "utrace") => return vendor_cli::open_utrace(path, use_cache),
+        (Kind::NsightSystems, "nsys-rep") => return vendor_cli::open_nsys_rep(path, use_cache),
+        (Kind::PresentMon, "etl") => return vendor_cli::open_presentmon_etl(path, use_cache),
+        (Kind::NsightGraphics, "ngfx-gputrace") => {
+            return vendor_cli::open_ngfx_gputrace(path, use_cache);
+        }
+        (Kind::NsightGraphics, "ngfx-bincap" | "ngfx-capture") => {
+            return viewer_only(
+                path,
+                SourceFormat::NsightGraphics,
+                &format!(
+                    "Open this native capture in {}. Import a timing export for timeline analysis.",
+                    kind.label()
+                ),
+            );
         }
         (Kind::Pix, "wpix" | "pix3")
             if !std::io::BufReader::new(std::fs::File::open(path)?)
                 .fill_buf()?
                 .starts_with(b"SQLite format 3\0") =>
         {
-            Some(SourceFormat::Pix)
+            return vendor_cli::open_pix_gpu_capture(path, use_cache);
         }
-        _ => None,
-    };
-    if let Some(format) = native {
-        return viewer_only(
-            path,
-            format,
-            &format!(
-                "Open this native capture in {}. Import a timing export for timeline analysis.",
-                kind.label()
-            ),
-        );
+        _ => {}
     }
     match kind {
         Kind::RenderDoc => insights_rdc::open_session(
             path,
             &insights_rdc::ReplayOptions {
-                use_cache: !options.rdc_no_cache,
+                use_cache,
+                cancel: options.cancel.clone(),
                 ..insights_rdc::ReplayOptions::default()
             },
         ),
-        Kind::Perfetto => perfetto::PerfettoIngestor.ingest(path),
-        Kind::Tracy => {
-            let mut s = insights_tracy::parse_file(path).context("native Tracy reader supports 0.9.0–0.11.1. For newer files import tracy-csvexport -u or -g CSV from the matching version")?;
-            if s.frames.is_empty() {
-                perfetto::detect_frames(&mut s);
-            } else {
-                s.metadata.frame_source = Some("tracy_frame_set".into());
+        Kind::Perfetto => perfetto::read_with_options(path, use_cache),
+        Kind::Tracy => match insights_tracy::parse_file(path) {
+            Ok(mut s) => {
+                if s.frames.is_empty() {
+                    perfetto::detect_frames(&mut s);
+                } else {
+                    s.metadata.frame_source = Some("tracy_frame_set".into());
+                }
+                Ok(s)
             }
-            Ok(s)
-        }
+            Err(insights_tracy::TracyError::VersionMismatch(detail)) => {
+                vendor_cli::open_tracy_via_csvexport(path, use_cache, &detail)
+            }
+            Err(err) => Err(err).with_context(|| {
+                format!(
+                    "native Tracy reader supports {}–{}. For other versions install `tracy-csvexport` (`INSIGHTS_TRACY_EXPORT`) or import `tracy-csvexport -u`/`-g` CSV",
+                    insights_tracy::SUPPORTED_MIN_VERSION,
+                    insights_tracy::SUPPORTED_MAX_VERSION,
+                )
+            }),
+        },
         Kind::RadeonGpuProfiler => Ok(insights_rgp::parse_file(path)?),
         Kind::ChromeTrace | Kind::FrameLog => {
             let mut r = input(path)?;
@@ -207,7 +236,7 @@ pub fn read_asset_with_options(
         Kind::Csv | Kind::PresentMon | Kind::MangoHud | Kind::Unreal => {
             tabular::csv(input(path)?, columns)
         }
-        Kind::Pix | Kind::NsightSystems => sqlite::read(path, kind),
+        Kind::Pix | Kind::NsightSystems => sqlite::read_with_options(path, kind, use_cache),
         _ => bail!(
             "{} is not a timeline source. Use a supported trace or frame log, and link additional captures in a manifest",
             kind.label()

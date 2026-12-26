@@ -15,6 +15,30 @@ pub use insights_model::CaptureMetadata as ManifestMetadata;
 pub const MANIFEST_FILE_NAME: &str = "insights.manifest.json";
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
+/// Canonical list of capture, timeline, and manifest file extensions supported by Echo Insights.
+/// Shared by `ManifestAssetKind::from_path` and desktop file dialogs so new formats stay in sync.
+pub const SUPPORTED_TRACE_EXTENSIONS: &[&str] = &[
+    "pftrace",
+    "perfetto-trace",
+    "pb",
+    "gz",
+    "json",
+    "csv",
+    "etl",
+    "tracy",
+    "rgp",
+    "sqlite",
+    "sqlite3",
+    "nsys-rep",
+    "utrace",
+    "pix3",
+    "wpix",
+    "ngfx-gputrace",
+    "ngfx-capture",
+    "ngfx-bincap",
+    "rdc",
+];
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InsightsManifest {
     pub schema_version: u32,
@@ -150,6 +174,7 @@ impl ManifestAssetKind {
             "rdc" => Self::RenderDoc,
             "json" => Self::ChromeTrace,
             "csv" => Self::Csv,
+            "etl" => Self::PresentMon,
             "nsys-rep" | "sqlite" | "sqlite3" => Self::NsightSystems,
             "wpix" | "pix3" => Self::Pix,
             "ngfx-gputrace" | "ngfx-capture" | "ngfx-bincap" => Self::NsightGraphics,
@@ -706,5 +731,20 @@ mod tests {
 
         let loaded = load(&gz_path).expect("gzipped manifest must load cleanly");
         assert_eq!(loaded.name, "gz-manifest");
+    }
+
+    #[test]
+    fn supported_trace_extensions_stay_in_sync_with_asset_kinds() {
+        for &ext in SUPPORTED_TRACE_EXTENSIONS {
+            if ext == "gz" {
+                continue;
+            }
+            let sample = format!("capture.{ext}");
+            assert_ne!(
+                ManifestAssetKind::from_path(Path::new(&sample)),
+                ManifestAssetKind::Attachment,
+                "SUPPORTED_TRACE_EXTENSIONS entry {ext:?} must map to a known ManifestAssetKind"
+            );
+        }
     }
 }

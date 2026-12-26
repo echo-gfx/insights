@@ -145,11 +145,8 @@ impl Workspace {
         let theme = style::ChromeStyle::panel_theme(cx.theme());
         let colors = style::ChromeStyle::new(cx.theme());
         let prompt = self
-            .pending_loads
-            .iter()
-            .flatten()
-            .next()
-            .cloned()
+            .active_load()
+            .map(|(_, label)| label.to_owned())
             .unwrap_or_else(|| t!("ui.workspace.drop_a_trace_or_manifest_here_or").into());
         let accent = colors.accent;
         let title = div()
@@ -323,10 +320,13 @@ impl Workspace {
             AppPage::Settings => None,
         }
         .map(|key| format!("{} · {}", tr(key.domain.label()), key.path.join(" / ")));
+        let active_load = self
+            .active_load()
+            .map(|(side, label)| (side, label.to_owned()));
         let context_text = if let Some(msg) = self
             .status_message
             .clone()
-            .or_else(|| self.pending_loads.iter().flatten().next().cloned())
+            .or_else(|| active_load.as_ref().map(|(_, label)| label.clone()))
         {
             msg
         } else if compare {
@@ -444,6 +444,31 @@ impl Workspace {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .child(context_text),
+                    )
+                    .when_some(active_load.map(|(side, _)| side), |this, side| {
+                        this.child(
+                            Button::new("cancel-load-btn")
+                                .ghost()
+                                .xsmall()
+                                .label(t!("ui.load.cancel"))
+                                .on_click(cx.listener(move |ws, _, _, cx| {
+                                    ws.cancel_load(side, cx);
+                                })),
+                        )
+                    })
+                    .when(
+                        self.pending_tp_retry.is_some() && !self.downloading_tp,
+                        |this| {
+                            this.child(
+                                Button::new("download-trace-processor-btn")
+                                    .primary()
+                                    .xsmall()
+                                    .label(t!("ui.load.download_trace_processor"))
+                                    .on_click(cx.listener(|ws, _, _, cx| {
+                                        ws.download_trace_processor(cx);
+                                    })),
+                            )
+                        },
                     )
                     .when_some(selection_path, |this, path| {
                         this.child(
