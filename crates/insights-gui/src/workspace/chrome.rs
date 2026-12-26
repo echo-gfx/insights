@@ -71,7 +71,7 @@ impl Workspace {
                             div()
                                 .flex()
                                 .items_center()
-                                .w(width - px(12.))
+                                .w(width - style::RAIL_ITEM_MARGIN * 2)
                                 .overflow_hidden()
                                 .rounded(style::SURFACE_RADIUS)
                                 .text_color(colors.secondary)
@@ -615,6 +615,7 @@ impl Workspace {
                                     }),
                                 );
                                 style::popup(
+                                    "shortcuts-help-enter",
                                     style::floating(div(), &t)
                                         .debug_selector(|| "shortcuts-help".into())
                                         .p_2()

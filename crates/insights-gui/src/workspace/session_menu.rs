@@ -100,7 +100,7 @@ fn recent_files(mut menu: PopupMenu, paths: &[PathBuf], ws: &WeakEntity<Workspac
                             .max_w(px(510.))
                             .build(window, cx)
                     })
-                    .map(|row| style::popup(row, px(-5.), cx.theme()))
+                    .map(|row| style::popup(("session-recent-enter", i), row, px(-5.), cx.theme()))
             })
             .accessibility_label(path.display().to_string())
             .on_click(move |_, _, cx| {
@@ -171,7 +171,14 @@ fn details(slot: &SessionSlot, unit: TimeUnit, side: &'static str) -> PopupMenuI
                             .child(value.clone()),
                     )
             }))
-            .map(|rows| style::popup(rows, px(-5.), cx.theme()))
+            .map(|rows| {
+                style::popup(
+                    format!("session-details-{side}-enter"),
+                    rows,
+                    px(-5.),
+                    cx.theme(),
+                )
+            })
     })
     .disabled(true)
 }
@@ -437,7 +444,12 @@ impl Workspace {
                         .detach();
                     menu
                 });
-                style::popup(div().child(menu.read(cx).clone()), px(-10.), cx.theme())
+                style::popup(
+                    "session-menu-enter",
+                    div().child(menu.read(cx).clone()),
+                    px(-10.),
+                    cx.theme(),
+                )
             })
     }
 }

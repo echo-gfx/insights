@@ -14,6 +14,8 @@ pub(crate) const TITLE_HEIGHT: Pixels = px(36.);
 pub(crate) const TITLE_BUTTON: Pixels = px(26.);
 pub(crate) const RAIL_WIDTH: Pixels = px(44.);
 pub(crate) const SIDEBAR_WIDTH: Pixels = px(144.);
+/// Horizontal margin between a rail item's edge and its highlight row.
+pub(crate) const RAIL_ITEM_MARGIN: Pixels = px(6.);
 pub(crate) const BUTTON_RADIUS: Pixels = px(5.);
 pub(crate) const SURFACE_RADIUS: Pixels = px(8.);
 pub(crate) const ROW: Pixels = px(28.);
@@ -90,11 +92,12 @@ pub(crate) fn enter_animation(theme: &Theme) -> gpui_kit::Animation {
 }
 
 pub(crate) fn popup<E: IntoElement + Styled + 'static>(
+    id: impl Into<ElementId>,
     surface: E,
     from: Pixels,
     theme: &Theme,
 ) -> gpui_kit::AnimationElement<E> {
-    surface.with_animation("popup-enter", enter_animation(theme), move |el, t| {
+    surface.with_animation(id, enter_animation(theme), move |el, t| {
         el.relative().top(from * (1. - t)).opacity(t)
     })
 }
