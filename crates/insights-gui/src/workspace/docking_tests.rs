@@ -385,6 +385,46 @@ fn language_switch_keeps_recordings_and_english_command_search(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn duration_legend_fits_both_workspaces(cx: &mut TestAppContext) {
+    use crate::theme::TimelineColoring;
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, true);
+    choose_menu_item(&mut cx, "timeline-coloring", 1);
+    assert_eq!(
+        ws.read_with(&cx, |ws, _| ws.prefs.timeline_coloring),
+        TimelineColoring::Duration
+    );
+    for page in ["ctrl-2", "ctrl-1"] {
+        cx.simulate_keystrokes(page);
+        for width in [720., 879., 880., 1080., 1280., 1440., 1920.] {
+            cx.simulate_resize(size(px(width), px(600.)));
+            cx.run_until_parked();
+            cx.update(|window, _| {
+                let coloring = window.find("timeline-coloring").bounds();
+                assert!(coloring.left() > window.find("search-center").bounds().right());
+                assert!(coloring.right() <= window.find("toggle-bottom-drawer").bounds().left());
+            });
+        }
+    }
+    choose_menu_item(&mut cx, "timeline-coloring", 0);
+    assert_eq!(
+        ws.read_with(&cx, |ws, _| ws.prefs.timeline_coloring),
+        TimelineColoring::Name
+    );
+}
+
+#[gpui_kit::test]
+fn appearance_applies_each_color_scale(cx: &mut TestAppContext) {
+    use crate::theme::ColorScale;
+    let (ws, mut cx) = mount(cx, false);
+    cx.simulate_keystrokes("ctrl-,");
+    for (index, scale) in ColorScale::ALL.into_iter().enumerate().rev() {
+        choose_menu_item(&mut cx, "pref-color-scale", index);
+        assert_eq!(ws.read_with(&cx, |ws, _| ws.prefs.color_scale), scale);
+    }
+}
+
+#[gpui_kit::test]
 fn settings_center_sections_and_scroll_to_the_window_edge(cx: &mut TestAppContext) {
     let (ws, mut cx) = mount(cx, false);
     cx.simulate_keystrokes("ctrl-,");
@@ -1081,6 +1121,7 @@ fn toolbar_controls_stop_mouse_down_propagation_for_windows_titlebar(cx: &mut Te
         "toggle-sidebar",
         "session-menu",
         "commands",
+        "timeline-coloring",
         "toggle-bottom-drawer",
         "toggle-inspector",
     ] {
@@ -1095,7 +1136,7 @@ fn toolbar_controls_stop_mouse_down_propagation_for_windows_titlebar(cx: &mut Te
     // Empty drag space between search-center and right panel toggles remains draggable.
     let empty_pos = cx.update(|window, _| {
         let search = window.find("search-center").bounds();
-        let right = window.find("toggle-bottom-drawer").bounds();
+        let right = window.find("timeline-coloring").bounds();
         gpui_kit::point((search.right() + right.left()) / 2., search.center().y)
     });
     assert!(

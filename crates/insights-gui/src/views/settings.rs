@@ -4,6 +4,7 @@ use gpui_kit::component::{
     Disableable, Icon, Selectable, Sizable,
     button::{ButtonGroup, ButtonVariants},
     checkbox::Checkbox,
+    menu::{DropdownMenu, PopupMenuItem},
     scroll::ScrollableElement,
     theme::{ActiveTheme, Theme},
 };
@@ -14,6 +15,7 @@ use gpui_kit::{
 use insights_i18n::{Language, t, tf, tr};
 use insights_tools::{Role, ToolKind};
 
+use crate::theme::ColorScale;
 use crate::{
     style::{self, ChromeStyle, DETAIL, GROUP_GAP, INSET, ROW, TEXT},
     theme::{ALLOWED_TARGET_FPS, TimeUnit, UserPreferences},
@@ -142,6 +144,49 @@ impl SettingsPage {
             })
     }
 
+    fn color_scale(&self, selected: ColorScale) -> impl IntoElement + use<> {
+        let workspace = self.workspace.clone();
+        let preview = |scale: ColorScale| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(style::scale_preview(80, move |t| scale.sample(t).fill))
+                .child(scale.label())
+        };
+        style::button("pref-color-scale")
+            .w(px(182.))
+            .justify_between()
+            .dropdown_caret(true)
+            .accessibility_label(format!(
+                "{} · {}",
+                t!("ui.settings.color_scale"),
+                selected.label()
+            ))
+            .child(preview(selected))
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.min_w(px(182.));
+                for scale in ColorScale::ALL {
+                    let ws = workspace.clone();
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| preview(scale))
+                            .accessibility_label(scale.label())
+                            .checked(scale == selected)
+                            .on_click(move |_, window, cx| {
+                                let _ = ws.update(cx, |ws, cx| {
+                                    ws.update_preferences(
+                                        |prefs| prefs.color_scale = scale,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+
     fn toggle(
         &self,
         id: &'static str,
@@ -247,7 +292,7 @@ impl SettingsPage {
         settings_section("settings-preferences")
             .flex()
             .flex_col()
-            .gap(GROUP_GAP)
+            .gap(if compact { px(6.) } else { GROUP_GAP })
             .child(
                 div()
                     .text_size(px(16.))
@@ -258,6 +303,10 @@ impl SettingsPage {
             .child(
                 section(IconName::Palette, t!("ui.settings.appearance"))
                     .child(row(t!("ui.settings.theme")).child(theme_choice))
+                    .child(
+                        row(t!("ui.settings.color_scale"))
+                            .child(self.color_scale(prefs.color_scale)),
+                    )
                     .child(row(t!("ui.settings.language")).child(language)),
             )
             .child(

@@ -1,6 +1,7 @@
 //! Semantic colors shared by the canvas, diff table and inspector.
+use crate::theme::ColorScale;
 use gpui_kit::component::theme::{Theme, oklch};
-use gpui_kit::{Hsla, rgb};
+use gpui_kit::{Hsla, Rgba, rgb};
 use insights_model::TrackDomain;
 use insights_query::comparison::Status;
 use std::sync::LazyLock;
@@ -29,16 +30,105 @@ pub(crate) fn name_color_index(name: &str) -> u8 {
     (hasher.finish() % 8) as u8
 }
 
+fn luminance(color: Hsla) -> f32 {
+    let Rgba { r, g, b, .. } = color.into();
+    let [r, g, b] = [r, g, b].map(|c| {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Swatch {
     pub fill: Hsla,
     pub ink: Hsla,
 }
 
+pub(crate) struct ScaleSample {
+    pub fill: Hsla,
+    ink: Hsla,
+    on_light: Hsla,
+    on_dark: Hsla,
+}
+
+impl ScaleSample {
+    // Thin strokes need contrast with the surface even at the ends of the scale.
+    pub(crate) fn stroke(&self, dark: bool) -> Hsla {
+        if dark { self.on_dark } else { self.on_light }
+    }
+}
+
+impl ColorScale {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Viridis,
+        Self::Cividis,
+        Self::Inferno,
+        Self::Magma,
+        Self::Plasma,
+    ];
+
+    fn gradient(self) -> colorous::Gradient {
+        match self {
+            Self::Viridis => colorous::VIRIDIS,
+            Self::Cividis => colorous::CIVIDIS,
+            Self::Inferno => colorous::INFERNO,
+            Self::Magma => colorous::MAGMA,
+            Self::Plasma => colorous::PLASMA,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Viridis => "Viridis",
+            Self::Cividis => "Cividis",
+            Self::Inferno => "Inferno",
+            Self::Magma => "Magma",
+            Self::Plasma => "Plasma",
+        }
+    }
+
+    pub(crate) fn sample(self, ratio: f32) -> &'static ScaleSample {
+        // Cache the entire ramp so painting a dense lane needs no color conversions.
+        static RAMPS: LazyLock<[[ScaleSample; 256]; ColorScale::ALL.len()]> = LazyLock::new(|| {
+            ColorScale::ALL.map(|scale| {
+                let gradient = scale.gradient();
+                std::array::from_fn(|i| {
+                    let color = gradient.eval_rational(i, 256);
+                    let fill = Hsla::from(rgb(u32::from_be_bytes([0, color.r, color.g, color.b])));
+                    let ink = if luminance(fill) > 0.179 {
+                        Hsla::black()
+                    } else {
+                        Hsla::white()
+                    };
+                    ScaleSample {
+                        fill,
+                        ink,
+                        on_light: fill.blend(Hsla::black().opacity(0.5)),
+                        on_dark: fill.blend(Hsla::white().opacity(0.5)),
+                    }
+                })
+            })
+        });
+        &RAMPS[self as usize][(ratio.clamp(0., 1.) * 255.).round() as usize]
+    }
+
+    pub(crate) fn duration(self, duration_ns: f64, budget_ns: u64) -> Swatch {
+        let ratio = (duration_ns / (2. * budget_ns.max(1) as f64)).sqrt();
+        let sample = self.sample(ratio as f32);
+        Swatch {
+            fill: sample.fill,
+            ink: sample.ink,
+        }
+    }
+}
+
 pub(crate) struct TimelinePalette {
     bands: [[Hsla; 8]; 3],
     pub ink: Hsla,
-    pub frame: [Hsla; 4],
     pub container: Hsla,
     pub mixed: Hsla,
 }
@@ -56,12 +146,6 @@ impl TimelinePalette {
                 hues[i].map(|h| oklch(lightness, [0.074, 0.05, 0.032][i], h))
             }),
             ink: rgb(if dark { 0xf4f7fb } else { 0x11151c }).into(),
-            frame: if dark {
-                [0x566574, 0x68798e, 0xf1ba66, 0xf17e72]
-            } else {
-                [0x8793a0, 0x68798e, 0x965100, 0xb33934]
-            }
-            .map(|v| rgb(v).into()),
             container: rgb(if dark { 0x3a424f } else { 0xbfc8d2 }).into(),
             mixed: rgb(if dark { 0x616c7b } else { 0x81909d }).into(),
         }
@@ -85,18 +169,42 @@ impl TimelinePalette {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::Rgba;
-    fn luminance(color: Hsla) -> f32 {
-        let Rgba { r, g, b, .. } = color.into();
-        let [r, g, b] = [r, g, b].map(|c| {
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
+
+    #[test]
+    fn data_scales_have_legible_labels_and_share_a_budget() {
+        for (index, scale) in ColorScale::ALL.into_iter().enumerate() {
+            assert_eq!(scale as usize, index);
+            for i in 0..=255 {
+                let swatch = scale.sample(i as f32 / 255.);
+                assert!(contrast(swatch.ink, swatch.fill) >= 4.5);
+            }
+            assert_eq!(scale.duration(0., 100).fill, scale.sample(0.).fill);
+            assert_eq!(scale.duration(50., 100).fill, scale.sample(0.5).fill);
+            assert_eq!(scale.duration(200., 100).fill, scale.sample(1.).fill);
+            assert_eq!(scale.duration(1e9, 100).fill, scale.sample(1.).fill);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn data_scale_strokes_contrast_with_both_themes(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::theme::{ActiveTheme, ThemeMode};
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(ThemeMode::Dark, cx);
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                Theme::change(mode, None, cx);
+                let t = cx.theme();
+                for scale in ColorScale::ALL {
+                    for i in 0..=255 {
+                        let stroke = scale.sample(i as f32 / 255.).stroke(t.is_dark());
+                        assert!(contrast(stroke, t.background) >= 3.);
+                        assert!(contrast(stroke, t.muted) >= 3.);
+                    }
+                }
             }
         });
-        0.2126 * r + 0.7152 * g + 0.0722 * b
     }
+
     fn contrast(a: Hsla, b: Hsla) -> f32 {
         let (a, b) = (luminance(a), luminance(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)

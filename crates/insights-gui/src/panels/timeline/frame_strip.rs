@@ -7,16 +7,16 @@ use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::theme::{ActiveTheme, Theme};
 use gpui_kit::{
-    Context, Font, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, SharedString, TextAlign, TextRun, bounds, canvas, div, fill, hsla, point,
-    prelude::*, px, size,
+    Context, Font, FontWeight, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, SharedString, TextAlign, TextRun, bounds, canvas, div, fill, point, prelude::*,
+    px, size,
 };
 use insights_i18n::{t, tf};
 use insights_model::TraceSession;
 use insights_query::GpuBubbleReport;
 
 use crate::session::{FrameSummaryStats, format_tick};
-use crate::theme::TimeUnit;
+use crate::theme::{ColorScale, TimeUnit};
 
 use super::{FrameStripDrag, TimelinePanel};
 
@@ -25,11 +25,34 @@ const FRAME_STRIP_HEIGHT: f32 = 46.0;
 
 pub(super) struct FrameCache {
     budget: u64,
-    dark: bool,
-    bars: std::rc::Rc<Vec<(f32, f32, f32, Hsla)>>,
+    bars: std::rc::Rc<Vec<FrameBar>>,
 }
-fn frame_bar_color(dur_ns: u64, budget_ns: u64, theme: &Theme) -> Hsla {
-    let tier = if dur_ns <= budget_ns / 2 {
+
+struct FrameBar {
+    x0: f32,
+    x1: f32,
+    height_ratio: f32,
+    tier: u8,
+}
+
+impl FrameBar {
+    fn over_budget(&self) -> bool {
+        self.tier >= 2
+    }
+
+    fn pixel_height(&self, usable_height: f32, budget_height: f32) -> f32 {
+        // Keep overruns visible even when a spike compresses the budget to a few pixels.
+        let minimum = if self.over_budget() {
+            budget_height + 1.
+        } else {
+            2.
+        };
+        (self.height_ratio * usable_height).max(minimum)
+    }
+}
+
+fn frame_tier(dur_ns: u64, budget_ns: u64) -> u8 {
+    if dur_ns <= budget_ns / 2 {
         0
     } else if dur_ns <= budget_ns {
         1
@@ -37,8 +60,7 @@ fn frame_bar_color(dur_ns: u64, budget_ns: u64, theme: &Theme) -> Hsla {
         2
     } else {
         3
-    };
-    crate::palette::TimelinePalette::get(theme.is_dark()).frame[tier]
+    }
 }
 
 pub(super) struct FrameStripParams<'a> {
@@ -47,6 +69,7 @@ pub(super) struct FrameStripParams<'a> {
     pub frame_stats: &'a FrameSummaryStats,
     pub gpu_bubbles: &'a GpuBubbleReport,
     pub budget_ns: u64,
+    pub color_scale: ColorScale,
     pub time_unit: TimeUnit,
     pub label_width: f32,
     pub window_label: &'a str,
@@ -71,6 +94,7 @@ impl TimelinePanel {
             frame_stats,
             gpu_bubbles,
             budget_ns,
+            color_scale,
             time_unit,
             label_width,
             window_label,
@@ -79,7 +103,7 @@ impl TimelinePanel {
             collapsible_ids,
             any_expanded,
         } = params;
-        let dark = theme.is_dark();
+        let fills = [0.15, 0.42, 0.68, 0.93].map(|t| color_scale.sample(t).fill);
         let world_start = self.viewport.world_start();
         let world_dur_u64 = self.viewport.world_duration().max(1);
         let world_dur = world_dur_u64 as f64;
@@ -94,26 +118,26 @@ impl TimelinePanel {
             .max((budget_ns as f64 * 1.25) as u64)
             .max(1) as f64;
         let mut cache = self.frame_cache.borrow_mut();
-        if cache
-            .as_ref()
-            .is_none_or(|c| c.budget != budget_ns || c.dark != dark)
-        {
-            let bars: Vec<(f32, f32, f32, Hsla)> = session
+        if cache.as_ref().is_none_or(|c| c.budget != budget_ns) {
+            let bars = session
                 .frames
                 .iter()
                 .map(|frame| {
-                    let dur = frame.end_ns.saturating_sub(frame.start_ns);
+                    let dur = frame.duration_ns();
                     let x0 =
                         ((frame.start_ns.saturating_sub(world_start)) as f64 / world_dur) as f32;
                     let x1 = ((frame.end_ns.saturating_sub(world_start)) as f64 / world_dur) as f32;
-                    let h_ratio = (dur as f64 / max_dur).clamp(0.10, 1.0) as f32;
-                    (x0, x1, h_ratio, frame_bar_color(dur, budget_ns, theme))
+                    FrameBar {
+                        x0,
+                        x1,
+                        height_ratio: (dur as f64 / max_dur) as f32,
+                        tier: frame_tier(dur, budget_ns),
+                    }
                 })
                 .collect();
 
             *cache = Some(FrameCache {
                 budget: budget_ns,
-                dark,
                 bars: std::rc::Rc::new(bars),
             });
         }
@@ -133,27 +157,15 @@ impl TimelinePanel {
             _ => None,
         };
 
-        let budget_ratio = (budget_ns as f64 / max_dur).clamp(0.05, 0.94) as f32;
+        let budget_ratio = (budget_ns as f64 / max_dur) as f32;
         let budget_label = format!("{:.1} ms", budget_ns as f64 / 1_000_000.0);
-        let budget_line_color = if dark {
-            theme.yellow.opacity(0.75)
-        } else {
-            hsla(32.0 / 360.0, 0.85, 0.38, 0.72)
-        };
-        let budget_ink = if dark {
-            theme.yellow
-        } else {
-            hsla(28.0 / 360.0, 0.88, 0.26, 0.98)
-        };
-        let label_pill_bg = theme.popover.opacity(0.92);
-        let label_pill_border = theme.border.opacity(0.9);
-        let dim_overlay = if dark {
-            hsla(220.0 / 360.0, 0.20, 0.04, 0.55)
-        } else {
-            hsla(220.0 / 360.0, 0.20, 0.14, 0.14)
-        };
-        let viewport_edge = theme.cyan.opacity(0.95);
-        let brush_fill = theme.cyan.opacity(0.28);
+        let budget_ink = theme.warning;
+        let budget_line_color = budget_ink.opacity(0.75);
+        let label_pill_bg = theme.popover.opacity(0.96);
+        let label_pill_border = theme.border;
+        let dim_overlay = theme.overlay;
+        let viewport_edge = theme.foreground;
+        let brush_fill = theme.foreground.opacity(0.18);
         let strip_bg = theme.group_box;
         let mono_font = theme.mono_font_family.clone();
         let bounds_cell = self.frame_bounds.clone();
@@ -446,19 +458,20 @@ impl TimelinePanel {
                                 let pad_y = 4.0_f32;
                                 let usable_h = (height - pad_y * 2.0).max(4.0);
 
-                                for (x0, x1, h_ratio, color) in bars.iter() {
-                                    let bx = x0 * width;
-                                    let bw = ((x1 - x0) * width - 1.0).max(1.5);
-                                    let bh = (h_ratio * usable_h).max(2.0);
+                                let budget_h = (budget_ratio * usable_h).max(2.);
+                                for bar in bars.iter() {
+                                    let bx = bar.x0 * width;
+                                    let bw = ((bar.x1 - bar.x0) * width - 1.0).max(1.5);
+                                    let bh = bar.pixel_height(usable_h, budget_h);
                                     let by = height - pad_y - bh;
                                     window.paint_quad(fill(
                                         bounds(
                                             point(left + px(bx), top + px(by)),
                                             size(px(bw), px(bh)),
                                         ),
-                                        *color,
+                                        fills[bar.tier as usize],
                                     ));
-                                    if *h_ratio > budget_ratio {
+                                    if bar.over_budget() {
                                         window.paint_quad(fill(
                                             bounds(
                                                 point(left + px(bx), top + px(by)),
@@ -507,7 +520,7 @@ impl TimelinePanel {
                                 }
 
                                 // Target FPS budget reference line
-                                let budget_y = height - pad_y - budget_ratio * usable_h;
+                                let budget_y = height - pad_y - budget_h;
                                 window.paint_quad(fill(
                                     bounds(
                                         point(left, top + px(budget_y)),
@@ -724,5 +737,37 @@ impl TimelinePanel {
                             .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_tiers_use_inclusive_budget_cutoffs() {
+        assert_eq!(
+            [0, 50, 51, 100, 101, 200, 201].map(|d| frame_tier(d, 100)),
+            [0, 0, 1, 1, 2, 2, 3]
+        );
+    }
+
+    #[test]
+    fn a_slow_frame_does_not_push_fast_frames_above_the_budget_line() {
+        let budget = crate::theme::UserPreferences::default().frame_budget_ns();
+        let max_ns = 200_000_000;
+        let bar = |duration_ns| FrameBar {
+            x0: 0.,
+            x1: 1.,
+            height_ratio: duration_ns as f32 / max_ns as f32,
+            tier: frame_tier(duration_ns, budget),
+        };
+        let height = FRAME_STRIP_HEIGHT - 8.;
+        let line = height * budget as f32 / max_ns as f32;
+        let fast = bar(10_000_000);
+        assert!(!fast.over_budget());
+        assert!(fast.pixel_height(height, line) < line);
+        assert!(bar(budget + 1).pixel_height(height, line) >= line + 1.);
+        assert_eq!(bar(max_ns).pixel_height(height, line), height);
     }
 }

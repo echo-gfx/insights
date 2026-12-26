@@ -165,6 +165,7 @@ impl Render for SummaryPanel {
             )
         };
         self.filters.unit = ws.prefs.time_unit;
+        let color_scale = ws.prefs.color_scale;
         let scope = if diff {
             ws.pair.scope.map(|r| r[0])
         } else {
@@ -180,6 +181,10 @@ impl Render for SummaryPanel {
         let table = self.table.clone();
         let count = table.update(cx, |table, cx| {
             let d = table.delegate_mut();
+            if d.color_scale != color_scale {
+                d.color_scale = color_scale;
+                cx.notify();
+            }
             if !d.rows.same(&rows) || d.filters != filters {
                 d.replace(rows, filters.clone());
                 table.refresh(cx);

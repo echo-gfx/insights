@@ -12,6 +12,7 @@ use insights_model::CounterTrack;
 use insights_query::query_counter_lod;
 
 use super::TimelinePanel;
+use crate::theme::ColorScale;
 
 const COUNTER_ROW_HEIGHT: f32 = 42.0;
 const COUNTER_HEADER_HEIGHT: f32 = 22.0;
@@ -22,6 +23,7 @@ pub(super) struct CounterCache {
 }
 pub(super) struct CountersParams<'a> {
     pub theme: &'a Theme,
+    pub color_scale: ColorScale,
     pub counters: &'a [CounterTrack],
     pub visible_start: u64,
     pub visible_end: u64,
@@ -39,6 +41,7 @@ impl TimelinePanel {
         let CountersParams {
             theme,
             counters,
+            color_scale,
             visible_start,
             visible_end,
             width_px,
@@ -49,9 +52,7 @@ impl TimelinePanel {
         let collapsed = self.counters_collapsed;
         let offset = self.viewport.project(visible_start as i128);
         let crosshair_x = self.viewport.crosshair();
-        let accent = theme.cyan;
-        let fill_color = accent.opacity(if dark { 0.24 } else { 0.20 });
-        let edge_color = accent.opacity(if dark { 0.92 } else { 0.85 });
+        let accent = theme.muted_foreground;
         let grid_color = theme.border.opacity(if dark { 0.4 } else { 0.65 });
         let crosshair_color = theme.cyan.opacity(0.85);
         let badge_bg = accent.opacity(if dark { 0.16 } else { 0.12 });
@@ -142,6 +143,7 @@ impl TimelinePanel {
                 let max_val = lod.visible_max.max(lod.track_max);
                 let min_val = 0.0_f64.min(lod.visible_min.min(lod.track_min));
                 let span = (max_val - min_val).max(1e-9);
+                let track_span = lod.track_max - lod.track_min;
 
                 div()
                     .id(format!("counter-row-{idx}"))
@@ -231,6 +233,13 @@ impl TimelinePanel {
                                         let norm_max = ((bucket.max_value - min_val) / span)
                                             .clamp(0.0, 1.0)
                                             as f32;
+                                        // Keep the same value the same color at every zoom level.
+                                        let ratio = if track_span > 0. {
+                                            ((bucket.max_value - lod.track_min) / track_span) as f32
+                                        } else {
+                                            0.5
+                                        };
+                                        let swatch = color_scale.sample(ratio);
                                         let bar_h = (norm_max * usable_h).max(1.0);
                                         let bar_w = (bucket.x_end - bucket.x_start).max(1.5);
                                         let bar_y = baseline_y - px(bar_h);
@@ -239,14 +248,14 @@ impl TimelinePanel {
                                                 point(left + px(offset + bucket.x_start), bar_y),
                                                 size(px(bar_w), px(bar_h)),
                                             ),
-                                            fill_color,
+                                            swatch.fill.opacity(0.32),
                                         ));
                                         window.paint_quad(fill(
                                             bounds(
                                                 point(left + px(offset + bucket.x_start), bar_y),
                                                 size(px(bar_w), px(1.5)),
                                             ),
-                                            edge_color,
+                                            swatch.stroke(dark),
                                         ));
                                     }
 

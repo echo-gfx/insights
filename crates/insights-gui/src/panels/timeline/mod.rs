@@ -24,6 +24,7 @@ use insights_model::TraceSession;
 use ruler::nice_step;
 
 use crate::session::{format_duration, format_tick};
+use crate::theme::TimelineColoring;
 use crate::viewport::TimelineViewport;
 use crate::workspace::Workspace;
 
@@ -378,6 +379,8 @@ impl Render for TimelinePanel {
             origin,
             time_unit,
             budget_ns,
+            color_scale,
+            timeline_coloring,
             wheel_zoom,
         )) = self.workspace.read_with(cx, |ws, _| {
             let slot = ws.slot(self.side);
@@ -401,6 +404,8 @@ impl Render for TimelinePanel {
                 origin.unwrap_or(slot.session.start_ns),
                 ws.prefs.time_unit,
                 ws.prefs.frame_budget_ns(),
+                ws.prefs.color_scale,
+                ws.prefs.timeline_coloring,
                 ws.prefs.wheel_zoom,
             )
         })
@@ -756,6 +761,7 @@ impl Render for TimelinePanel {
                         frame_stats: &frame_stats,
                         gpu_bubbles: &gpu_bubbles.report,
                         budget_ns,
+                        color_scale,
                         time_unit,
                         label_width,
                         window_label: &window_label,
@@ -781,35 +787,40 @@ impl Render for TimelinePanel {
                 time_unit,
             }))
             // Scrollable, virtualized unified track headers + multi-depth flamegraph canvas
-            .child(self.lanes(
-                lanes::LanesParams {
-                    session: &session,
-                    row_plan,
-                    rows: &cached.rows,
-                    total_rows: cached.total_rows,
-                    first_row,
-                    last_row,
-                    ticks: &ticks,
-                    view: lanes::LaneView {
-                        selection: selection.as_ref(),
-                        colors: &colors,
-                        search_active,
-                        selected_slice: selected_slice.as_ref(),
-                        gpu_bubbles: &gpu_bubbles,
-                        search_matching_ids: &search_matching_ids,
-                        label_width,
-                        time_unit,
-                        wheel_zoom,
+            .child(
+                self.lanes(
+                    lanes::LanesParams {
+                        session: &session,
+                        row_plan,
+                        rows: &cached.rows,
+                        total_rows: cached.total_rows,
+                        first_row,
+                        last_row,
+                        ticks: &ticks,
+                        view: lanes::LaneView {
+                            selection: selection.as_ref(),
+                            colors: &colors,
+                            duration_scale: (timeline_coloring == TimelineColoring::Duration)
+                                .then_some((color_scale, budget_ns)),
+                            search_active,
+                            selected_slice: selected_slice.as_ref(),
+                            gpu_bubbles: &gpu_bubbles,
+                            search_matching_ids: &search_matching_ids,
+                            label_width,
+                            time_unit,
+                            wheel_zoom,
+                        },
                     },
-                },
-                cx,
-            ))
+                    cx,
+                ),
+            )
             // Collapsible counter curve tracks aligned to the lane axis
             .when(has_counters, |this| {
                 this.child(self.counters(
                     counters::CountersParams {
                         theme: &theme,
                         counters: &session.counters,
+                        color_scale,
                         visible_start,
                         visible_end,
                         width_px: data_width,

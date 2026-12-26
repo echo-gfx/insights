@@ -17,7 +17,7 @@ use insights_model::{StringId, TraceSession, TrackId};
 use insights_query::{DrawPrimitive, comparison::Instance};
 
 use crate::palette::Swatch;
-use crate::theme::TimeUnit;
+use crate::theme::{ColorScale, TimeUnit};
 use crate::workspace::{GpuGaps, MarkerKey, SelectedSlice};
 
 use super::{FlowMode, TimelinePanel};
@@ -105,6 +105,7 @@ pub(in crate::panels::timeline) struct LaneWindowQuery<'a> {
 pub(in crate::panels::timeline) struct LaneView<'a> {
     pub selection: Option<&'a MarkerKey>,
     pub colors: &'a [u8],
+    pub duration_scale: Option<(ColorScale, u64)>,
     pub search_active: bool,
     pub selected_slice: Option<&'a SelectedSlice>,
     pub gpu_bubbles: &'a GpuGaps,

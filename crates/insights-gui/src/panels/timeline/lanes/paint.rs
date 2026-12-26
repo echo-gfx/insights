@@ -61,6 +61,7 @@ impl TimelinePanel {
                 LaneView {
                     selection,
                     colors,
+                    duration_scale,
                     search_active,
                     selected_slice,
                     gpu_bubbles,
@@ -290,22 +291,20 @@ impl TimelinePanel {
                                         )
                                 });
                             let search_hit = has_search && search_matching_ids.contains(name_id);
-                            let swatch = if is_container {
-                                name_swatch(palette.container)
-                            } else {
-                                name_swatch(named(*name_id))
+                            // LoD primitives are clipped to the viewport. Use the full slice for both color and text.
+                            let duration_ns =
+                                || track.lanes[*depth as usize].slices[*slice_index].dur_ns;
+                            let swatch = match *duration_scale {
+                                Some((scale, budget)) => {
+                                    scale.duration(duration_ns() as f64, budget)
+                                }
+                                None if is_container => name_swatch(palette.container),
+                                None => name_swatch(named(*name_id)),
                             };
                             let label = if width_px >= MIN_LABEL_PX {
                                 name.map(|n| {
                                     if width_px >= 120.0 {
-                                        format!(
-                                            "{n} ({})",
-                                            format_tick(
-                                                track.lanes[*depth as usize].slices[*slice_index]
-                                                    .dur_ns,
-                                                *time_unit
-                                            )
-                                        )
+                                        format!("{n} ({})", format_tick(duration_ns(), *time_unit))
                                     } else {
                                         n.to_owned()
                                     }
@@ -345,7 +344,13 @@ impl TimelinePanel {
                             let name = name_id.and_then(|id| session.strings.get(id));
                             let search_hit = has_search
                                 && name_id.is_some_and(|id| search_matching_ids.contains(&id));
-                            let swatch = name_swatch(name_id.map_or(palette.mixed, named));
+                            let swatch = match *duration_scale {
+                                Some((scale, budget)) => scale.duration(
+                                    *active_duration_ns as f64 / (*count).max(1) as f64,
+                                    budget,
+                                ),
+                                None => name_swatch(name_id.map_or(palette.mixed, named)),
+                            };
                             let label = if width_px >= 48.0 {
                                 Some(match name {
                                     Some(n) if width_px >= 100.0 => format!("{n} ×{count}"),
