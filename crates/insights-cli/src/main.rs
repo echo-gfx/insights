@@ -13,6 +13,7 @@ use insights_query::{
     analysis::{DEFAULT_BUDGET_NS, analyze},
     comparison::compare,
 };
+use insights_tools::downloads::Scope;
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
@@ -61,6 +62,8 @@ enum Command {
     Doctor {
         #[arg(long, help = t!("cli.tools.download_trace_processor_help"))]
         download_trace_processor: bool,
+        #[arg(long, requires = "download_trace_processor", help = t!("cli.tools.all_users_help"))]
+        all_users: bool,
         #[arg(long, help = t!("cli.tools.clear_decode_cache_help"))]
         clear_cache: bool,
         #[command(flatten)]
@@ -177,9 +180,8 @@ fn requested_language() -> Language {
 fn try_run_internal_worker() -> Option<ExitCode> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next()?;
-    #[cfg(windows)]
     if first == "--internal-tool" {
-        return Some(match insights_tools::downloads::windows::run_worker(args) {
+        return Some(match insights_tools::downloads::run_worker(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
@@ -252,11 +254,7 @@ fn open_with_trace_processor_prompt(
             } else if let Some(spec) = insights_tools::trace_processor::current_prebuilt() {
                 eprintln!(
                     "{}",
-                    tf!(
-                        "cli.tools.trace_processor_missing_prompt",
-                        version = spec.version,
-                        arch = spec.arch
-                    )
+                    tf!("cli.tools.trace_processor_missing_prompt", arch = spec.arch)
                 );
                 eprint!("{}", t!("cli.tools.trace_processor_download_confirm"));
                 let _ = std::io::stderr().flush();
@@ -270,15 +268,7 @@ fn open_with_trace_processor_prompt(
             if !confirmed {
                 return Err(err);
             }
-            let installed = insights_tools::trace_processor::download_prebuilt()?;
-            eprintln!(
-                "{}",
-                tf!(
-                    "cli.tools.installed_trace_processor",
-                    version = insights_tools::trace_processor::TRACE_PROCESSOR_VERSION,
-                    path = installed.display()
-                )
-            );
+            tools::install_trace_processor(Scope::User)?;
             insights_ingest::open_with_options(path, options)
         }
         Err(err) => Err(err),
@@ -350,9 +340,21 @@ fn run(command: Option<Command>) -> Result<()> {
         }
         Command::Doctor {
             download_trace_processor,
+            all_users,
             clear_cache,
             output,
-        } => tools::doctor(&output, download_trace_processor, clear_cache)?,
+        } => {
+            let scope = if all_users {
+                Scope::System
+            } else {
+                Scope::User
+            };
+            tools::doctor(
+                &output,
+                download_trace_processor.then_some(scope),
+                clear_cache,
+            )?;
+        }
         Command::Bundle { directory, primary } => {
             let file = manifest::save_directory(&directory, primary.as_deref())?;
             println!("{}", file.display());

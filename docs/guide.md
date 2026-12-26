@@ -51,19 +51,30 @@ Preferences save automatically—including theme, language, target FPS, time uni
 
 `settings.json` stores preferences and recent files, `layouts.json` stores panel layouts, and `tools/` stores per-tool executable overrides.
 
-Under **Settings → External tools**, click **Choose…** to set an executable path, **Reset** to clear your override, and **Re-scan** to refresh detection. Resolution order is:
+Open **Settings → External tools** and expand a suite to see or copy its component paths. Use **Choose…** for an existing executable and **Reset** to clear a saved override. **Re-scan** refreshes local detection. **Check for updates** checks supported release sources on demand.
 
-1. Environment variable (see [CLI Reference](cli.md#environment-variables))
-2. Saved Settings path
-3. Downloads in `bin/` beside the running application, then the CLI's Trace Processor cache
-4. `PATH`
-5. Standard install directories
+**Install** adds the suite for the current user. The arrow beside it offers **Install for all users**. Windows requests administrator approval for shared changes. Linux uses `pkexec`. If authorization fails, use **Copy admin command** to run the operation in a terminal, then **Re-scan**.
 
-**Settings → Downloads & cache** downloads pinned releases over HTTPS and verifies SHA-256 before installation. Windows x64 supports Perfetto Trace Processor, PresentMon and Tracy (viewer, capture and CSV export). Each package has a separate directory inside `bin/`, including in portable builds. Installing under Program Files may prompt for administrator approval.
+For tools distributed through other channels, choose **Get** to visit the official site, select an existing program or copy an available package manager command. **Copy install command** puts the command on the clipboard for you to review and run.
 
-Each **System PATH** switch on Windows adds only that package directory for all users. Only enable it in a trusted location protected against changes by other users. Open a new terminal after changing PATH. Switching off removes only the entry Echo Insights added and keeps the downloaded files. Existing PATH entries are read-only. Turn switches off before moving or deleting a portable copy.
+| Scope | Windows | Linux |
+| --- | --- | --- |
+| Current user | `%LOCALAPPDATA%\Echo Insights\tools` | `$XDG_DATA_HOME/echo-insights/tools` or `~/.local/share/echo-insights/tools` |
+| All users | `%ProgramFiles%\Echo Insights\tools` | `/opt/echo-insights/tools` |
 
-Run `insights doctor` to inspect resolved paths, environment variables, and built-in reader support. Detection only confirms that an executable exists at that path.
+Use **Manage** to check for updates, open the install folder, reinstall or uninstall a suite. **Update** and **Repair** appear on the row when needed. Both scopes can coexist. Expand the row to see which version is in use.
+
+**Use in terminal** defaults to off for each installation. Windows adds the suite folder to the corresponding user or machine PATH. Linux creates command links in `~/.local/bin` or `/usr/local/bin`. Open a new terminal after enabling it. Disabling it or uninstalling removes only entries owned by Echo Insights. Clearing the decode cache keeps installed tools.
+
+Resolution follows this order.
+
+1. [Environment variable](cli.md#environment-variables)
+2. Saved executable path
+3. Current-user installation, then all-users installation
+4. Portable `bin/` beside the application, then the verified legacy Trace Processor cache
+5. `PATH` and standard installation directories
+
+Run `insights doctor` to inspect resolved paths and built-in reader support. See [available suites](tools.md#installing-external-tools) for platform coverage.
 
 ## Frame pacing and queue metrics
 

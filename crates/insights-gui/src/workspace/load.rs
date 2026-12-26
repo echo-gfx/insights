@@ -14,14 +14,7 @@ use insights_model::{SourceFormat, TraceSession, TrackId};
 use insights_query::{
     GpuBubble, GpuBubbleReport, MarkerSummary, detect_gpu_bubbles, summarize_markers,
 };
-use insights_tools::{ToolKind, downloads::Package, process::CancelToken};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToolAction {
-    Download,
-    #[cfg(windows)]
-    SystemPath(bool),
-}
+use insights_tools::process::CancelToken;
 
 /// Owned in-flight load for one workspace slot (single-flight per side).
 ///
@@ -251,7 +244,7 @@ impl Workspace {
     /// matching what the status bar reports.
     pub(super) fn is_busy(&self) -> bool {
         self.active_load().is_some()
-            || self.tool_action.is_some()
+            || self.downloads.iter().any(|row| row.running.is_some())
             || (self.page == AppPage::Compare && (self.pair.loading || self.pair.locating))
     }
 
@@ -263,7 +256,7 @@ impl Workspace {
         }
     }
 
-    fn start_load(
+    pub(super) fn start_load(
         &mut self,
         target: LoadTarget,
         path: Option<PathBuf>,
@@ -337,10 +330,8 @@ impl Workspace {
                     Err(err) => {
                         if insights_ingest::perfetto::is_missing_trace_processor(&err) {
                             ws.pending_tp_retry = retry_path.clone().map(|p| (target, p, no_cache));
-                            ws.status_message = Some(tf!(
-                                "ui.load.trace_processor_not_installed",
-                                version = insights_tools::trace_processor::TRACE_PROCESSOR_VERSION
-                            ));
+                            ws.status_message =
+                                Some(t!("ui.load.trace_processor_not_installed").into());
                         } else {
                             ws.status_message = Some(tf!(
                                 "ui.load.could_not_load_trace",
@@ -425,58 +416,6 @@ impl Workspace {
         self.reset_primary(cx);
         self.swap_pair(cx);
         self.status_message = Some(t!("ui.load.swapped_base_and_head").into());
-    }
-    pub(crate) fn manage_tool(
-        &mut self,
-        package: Package,
-        action: ToolAction,
-        cx: &mut Context<Self>,
-    ) {
-        if self.tool_action.is_some() {
-            return;
-        }
-        let kind = package.kind;
-        let name = kind.display_name();
-        self.tool_action = Some((kind, action));
-        self.status_message = Some(match action {
-            ToolAction::Download => tf!(
-                "ui.load.downloading_tool",
-                name = name,
-                version = package.version
-            ),
-            #[cfg(windows)]
-            ToolAction::SystemPath(_) => tf!("ui.load.updating_path", name = name),
-        });
-        App::notify(cx, self.settings.entity_id());
-        cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            match action {
-                ToolAction::Download => package.download().map(Some),
-                #[cfg(windows)]
-                ToolAction::SystemPath(enable) => package.set_system_path(enable).map(|_| None),
-            }
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |ws, cx| {
-                ws.tool_action = None;
-                ws.rescan_bridge_tools(cx);
-                ws.status_message = Some(match result {
-                    Ok(Some(dir)) => {
-                        if kind == ToolKind::TraceProcessor
-                            && let Some((target, path, no_cache)) = ws.pending_tp_retry.take()
-                        {
-                            ws.start_load(target, Some(path), no_cache, cx);
-                            return;
-                        }
-                        tf!("ui.load.downloaded_tool", name = name, path = dir.display())
-                    }
-                    Ok(None) => tf!("ui.load.updated_path", name = name),
-                    Err(err) => tf!("ui.load.tool_action_failed", name = name, err = err),
-                });
-            });
-        })
-        .detach();
     }
 }
 

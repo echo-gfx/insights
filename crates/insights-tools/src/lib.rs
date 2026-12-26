@@ -34,7 +34,7 @@ tools! {
     RenderDocCmd => ("RenderDoc CLI","RENDERDOCCMD",["renderdoccmd"],"capture"),
     RadeonGpuProfiler => ("Radeon GPU Profiler","RGP",["RadeonGPUProfiler"],"profile viewer"),
     RadeonDeveloperPanel => ("Radeon Developer Panel","RDP",["RadeonDeveloperPanel"],"capture control"),
-    Tracy => ("Tracy","TRACY",["tracy-profiler","tracy","Tracy"],"timeline viewer"),
+    Tracy => ("Tracy","TRACY",["tracy-profiler","tracy","Tracy","tracy-profiler-x86_64.AppImage"],"timeline viewer"),
     TracyCapture => ("Tracy capture","TRACY_CAPTURE",["tracy-capture","TracyCapture"],"capture"),
     TracyExport => ("Tracy CSV export","TRACY_EXPORT",["tracy-csvexport","TracyCsvExport"],"offline export"),
     NsightSystems => ("Nsight Systems","NSYS_UI",["nsys-ui"],"timeline viewer"),
@@ -86,10 +86,11 @@ pub fn set_path(kind: ToolKind, path: Option<&Path>) -> io::Result<()> {
             ));
         }
         std::fs::create_dir_all(pref.parent().unwrap())?;
-        std::fs::write(
-            pref,
+        crate::cache::atomic_write_bytes(
+            &pref,
             exe.to_str()
-                .ok_or_else(|| io::Error::other("path must be UTF-8"))?,
+                .ok_or_else(|| io::Error::other("path must be UTF-8"))?
+                .as_bytes(),
         )
     } else if pref.exists() {
         std::fs::remove_file(pref)
@@ -104,15 +105,17 @@ pub struct ToolInstallation {
     pub executable: PathBuf,
 }
 
+pub fn saved_path(kind: ToolKind) -> Option<PathBuf> {
+    std::fs::read_to_string(preference(kind)?)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
 pub fn discover(kind: ToolKind) -> Option<ToolInstallation> {
     let installation = |executable| ToolInstallation { kind, executable };
-    if let Some(path) = paths::non_empty_env(kind.environment_variable()).or_else(|| {
-        preference(kind)
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-    }) {
+    if let Some(path) = kind.environment_path().or_else(|| saved_path(kind)) {
         return (path.is_absolute() && is_executable(&path)).then(|| installation(path));
     }
     // Generic system Python rarely ships the `renderdoc` module; require an
@@ -172,6 +175,8 @@ pub fn discover(kind: ToolKind) -> Option<ToolInstallation> {
                 "/usr/bin",
                 "/usr/local/bin",
                 "/opt/renderdoc",
+                "/opt/renderdoc/bin",
+                "/opt/rocm/bin",
                 "/usr/local/cuda/bin",
             ]
             .map(PathBuf::from),
@@ -203,7 +208,7 @@ pub fn discover(kind: ToolKind) -> Option<ToolInstallation> {
         kind.executable_names()
             .iter()
             .map(|v| dir.join(v))
-            .find(|p| is_executable(p))
+            .find(|p| downloads::fallback_executable(kind, p))
             .map(installation)
     })
 }
@@ -284,6 +289,10 @@ pub enum Role {
 }
 
 impl ToolKind {
+    pub fn environment_path(self) -> Option<PathBuf> {
+        paths::non_empty_env(self.environment_variable())
+    }
+
     pub fn group(self) -> Role {
         match self {
             Self::TracyExport

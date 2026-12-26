@@ -1,12 +1,24 @@
-//! Desktop tool downloads. URLs select the latest official package for this target.
-use crate::{ToolKind, is_executable, trace_processor as tp};
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
-
+//! Shared, offline-first catalog for the desktop and CLI.
+mod archive;
+mod install;
+mod release;
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix as platform;
 #[cfg(windows)]
-pub mod windows;
+mod windows;
+#[cfg(windows)]
+use windows as platform;
+
+use crate::process::CancelToken;
+use crate::{
+    ToolKind::{self, *},
+    trace_processor,
+};
+pub use install::{Action, InstallProgress, Scope, run_worker};
+pub(crate) use install::{digest, fallback_executable};
+use std::{fs, io, path::PathBuf};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PathState {
@@ -16,215 +28,272 @@ pub enum PathState {
     Unavailable,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct DownloadStatus {
-    pub package: Package,
-    pub installed: bool,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Instance {
+    pub scope: Scope,
+    pub version: String,
+    pub directory: PathBuf,
+    pub healthy: bool,
     pub path: PathState,
 }
 
+impl Instance {
+    pub fn update_available(&self, latest: Option<&str>) -> bool {
+        // Both GitHub tags (v0.15.1) and AMD's date/build numbers are numeric.
+        // A previous app release may bundle an older vendor package.
+        fn parts(version: &str) -> Option<Vec<u32>> {
+            let mut parts = version
+                .trim_start_matches('v')
+                .split(['.', '-'])
+                .map(|n| n.parse().ok())
+                .collect::<Option<Vec<_>>>()?;
+            while parts.last() == Some(&0) {
+                parts.pop();
+            }
+            Some(parts)
+        }
+        let Some(new) = latest.and_then(parts) else {
+            return false;
+        };
+        parts(&self.version).is_some_and(|old| new > old)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DownloadStatus {
+    pub package: Package,
+    pub instances: Vec<Instance>,
+    pub command: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Package {
+    pub kind: ToolKind,
+    pub name: &'static str,
+    pub folder: &'static str,
+    pub url: &'static str,
+    pub components: &'static [ToolKind],
+}
+
+const CATALOG: &[Package] = &[
+    Package {
+        kind: TraceProcessor,
+        name: "Perfetto",
+        folder: "perfetto",
+        url: "https://github.com/google/perfetto/releases/latest",
+        components: &[TraceProcessor, Perfetto],
+    },
+    Package {
+        kind: Tracy,
+        name: "Tracy",
+        folder: "tracy",
+        url: "https://github.com/wolfpld/tracy/releases/latest",
+        components: &[Tracy, TracyCapture, TracyExport],
+    },
+    Package {
+        kind: RenderDoc,
+        name: "RenderDoc",
+        folder: "renderdoc",
+        url: "https://renderdoc.org/builds",
+        components: &[RenderDoc, RenderDocCmd, RenderDocPython],
+    },
+    Package {
+        kind: RadeonGpuProfiler,
+        name: "Radeon Developer Tool Suite",
+        folder: "radeon",
+        url: "https://gpuopen.com/rgp/",
+        components: &[RadeonGpuProfiler, RadeonDeveloperPanel],
+    },
+    Package {
+        kind: PresentMon,
+        name: "PresentMon",
+        folder: "presentmon",
+        url: "https://github.com/GameTechDev/PresentMon/releases/latest",
+        components: &[PresentMon],
+    },
+    Package {
+        kind: MangoHud,
+        name: "MangoHud",
+        folder: "mangohud",
+        url: "https://github.com/flightlessmango/MangoHud/releases/latest",
+        components: &[MangoHud],
+    },
+    Package {
+        kind: NsightSystems,
+        name: "Nsight Systems",
+        folder: "nsight-systems",
+        url: "https://developer.nvidia.com/nsight-systems/get-started",
+        components: &[NsightSystems, Nsys],
+    },
+    Package {
+        kind: NsightGraphics,
+        name: "Nsight Graphics",
+        folder: "nsight-graphics",
+        url: "https://developer.nvidia.com/nsight-graphics",
+        components: &[NsightGraphics, NsightTrace],
+    },
+    Package {
+        kind: Pix,
+        name: "PIX",
+        folder: "pix",
+        url: "https://devblogs.microsoft.com/pix/download/",
+        components: &[Pix, PixTool],
+    },
+    Package {
+        kind: Unreal,
+        name: "Unreal Insights",
+        folder: "unreal",
+        url: "https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-insights-in-unreal-engine",
+        components: &[Unreal],
+    },
+];
+
+pub fn packages() -> impl Iterator<Item = Package> {
+    CATALOG.iter().copied().filter(|p| p.kind.supported())
+}
+
+pub fn package_for(kind: ToolKind) -> Option<Package> {
+    packages().find(|p| p.components.contains(&kind))
+}
+
 pub fn scan() -> Vec<DownloadStatus> {
+    let os = if cfg!(target_os = "linux") {
+        fs::read_to_string("/etc/os-release").unwrap_or_default()
+    } else {
+        String::new()
+    };
     packages()
         .map(|package| DownloadStatus {
             package,
-            installed: package.is_installed(),
-            #[cfg(windows)]
-            path: package.path_state().unwrap_or(PathState::Unavailable),
-            #[cfg(not(windows))]
-            path: PathState::Unavailable,
+            command: package.command(&os),
+            instances: Scope::ALL
+                .into_iter()
+                .filter_map(|scope| package.instance(scope))
+                .collect(),
         })
         .collect()
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct Package {
-    pub kind: ToolKind,
-    pub version: &'static str,
-    pub url: &'static str,
-    pub folder: &'static str,
-    files: &'static [(ToolKind, &'static str)],
-}
-
-pub fn packages() -> impl Iterator<Item = Package> {
-    let trace = tp::current_prebuilt().map(|_| Package {
-        kind: ToolKind::TraceProcessor,
-        version: "latest",
-        url: "https://get.perfetto.dev/trace_processor",
-        folder: "perfetto",
-        files: &[],
-    });
-    trace.into_iter().chain([
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        Package {
-            kind: ToolKind::PresentMon,
-            version: "latest",
-            url: "https://github.com/GameTechDev/PresentMon/releases/latest",
-            folder: "presentmon",
-            files: &[(ToolKind::PresentMon, "PresentMon.exe")],
-        },
-        #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
-        Package {
-            kind: ToolKind::Tracy,
-            version: "latest",
-            url: "https://github.com/wolfpld/tracy/releases/latest",
-            folder: "tracy",
-            files: &[
-                (ToolKind::Tracy, "tracy-profiler.exe"),
-                (ToolKind::TracyCapture, "tracy-capture.exe"),
-                (ToolKind::TracyExport, "tracy-csvexport.exe"),
-            ],
-        },
-    ])
-}
-
-pub fn bin_dir() -> io::Result<PathBuf> {
-    Ok(dunce::simplified(&std::env::current_exe()?).with_file_name("bin"))
-}
-
 pub(crate) fn installed(kind: ToolKind) -> Option<PathBuf> {
-    packages().find_map(|package| {
-        let (_, name) = package.files().find(|file| file.0 == kind)?;
-        let path = package.directory().ok()?.join(name);
-        is_executable(&path).then_some(path)
-    })
+    let package = package_for(kind)?;
+    let name = package.file(kind);
+    if let Some(name) = name
+        && let Some(dir) = Scope::ALL
+            .into_iter()
+            .find_map(|scope| package.healthy_directory(scope))
+    {
+        return Some(dir.join(name));
+    }
+    let bin = dunce::simplified(&std::env::current_exe().ok()?).with_file_name("bin");
+    let names = name
+        .into_iter()
+        .chain(kind.executable_names().iter().copied());
+    [bin.join(package.folder), bin]
+        .into_iter()
+        .flat_map(|dir| names.clone().map(move |n| dir.join(n)))
+        .find(|path| fallback_executable(kind, path))
 }
 
 impl Package {
-    fn files(self) -> impl Iterator<Item = (ToolKind, &'static str)> {
-        self.files.iter().copied().chain(
-            tp::current_prebuilt()
-                .filter(|_| self.kind == ToolKind::TraceProcessor)
-                .map(|spec| (self.kind, spec.file_name)),
-        )
+    pub fn downloadable(self) -> bool {
+        match self.kind {
+            TraceProcessor => trace_processor::current_prebuilt().is_some(),
+            Tracy => cfg!(any(
+                all(
+                    windows,
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ),
+                all(target_os = "linux", target_arch = "x86_64")
+            )),
+            RenderDoc | RadeonGpuProfiler => cfg!(all(
+                any(windows, target_os = "linux"),
+                target_arch = "x86_64"
+            )),
+            PresentMon => cfg!(all(windows, target_arch = "x86_64")),
+            _ => false,
+        }
     }
 
-    pub fn directory(self) -> io::Result<PathBuf> {
-        Ok(bin_dir()?.join(self.folder))
-    }
-
-    pub fn is_installed(self) -> bool {
-        self.directory()
-            .is_ok_and(|dir| self.files().all(|(_, name)| is_executable(&dir.join(name))))
-    }
-
-    pub fn download(self) -> io::Result<PathBuf> {
-        let dest = self.directory()?;
-        let staging = tempfile::tempdir()?;
-        let dir = staging.path();
-        if self.kind == ToolKind::Tracy {
-            let zip = dir.join("tracy.zip");
-            let platform = if cfg!(target_arch = "aarch64") {
-                "windows-arm64"
-            } else {
-                "windows"
+    fn command(self, os: &str) -> Option<&'static str> {
+        if cfg!(windows) {
+            return match self.kind {
+                RenderDoc => Some("winget install --exact --id BaldurKarlsson.RenderDoc"),
+                Pix => Some("winget install --exact --id Microsoft.PIX"),
+                _ => None,
             };
-            fetch_latest_github_asset("wolfpld/tracy", platform, ".zip", &zip)?;
-            let mut tar = std::process::Command::new("tar.exe");
-            tar.current_dir(dir)
-                .args(["-xf", "tracy.zip"])
-                .args(self.files().map(|file| file.1));
-            let result =
-                crate::process::run_with_timeout(&mut tar, std::time::Duration::from_secs(60))
-                    .map_err(io::Error::other)?;
-            if !result.status.success() {
-                return Err(io::Error::other(result.stderr_lossy()));
-            }
-        } else if self.kind == ToolKind::TraceProcessor {
-            let spec = tp::current_prebuilt().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "no Perfetto package for this platform",
-                )
-            })?;
-            tp::fetch_latest_binary(spec, &dir.join(spec.file_name))?;
-        } else {
-            fetch_latest_github_asset(
-                "GameTechDev/PresentMon",
-                "PresentMon",
-                "-x64.exe",
-                &dir.join(self.files().next().unwrap().1),
-            )?;
         }
-        match self.install(dir, &dest) {
-            #[cfg(windows)]
-            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
-                self.elevate("install", dir)?
-            }
-            result => result?,
-        }
-        Ok(dest)
+        let field = |key| {
+            os.lines()
+                .find_map(|line| line.strip_prefix(key))
+                .unwrap_or("")
+                .trim_matches('"')
+        };
+        let id = field("ID=");
+        std::iter::once(id)
+            .chain(field("ID_LIKE=").split_whitespace())
+            .find_map(|family| {
+                Some(match (family, self.kind) {
+                    ("nixos", TraceProcessor) => {
+                        "nix profile install nixpkgs#perfetto nixpkgs#perfetto.tools"
+                    }
+                    ("nixos", Tracy) => "nix profile install nixpkgs#tracy",
+                    ("nixos", RenderDoc) => "nix profile install nixpkgs#renderdoc",
+                    ("nixos", MangoHud) => "nix profile install nixpkgs#mangohud",
+                    ("debian" | "ubuntu", RenderDoc) => "sudo apt install renderdoc",
+                    ("debian" | "ubuntu", MangoHud) => "sudo apt install mangohud",
+                    ("ubuntu", NsightSystems) if field("VERSION_CODENAME=") == "noble" => {
+                        "sudo apt install nsight-systems"
+                    }
+                    ("fedora", RenderDoc) => "sudo dnf install renderdoc",
+                    ("fedora", MangoHud) => "sudo dnf install mangohud",
+                    ("arch", RenderDoc) => "sudo pacman -S renderdoc",
+                    ("arch", MangoHud) => "sudo pacman -S mangohud",
+                    ("suse" | "opensuse-tumbleweed", MangoHud) => "sudo zypper install mangohud",
+                    _ => return None,
+                })
+            })
     }
 
-    fn install(self, source: &Path, dest: &Path) -> io::Result<()> {
-        fs::create_dir_all(dest)?;
-        let temp = tempfile::tempdir_in(dest)?;
-        // Validate all files before replacing any of the installed suite.
-        for (_, name) in self.files() {
-            use io::Read;
-            let mut data = Vec::new();
-            fs::File::open(source.join(name))?
-                .take(64 * 1024 * 1024)
-                .read_to_end(&mut data)?;
-            if data.is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("{name}: empty download"),
-                ));
-            }
-            let staged = temp.path().join(name);
-            fs::write(&staged, data)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
-            }
+    fn file(self, kind: ToolKind) -> Option<&'static str> {
+        if !self.components.contains(&kind) {
+            return None;
         }
-        for (_, name) in self.files() {
-            crate::cache::promote_file(&temp.path().join(name), &dest.join(name))?;
-        }
-        Ok(())
+        Some(match kind {
+            TraceProcessor => trace_processor::current_prebuilt()?.file_name,
+            Perfetto if cfg!(windows) => "perfetto.exe",
+            Perfetto => "perfetto",
+            Tracy if cfg!(target_os = "linux") => "tracy-profiler-x86_64.AppImage",
+            Tracy => "tracy-profiler.exe",
+            TracyCapture if cfg!(windows) => "tracy-capture.exe",
+            TracyCapture => "tracy-capture",
+            TracyExport if cfg!(windows) => "tracy-csvexport.exe",
+            TracyExport => "tracy-csvexport",
+            RenderDoc if cfg!(windows) => "qrenderdoc.exe",
+            RenderDoc => "bin/qrenderdoc",
+            RenderDocCmd if cfg!(windows) => "renderdoccmd.exe",
+            RenderDocCmd => "bin/renderdoccmd",
+            RadeonGpuProfiler if cfg!(windows) => "RadeonGPUProfiler.exe",
+            RadeonGpuProfiler => "RadeonGPUProfiler",
+            RadeonDeveloperPanel if cfg!(windows) => "RadeonDeveloperPanel.exe",
+            RadeonDeveloperPanel => "RadeonDeveloperPanel",
+            PresentMon => "PresentMon.exe",
+            _ => return None,
+        })
     }
-}
 
-fn latest_github_tag(repository: &str) -> io::Result<String> {
-    let mut command = std::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
-    command
-        .args([
-            "-q",
-            "-fsSLI",
-            "--proto",
-            "=https",
-            "--max-redirs",
-            "5",
-            "-o",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-            "-w",
-            "%{url_effective}",
-        ])
-        .arg(format!("https://github.com/{repository}/releases/latest"));
-    let output = crate::process::run_with_timeout(&mut command, std::time::Duration::from_secs(60))
-        .map_err(io::Error::other)?;
-    String::from_utf8_lossy(&output.stdout)
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .filter(|tag| !tag.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| io::Error::other("GitHub did not return a latest release tag"))
-}
+    fn files(self) -> impl Iterator<Item = (ToolKind, &'static str)> {
+        self.components
+            .iter()
+            .filter_map(move |&kind| Some((kind, self.file(kind)?)))
+    }
 
-fn fetch_latest_github_asset(
-    repository: &str,
-    prefix: &str,
-    suffix: &str,
-    destination: &Path,
-) -> io::Result<()> {
-    let tag = latest_github_tag(repository)?;
-    let asset = format!("{prefix}-{}{}", tag.trim_start_matches('v'), suffix);
-    tp::fetch(
-        &format!("https://github.com/{repository}/releases/download/{tag}/{asset}"),
-        destination,
-    )
+    pub fn latest_version(self, cancel: &CancelToken) -> io::Result<String> {
+        self.release(cancel).map(|r| r.version)
+    }
+
+    pub fn directory(self, scope: Scope) -> io::Result<PathBuf> {
+        Ok(scope.root()?.join(self.folder))
+    }
 }
 
 #[cfg(test)]
@@ -232,48 +301,62 @@ mod tests {
     use super::*;
 
     #[test]
-    fn packages_stay_beside_the_running_application() {
-        let bin = dunce::simplified(&std::env::current_exe().unwrap()).with_file_name("bin");
-        for package in packages() {
-            let dir = package.directory().unwrap();
-            assert_eq!(dir.parent(), Some(bin.as_path()));
-            assert!(package.url.starts_with("https://"));
-            assert!(package.files().any(|f| f.0 == package.kind));
-            for (_, name) in package.files() {
-                assert_eq!(dir.join(name).parent(), Some(dir.as_path()));
-            }
-        }
+    fn updates_compare_numeric_release_components() {
+        let mut installed = Instance {
+            scope: Scope::User,
+            version: "v1.9".into(),
+            directory: PathBuf::new(),
+            healthy: true,
+            path: PathState::Off,
+        };
+        assert!(installed.update_available(Some("v1.10")));
+        assert!(!installed.update_available(Some("1.9.0")));
+        assert!(!installed.update_available(Some("1.8")));
+        assert!(!installed.update_available(None));
+        installed.version = "2026-12-15-8".into();
+        assert!(installed.update_available(Some("2026-12-15-10")));
+        assert!(!installed.update_available(Some("2026-10-01-9")));
     }
 
     #[test]
-    fn bad_suite_member_does_not_replace_an_existing_tool() -> io::Result<()> {
-        let package = Package {
-            kind: ToolKind::Tracy,
-            folder: "tracy",
-            version: "latest",
-            url: "https://example.invalid",
-            files: &[
-                (ToolKind::Tracy, "viewer.exe"),
-                (ToolKind::TracyCapture, "capture.exe"),
-            ],
-        };
-        let source = tempfile::tempdir()?;
-        let dest = tempfile::tempdir()?;
-        fs::write(dest.path().join("viewer.exe"), "old")?;
-        fs::write(source.path().join("viewer.exe"), "abc")?;
-        fs::write(source.path().join("capture.exe"), "")?;
-        assert_eq!(
-            package
-                .install(source.path(), dest.path())
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidData
+    fn every_tool_has_one_suite_and_one_platform_policy() {
+        for &kind in ToolKind::ALL {
+            assert_eq!(
+                CATALOG
+                    .iter()
+                    .filter(|p| p.components.contains(&kind))
+                    .count(),
+                1
+            );
+            assert_eq!(package_for(kind).is_some(), kind.supported());
+        }
+        for p in packages() {
+            assert!(p.url.starts_with("https://"));
+            if p.downloadable() {
+                assert!(p.file(p.kind).is_some());
+                assert!(
+                    p.files()
+                        .all(|(_, name)| std::path::Path::new(name).is_relative())
+                );
+            }
+        }
+        assert!(
+            package_for(RenderDoc)
+                .unwrap()
+                .file(RenderDocPython)
+                .is_none()
         );
-        assert_eq!(fs::read(dest.path().join("viewer.exe"))?, b"old");
-        fs::write(source.path().join("capture.exe"), "abc")?;
-        package.install(source.path(), dest.path())?;
-        assert!(is_executable(&dest.path().join("capture.exe")));
-        assert_eq!(fs::read(dest.path().join("viewer.exe"))?, b"abc");
-        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_offer_known_commands() {
+        let hud = package_for(MangoHud).unwrap();
+        assert_eq!(
+            hud.command("ID=test\nID_LIKE=\"ubuntu debian\""),
+            Some("sudo apt install mangohud")
+        );
+        assert_eq!(hud.command("ID=arch"), Some("sudo pacman -S mangohud"));
+        assert_eq!(hud.command("ID=unknown"), None);
     }
 }

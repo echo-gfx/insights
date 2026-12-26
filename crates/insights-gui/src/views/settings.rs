@@ -11,19 +11,22 @@ use gpui_kit::{
     App, Context, FocusHandle, Focusable, FontWeight, IntoElement, Render, ScrollHandle,
     SharedString, WeakEntity, Window, div, prelude::*, px,
 };
-use insights_i18n::{Language, t, tf, tr};
-use insights_tools::{Role, ToolKind};
+use insights_i18n::{Language, t, tf};
+use insights_tools::ToolKind;
+
+mod tools;
 
 use crate::{
     style::{self, ChromeStyle, DETAIL, GROUP_GAP, INSET, ROW, TEXT},
     theme::{ALLOWED_TARGET_FPS, TimeUnit, UserPreferences},
-    workspace::{ToolAction, Workspace},
+    workspace::Workspace,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SettingsSection {
     Preferences,
     ExternalTools,
+    Tool(ToolKind),
 }
 
 pub(crate) struct SettingsPage {
@@ -31,6 +34,8 @@ pub(crate) struct SettingsPage {
     scroll: ScrollHandle,
     focus: FocusHandle,
     tools_focus: FocusHandle,
+    suite_focus: Vec<FocusHandle>,
+    expanded: Option<ToolKind>,
 }
 
 fn label_width(compact: bool) -> gpui_kit::Pixels {
@@ -62,14 +67,29 @@ impl SettingsPage {
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             tools_focus: cx.focus_handle(),
+            suite_focus: insights_tools::downloads::packages()
+                .map(|_| cx.focus_handle())
+                .collect(),
+            expanded: None,
         }
     }
 
-    pub(crate) fn jump_to(&self, section: SettingsSection, window: &mut Window, cx: &mut App) {
-        // Both sections are direct children of the tracked scroll area.
+    pub(crate) fn jump_to(&mut self, section: SettingsSection, window: &mut Window, cx: &mut App) {
+        // The preferences, tools header and each suite are direct scroll children.
         let (index, focus) = match section {
             SettingsSection::Preferences => (0, &self.focus),
             SettingsSection::ExternalTools => (1, &self.tools_focus),
+            SettingsSection::Tool(kind) => {
+                if let Some((index, package)) = insights_tools::downloads::packages()
+                    .enumerate()
+                    .find(|(_, p)| p.components.contains(&kind))
+                {
+                    self.expanded = Some(package.kind);
+                    (index + 2, &self.suite_focus[index])
+                } else {
+                    (1, &self.tools_focus)
+                }
+            }
         };
         self.scroll.scroll_to_top_of_item(index);
         focus.focus(window, cx);
@@ -249,6 +269,7 @@ impl SettingsPage {
         );
 
         settings_section("settings-preferences")
+            .mb(GROUP_GAP)
             .flex()
             .flex_col()
             .gap(GROUP_GAP)
@@ -284,274 +305,7 @@ impl SettingsPage {
             )
     }
 
-    fn tools(&self, theme: &Theme, ws: &Workspace, compact: bool) -> impl IntoElement {
-        let tools = &ws.bridge_tools;
-        let rescan = self.workspace.clone();
-        let name_cell = || div().w(label_width(compact)).flex_shrink_0();
-        let status_cell = || div().flex().w(px(96.)).flex_shrink_0();
-        let path_cell = || {
-            div()
-                .min_w_0()
-                .flex_1()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-        };
-        let actions_cell = || {
-            div()
-                .w(px(320.))
-                .flex_shrink_0()
-                .flex()
-                .gap_1()
-                .justify_end()
-        };
-        let row = || {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .border_b_1()
-                .border_color(theme.table_row_border)
-        };
-        let relevant = |kind: ToolKind| {
-            std::iter::once(&ws.base)
-                .chain(ws.comparison.iter())
-                .any(|slot| {
-                    slot.primary
-                        .iter()
-                        .chain(slot.linked_assets.iter())
-                        .any(|a| ToolKind::viewer(&a.path) == Some(kind))
-                })
-        };
-        let mut ordered = ToolKind::ALL.to_vec();
-        ordered.sort_by_key(|kind| {
-            (
-                kind.group(),
-                !relevant(*kind),
-                !tools.iter().any(|t| t.kind == *kind),
-                !kind.supported(),
-            )
-        });
-        let rows = ordered.iter().copied().enumerate().map(|(idx, kind)| {
-            let heading = idx == 0 || ordered[idx - 1].group() != kind.group();
-            let detected = tools.iter().find(|t| t.kind == kind);
-            let name = kind.display_name();
-            let package = ws
-                .downloads
-                .iter()
-                .enumerate()
-                .find(|(_, status)| status.package.kind == kind)
-                .map(|(idx, status)| (idx, status.package, status.installed, status.path));
-            let env_var = kind.environment_variable();
-            let (badge, path, hint) = match detected {
-                _ if !kind.supported() => (
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .text_size(DETAIL)
-                        .child(t!("ui.settings.other_platform"))
-                        .into_any_element(),
-                    env_var.to_string(),
-                    tr(kind.role()).into(),
-                ),
-                Some(tool) => {
-                    let path = tool.executable.display().to_string();
-                    (
-                        style::badge(theme, t!("ui.settings.detected"), theme.success)
-                            .into_any_element(),
-                        path.clone(),
-                        path,
-                    )
-                }
-                None => (
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .text_size(DETAIL)
-                        .child(t!("ui.settings.not_detected"))
-                        .into_any_element(),
-                    env_var.to_string(),
-                    tf!(
-                        "ui.settings.set_choose_an_executable_or_add_it",
-                        env_var = env_var
-                    ),
-                ),
-            };
-            let choose = self.workspace.clone();
-            let reset = self.workspace.clone();
-            let download_action = package.map(|status| {
-                let download_ws = self.workspace.clone();
-                let button = if ws.tool_action == Some((status.1.kind, ToolAction::Download)) {
-                    t!("ui.settings.downloading")
-                } else if status.2 {
-                    t!("ui.settings.redownload")
-                } else {
-                    t!("ui.settings.download")
-                };
-                style::button(("settings-download", status.0))
-                    .secondary()
-                    .disabled(ws.tool_action.is_some())
-                    .tooltip(status.1.url)
-                    .accessibility_label(format!("{button} {name}"))
-                    .label(button)
-                    .on_click(move |_, _, cx| {
-                        let _ = download_ws.update(cx, |ws, cx| {
-                            ws.manage_tool(status.1, ToolAction::Download, cx)
-                        });
-                    })
-            });
-            #[cfg(windows)]
-            let path_switch = package.map(|status| {
-                use gpui_kit::component::switch::Switch;
-                use insights_tools::downloads::PathState;
-                let path_ws = self.workspace.clone();
-                let label = match status.3 {
-                    PathState::Preexisting => t!("ui.settings.path_existing"),
-                    PathState::Unavailable => t!("ui.settings.path_unavailable"),
-                    _ => t!("ui.settings.system_path"),
-                };
-                Switch::new(("settings-path", status.0))
-                    .xsmall()
-                    .checked(matches!(status.3, PathState::On | PathState::Preexisting))
-                    .disabled(
-                        ws.tool_action.is_some()
-                            || !(status.3 == PathState::On
-                                || (status.3 == PathState::Off && status.2)),
-                    )
-                    .label(label)
-                    .accessibility_label(format!("{name} {label}"))
-                    .on_change(move |&enable, _, cx| {
-                        let _ = path_ws.update(cx, |ws, cx| {
-                            ws.manage_tool(status.1, ToolAction::SystemPath(enable), cx)
-                        });
-                    })
-            });
-            let group = match kind.group() {
-                Role::Viewer => t!("ui.settings.viewers"),
-                Role::Collector => t!("ui.settings.capture_tools"),
-                Role::Exporter => t!("ui.settings.exporters"),
-            };
-            let actions =
-                actions_cell().when_some(download_action, |actions, button| actions.child(button));
-            #[cfg(windows)]
-            let actions = actions.when_some(path_switch, |actions, switch| actions.child(switch));
-            div()
-                .flex_shrink_0()
-                .when(heading, |el| {
-                    el.child(div().pt_2().pb_1().child(style::panel_label(theme, group)))
-                })
-                .child(
-                    row()
-                        .h(ROW)
-                        .id(("tool-row", idx))
-                        .hover(|el| el.bg(theme.list_hover))
-                        .child(name_cell().whitespace_nowrap().child(kind.display_name()))
-                        .child(status_cell().child(badge))
-                        .child(
-                            path_cell()
-                                .id(("tool-path", idx))
-                                .font_family(theme.mono_font_family.clone())
-                                .text_color(if detected.is_some() {
-                                    theme.foreground
-                                } else {
-                                    theme.muted_foreground
-                                })
-                                .child(path)
-                                .tooltip(move |window, cx| {
-                                    style::tooltip(hint.clone(), cx.theme())
-                                        .max_w(px(560.))
-                                        .font_family(cx.theme().mono_font_family.clone())
-                                        .build(window, cx)
-                                }),
-                        )
-                        .child(
-                            actions
-                                .child(
-                                    style::button(("tool-choose", idx))
-                                        .ghost()
-                                        .text_color(ChromeStyle::new(theme).accent)
-                                        .label(t!("ui.settings.choose"))
-                                        .accessibility_label(tf!(
-                                            "ui.settings.choose_executable",
-                                            v = kind.display_name()
-                                        ))
-                                        .on_click(move |_, _, cx| {
-                                            let _ = choose
-                                                .update(cx, |ws, cx| ws.choose_tool_path(kind, cx));
-                                        }),
-                                )
-                                .child(
-                                    style::button(("tool-reset", idx))
-                                        .ghost()
-                                        .text_color(theme.muted_foreground)
-                                        .label(t!("ui.settings.reset"))
-                                        .accessibility_label(tf!(
-                                            "ui.settings.reset_executable",
-                                            v = kind.display_name()
-                                        ))
-                                        .on_click(move |_, _, cx| {
-                                            let _ = reset.update(cx, |ws, cx| {
-                                                ws.set_tool_path(kind, None, cx)
-                                            });
-                                        }),
-                                ),
-                        ),
-                )
-        });
-
-        settings_section("settings-tools")
-            .child(
-                div()
-                    .h(ROW)
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(section_heading(
-                        theme,
-                        IconName::Wrench,
-                        t!("ui.settings.external_tools"),
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(DETAIL)
-                            .text_color(theme.muted_foreground)
-                            .child(t!("ui.settings.environment_variables_take_priority")),
-                    )
-                    .child(
-                        style::button("settings-rescan-tools")
-                            .track_focus(&self.tools_focus)
-                            .secondary()
-                            .icon(IconName::RefreshCw)
-                            .label(t!("ui.settings.re_scan"))
-                            .on_click(move |_, _, cx| {
-                                let _ = rescan.update(cx, |ws, cx| ws.rescan_bridge_tools(cx));
-                            }),
-                    ),
-            )
-            .child(
-                row()
-                    .h(style::CONTROL)
-                    .text_color(theme.muted_foreground)
-                    .text_size(DETAIL)
-                    .bg(theme.table_head)
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(name_cell().child(t!("ui.settings.tool")))
-                    .child(status_cell().child(t!("ui.settings.status")))
-                    .child(path_cell().child(if compact {
-                        t!("ui.settings.executable_variable")
-                    } else {
-                        t!("ui.settings.executable_environment_variable")
-                    }))
-                    .child(actions_cell().pr_2().child(t!("ui.settings.actions"))),
-            )
-            .children(rows)
-    }
-
-    fn storage_and_downloads(
-        &self,
-        theme: &Theme,
-        ws: &Workspace,
-        compact: bool,
-    ) -> impl IntoElement {
+    fn storage(&self, theme: &Theme, ws: &Workspace, compact: bool) -> impl IntoElement {
         let clear_ws = self.workspace.clone();
         let cache = &ws.cache_stats;
         let cache_mb = format!("{:.2}", cache.bytes as f64 / (1024.0 * 1024.0));
@@ -566,6 +320,7 @@ impl SettingsPage {
         };
         let label = || div().w(label_width(compact)).flex_shrink_0();
         settings_section("settings-storage")
+            .mt(GROUP_GAP)
             .child(
                 div()
                     .h(ROW)
@@ -648,12 +403,17 @@ impl Render for SettingsPage {
                             .flex()
                             .flex_col()
                             .items_center()
-                            .gap(GROUP_GAP)
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
                             .child(self.preferences(theme, &ws.prefs, compact))
-                            .child(self.tools(theme, ws, compact))
-                            .child(self.storage_and_downloads(theme, ws, compact)),
+                            .child(self.tools_header(theme, ws, compact))
+                            .children(
+                                ws.downloads
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, row)| self.tool_row(theme, ws, index, row, cx)),
+                            )
+                            .child(self.storage(theme, ws, compact)),
                     )
                     .vertical_scrollbar(&self.scroll),
             )

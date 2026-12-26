@@ -1,20 +1,28 @@
-use super::{Package, PathState, packages};
+use super::{Action, Package, PathState, Scope};
+use crate::process::CancelToken;
 use std::{
     ffi::{OsStr, OsString},
     io,
-    os::windows::ffi::OsStrExt,
-    path::Path,
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::PathBuf,
 };
 use windows_sys::{
     Win32::{
-        Foundation::{CloseHandle, WAIT_OBJECT_0},
+        Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT},
         System::{
+            Com::CoTaskMemFree,
             Environment::ExpandEnvironmentStringsW,
-            Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
+            Threading::{
+                CreateEventW, GetExitCodeProcess, INFINITE, SetEvent, WaitForSingleObject,
+            },
         },
         UI::{
             Shell::{
-                SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+                FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_System, SEE_MASK_NOASYNC,
+                SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW,
             },
             WindowsAndMessaging::{
                 HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
@@ -24,9 +32,8 @@ use windows_sys::{
     core::w,
 };
 use winreg::{
-    HKLM, RegKey,
+    HKCU, HKLM, RegKey,
     enums::*,
-    transaction::Transaction,
     types::{FromRegValue, ToRegValue},
 };
 
@@ -64,7 +71,11 @@ fn equivalent(entry: &str, dir: &str) -> bool {
 }
 
 fn read_path(env: &RegKey) -> io::Result<(String, RegType)> {
-    let raw = env.get_raw_value("Path")?;
+    let raw = match env.get_raw_value("Path") {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((String::new(), REG_EXPAND_SZ)),
+        Err(e) => return Err(e),
+    };
     if !matches!(raw.vtype, REG_SZ | REG_EXPAND_SZ) || !raw.bytes.len().is_multiple_of(2) {
         return Err(io::Error::other("Invalid system PATH type"));
     }
@@ -90,7 +101,24 @@ fn state(path: &str, dir: &str, owner: Option<&RegKey>) -> PathState {
     }
 }
 
+// Transacted registry keys are unavailable on some Windows installations.
+// Save our two ownership values and restore them if the final PATH write fails.
 fn update(env: &RegKey, owner: &RegKey, dir: &str, enable: bool) -> io::Result<()> {
+    let original = [dir, "CreatedPath"].map(|key| (key, owner.get_raw_value(key).ok()));
+    if let Err(error) = write_path(env, owner, dir, enable) {
+        for (key, raw) in original {
+            match raw {
+                Some(value) => owner.set_raw_value(key, &value)?,
+                None if owner.get_raw_value(key).is_ok() => owner.delete_value(key)?,
+                None => {}
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn write_path(env: &RegKey, owner: &RegKey, dir: &str, enable: bool) -> io::Result<()> {
     let (mut path, kind) = read_path(env)?;
     match (state(&path, dir, Some(owner)), enable) {
         (PathState::Off, true) => {
@@ -101,6 +129,9 @@ fn update(env: &RegKey, owner: &RegKey, dir: &str, enable: bool) -> io::Result<(
             path.push_str(dir);
             if path.encode_utf16().count() >= 32767 {
                 return Err(io::Error::other("System PATH is too long"));
+            }
+            if env.get_raw_value("Path").is_err() {
+                owner.set_value("CreatedPath", &1u32)?;
             }
             owner.set_value(dir, &dir)?;
         }
@@ -114,6 +145,10 @@ fn update(env: &RegKey, owner: &RegKey, dir: &str, enable: bool) -> io::Result<(
             entries.remove(index);
             path = entries.join(";");
             owner.delete_value(dir)?;
+            if path.is_empty() && owner.get_value::<u32, _>("CreatedPath").is_ok() {
+                owner.delete_value("CreatedPath")?;
+                return env.delete_value("Path");
+            }
         }
         _ => return Ok(()),
     }
@@ -122,100 +157,162 @@ fn update(env: &RegKey, owner: &RegKey, dir: &str, enable: bool) -> io::Result<(
     env.set_raw_value("Path", &raw)
 }
 
-impl Package {
-    fn path_entry(self) -> io::Result<String> {
-        let dir = self
-            .directory()?
-            .into_os_string()
-            .into_string()
-            .map_err(|_| io::Error::other("Invalid tool directory"))?;
-        if dir.contains([';', '%']) || dir.starts_with(r"\\") {
-            return Err(io::Error::other("Unsupported system PATH entry"));
+fn known_folder(id: &windows_sys::core::GUID) -> io::Result<PathBuf> {
+    let mut ptr = std::ptr::null_mut();
+    // SAFETY: the shell returns a task-allocated, NUL-terminated wide string.
+    unsafe {
+        let result = SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut ptr);
+        if result < 0 {
+            return Err(io::Error::other(format!(
+                "SHGetKnownFolderPath: {result:#x}"
+            )));
         }
-        Ok(dir)
-    }
-
-    pub(super) fn path_state(self) -> io::Result<PathState> {
-        let (path, _) = read_path(&HKLM.open_subkey(ENVIRONMENT)?)?;
-        Ok(state(
-            &path,
-            &self.path_entry()?,
-            HKLM.open_subkey(OWNED).ok().as_ref(),
-        ))
-    }
-
-    pub fn set_system_path(self, enable: bool) -> io::Result<()> {
-        self.elevate(
-            if enable { "enable" } else { "disable" },
-            &self.directory()?,
-        )
-    }
-
-    pub(super) fn elevate(self, action: &str, source: &Path) -> io::Result<()> {
-        let exe = wide(std::env::current_exe()?.as_os_str());
-        let mut params = OsString::from(format!("--internal-tool {action} {} \"", self.folder));
-        params.push(source);
-        params.push("\"");
-        let params = wide(&params);
-        let mut info = SHELLEXECUTEINFOW {
-            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-            lpVerb: w!("runas"),
-            lpFile: exe.as_ptr(),
-            lpParameters: params.as_ptr(),
-            ..Default::default()
-        };
-        // SAFETY: all strings live through ShellExecuteExW. We own the returned process handle.
-        unsafe {
-            if ShellExecuteExW(&mut info) == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let mut code = 1;
-            let ok = WaitForSingleObject(info.hProcess, INFINITE) == WAIT_OBJECT_0
-                && GetExitCodeProcess(info.hProcess, &mut code) != 0;
-            CloseHandle(info.hProcess);
-            if !ok || code != 0 {
-                return Err(io::Error::other(
-                    "Administrator operation failed. Check permissions and re-download the tool.",
-                ));
-            }
+        let mut len = 0;
+        while *ptr.add(len) != 0 {
+            len += 1;
         }
-        Ok(())
+        let path = OsString::from_wide(std::slice::from_raw_parts(ptr, len));
+        CoTaskMemFree(ptr.cast());
+        Ok(path.into())
     }
 }
 
-pub fn run_worker(args: impl Iterator<Item = OsString>) -> io::Result<()> {
-    let args = args.collect::<Vec<_>>();
-    let [action, id, source] = args.as_slice() else {
-        return Err(io::ErrorKind::InvalidInput.into());
+pub(super) fn root(scope: Scope) -> io::Result<PathBuf> {
+    let base = match scope {
+        Scope::User => known_folder(&FOLDERID_LocalAppData)?,
+        Scope::System => known_folder(&FOLDERID_ProgramFiles)?,
     };
-    let package = packages()
-        .find(|p| id == p.folder)
-        .ok_or(io::ErrorKind::InvalidInput)?;
-    let dest = package.directory()?;
-    let enable = match action.to_str() {
-        Some("install") => return package.install(Path::new(source), &dest),
-        Some("enable") => {
-            for (_, name) in package.files() {
-                if !crate::is_executable(&dest.join(name)) {
-                    return Err(io::Error::other("tool file is missing or empty"));
-                }
-            }
-            true
-        }
-        Some("disable") => false,
-        _ => return Err(io::ErrorKind::InvalidInput.into()),
-    };
-    // Commit ownership and PATH together, so a failed write cannot orphan an entry.
-    let tx = Transaction::new()?;
-    let env = HKLM.open_subkey_transacted_with_flags(ENVIRONMENT, &tx, KEY_READ | KEY_SET_VALUE)?;
-    let (owner, _) = HKLM.create_subkey_transacted(OWNED, &tx)?;
-    update(&env, &owner, &package.path_entry()?, enable)?;
-    let info = owner.query_info()?;
-    if !enable && info.values == 0 && info.sub_keys == 0 {
-        HKLM.delete_subkey_transacted(OWNED, &tx)?;
+    Ok(base.join(r"Echo Insights\tools"))
+}
+
+pub(super) fn system_curl() -> io::Result<PathBuf> {
+    Ok(known_folder(&FOLDERID_System)?.join("curl.exe"))
+}
+
+fn registry(scope: Scope) -> (&'static RegKey, &'static str) {
+    match scope {
+        Scope::User => (HKCU, "Environment"),
+        Scope::System => (HKLM, ENVIRONMENT),
     }
-    tx.commit()?;
+}
+
+fn path_entry(package: Package, scope: Scope) -> io::Result<String> {
+    let dir = package
+        .directory(scope)?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| io::Error::other("Invalid tool directory"))?;
+    if dir.contains([';', '%']) || dir.starts_with(r"\\") {
+        return Err(io::Error::other("Unsupported PATH entry"));
+    }
+    Ok(dir)
+}
+
+pub(super) fn path_state(package: Package, scope: Scope) -> io::Result<PathState> {
+    let (hive, key) = registry(scope);
+    let (path, _) = read_path(&hive.open_subkey(key)?)?;
+    Ok(state(
+        &path,
+        &path_entry(package, scope)?,
+        hive.open_subkey(OWNED).ok().as_ref(),
+    ))
+}
+
+fn cancel_event(package: Package, pid: u32) -> io::Result<OwnedHandle> {
+    let name = wide(OsStr::new(&format!(
+        r"Local\EchoInsights-{}-{pid}",
+        package.folder
+    )));
+    // SAFETY: the name is NUL terminated, and the returned handle belongs to us.
+    unsafe {
+        let handle = CreateEventW(std::ptr::null(), 1, 0, name.as_ptr());
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(OwnedHandle::from_raw_handle(handle))
+    }
+}
+
+pub(super) fn watch_cancel(package: Package, signal: &OsStr, token: CancelToken) -> io::Result<()> {
+    let pid = signal
+        .to_str()
+        .and_then(|s| s.strip_prefix("--cancel-event="))
+        .and_then(|s| s.parse().ok())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let event = cancel_event(package, pid)?;
+    std::thread::spawn(move || {
+        // SAFETY: the worker owns the event until the wait finishes.
+        if unsafe { WaitForSingleObject(event.as_raw_handle(), INFINITE) } == WAIT_OBJECT_0 {
+            token.cancel();
+        }
+    });
+    Ok(())
+}
+
+pub(super) fn elevate(package: Package, action: Action, cancel: &CancelToken) -> io::Result<()> {
+    let exe = wide(std::env::current_exe()?.as_os_str());
+    let mut args = format!("--internal-tool {} {}", action.argument(), package.folder);
+    let event = if action == Action::Install {
+        let pid = std::process::id();
+        args.push_str(&format!(" --cancel-event={pid}"));
+        Some(cancel_event(package, pid)?)
+    } else {
+        None
+    };
+    let params = wide(OsStr::new(&args));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: exe.as_ptr(),
+        lpParameters: params.as_ptr(),
+        ..Default::default()
+    };
+    // SAFETY: all strings live through ShellExecuteExW. We own the returned process handle.
+    unsafe {
+        if ShellExecuteExW(&mut info) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut code = 1;
+        let status = loop {
+            let result = WaitForSingleObject(info.hProcess, 100);
+            if result != WAIT_TIMEOUT {
+                break result;
+            }
+            if let Some(event) = &event
+                && cancel.is_cancelled()
+            {
+                SetEvent(event.as_raw_handle());
+            }
+        };
+        let ok = status == WAIT_OBJECT_0 && GetExitCodeProcess(info.hProcess, &mut code) != 0;
+        CloseHandle(info.hProcess);
+        if !ok || code != 0 {
+            return Err(io::Error::other(
+                "Administrator operation failed. Check permissions and re-download the tool.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn set_path(package: Package, scope: Scope, enable: bool) -> io::Result<()> {
+    let (hive, key) = registry(scope);
+    if !enable && path_state(package, scope)? != PathState::On {
+        return Ok(());
+    }
+    // Different suites update one PATH value. Serialize read-modify-write
+    // across both desktop and elevated worker processes for this scope.
+    let _lock = super::install::lock(&scope.root()?, "terminal")?;
+    let env = hive.open_subkey_with_flags(key, KEY_READ | KEY_SET_VALUE)?;
+    let (owner, _) = hive.create_subkey(OWNED)?;
+    update(&env, &owner, &path_entry(package, scope)?, enable)?;
+    if owner
+        .query_info()
+        .is_ok_and(|info| info.values == 0 && info.sub_keys == 0)
+    {
+        let _ = hive.delete_subkey(OWNED);
+    }
     // SAFETY: WM_SETTINGCHANGE takes a static, nul-terminated string for the changed area.
     unsafe {
         SendMessageTimeoutW(
@@ -237,13 +334,25 @@ mod tests {
 
     #[test]
     fn toggles_preserve_live_path_and_only_undo_owned_entries() -> io::Result<()> {
-        // No commit and no access to either real environment key.
-        let tx = Transaction::new()?;
-        let test = format!(r"Software\EchoInsightsTest{}", std::process::id());
-        let (env, _) = winreg::HKCU.create_subkey_transacted(&test, &tx)?;
-        let (owner, _) = env.create_subkey_transacted("Owned", &tx)?;
+        // Exercise real registry types under a disposable key, never the live PATH.
+        struct TestKey(String);
+        impl Drop for TestKey {
+            fn drop(&mut self) {
+                let _ = HKCU.delete_subkey_all(&self.0);
+            }
+        }
+        let temp = tempfile::tempdir()?;
+        let test = TestKey(format!(
+            r"Software\EchoInsightsTest-{}",
+            temp.path().file_name().unwrap().to_string_lossy()
+        ));
+        let (env, _) = HKCU.create_subkey(&test.0)?;
+        let (owner, _) = env.create_subkey("Owned")?;
         let a = r"D:\Portable App\bin\tracy";
         let b = r"D:\Portable App\bin\perfetto";
+        update(&env, &owner, a, true)?;
+        update(&env, &owner, a, false)?;
+        assert!(env.get_raw_value("Path").is_err());
         for original in ["", r"%SystemRoot%\System32;D:\Tools;", r"C:\One;;C:\Two"] {
             let mut raw = original.to_reg_value();
             raw.vtype = REG_EXPAND_SZ;
@@ -270,7 +379,9 @@ mod tests {
             update(&env, &owner, a, false)?;
             assert_eq!(read_path(&env)?.0, existing);
         }
-        env.delete_subkey_transacted("Owned", &tx)?;
-        tx.rollback()
+        let readonly = HKCU.open_subkey_with_flags(&test.0, KEY_READ)?;
+        assert!(update(&readonly, &owner, b, true).is_err());
+        assert_eq!(owner.query_info()?.values, 0);
+        Ok(())
     }
 }
