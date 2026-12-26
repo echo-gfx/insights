@@ -6,7 +6,6 @@ members = [
     "crates/insights-query",
     "crates/insights-ingest",
     "crates/insights-tools",
-    "crates/insights-zstd-sys",
     "crates/insights-tracy",
     "crates/insights-rgp",
     "crates/insights-rdc",
@@ -15,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.88"
@@ -27,7 +26,6 @@ clap = { version = "4", features = ["derive"] }
 dunce = "1"
 flate2 = "1"
 hashbrown = "0.17"
-prost = "0.14"
 rayon = "1"
 rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
@@ -43,7 +41,7 @@ insights-rdc = { path = "crates/insights-rdc" }
 insights-rgp = { path = "crates/insights-rgp" }
 insights-tracy = { path = "crates/insights-tracy" }
 insights-gui = { path = "crates/insights-gui" }
-insights-zstd-sys = { path = "crates/insights-zstd-sys" }
+zstd-sys = { version = "2", default-features = false, features = ["std", "zdict_builder"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
