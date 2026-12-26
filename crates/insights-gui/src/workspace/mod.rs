@@ -18,13 +18,13 @@ use crate::actions::*;
 use crate::panels::WorkbenchPanels;
 use crate::session::LoadedSession;
 use crate::style;
-use crate::theme::{UserPreferences, save_preferences};
+use crate::theme::{ThemePreference, UserPreferences, save_preferences};
 use crate::views::{ComparePage, SettingsPage, SettingsSection};
 use gpui_kit::AnimationExt;
 use gpui_kit::base::{Transition, transition};
 use gpui_kit::component::command::CommandState;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::theme::{ActiveTheme, Theme, ThemeMode};
+use gpui_kit::component::theme::{ActiveTheme, Theme};
 use gpui_kit::{
     App, Context, Entity, ExternalPaths, FocusHandle, Focusable, IntoElement, Render, Subscription,
     Window, div, prelude::*, px,
@@ -221,6 +221,14 @@ impl Workspace {
             session_path,
             prefs,
         } = init;
+        if prefs.theme == ThemePreference::System {
+            Theme::sync_system_appearance(Some(window), cx);
+        }
+        let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
+            if this.prefs.theme == ThemePreference::System {
+                Theme::sync_system_appearance(Some(window), cx);
+            }
+        });
         let workspace = cx.weak_entity();
         let base = SessionSlot::new(loaded, session_path);
         let panels = WorkbenchPanels::new(workspace.clone(), &base.session, window, cx);
@@ -287,7 +295,7 @@ impl Workspace {
             pending_search_step: None,
             search_matches: Default::default(),
             search_cursor: None,
-            _subscriptions: vec![search_sub],
+            _subscriptions: vec![search_sub, appearance_sub],
             status_message: None,
             pending_tp_retry: None,
             downloading_tp: false,
@@ -500,8 +508,12 @@ impl Workspace {
     }
 
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let light = cx.theme().is_dark();
-        self.update_preferences(|prefs| prefs.set_light(light), window, cx);
+        let next = if cx.theme().is_dark() {
+            ThemePreference::Light
+        } else {
+            ThemePreference::Dark
+        };
+        self.update_preferences(|prefs| prefs.theme = next, window, cx);
     }
 
     fn refresh_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -532,7 +544,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let was_light = self.prefs.is_light();
+        let old_theme = self.prefs.theme;
         let old_language = self.prefs.language;
         let defaults = (
             self.prefs.default_inspector_open,
@@ -540,16 +552,11 @@ impl Workspace {
         );
         mutate(&mut self.prefs);
         self.update_panel_defaults(defaults, cx);
-        self.prefs = self.prefs.clone().normalized();
+        self.prefs.normalize();
         self.persist_preferences();
-        let now_light = self.prefs.is_light();
-        if now_light != was_light || cx.theme().is_dark() == now_light {
+        if self.prefs.theme != old_theme {
             Theme::change(
-                if now_light {
-                    ThemeMode::Light
-                } else {
-                    ThemeMode::Dark
-                },
+                self.prefs.theme.resolve(window.appearance()),
                 Some(window),
                 cx,
             );
@@ -705,12 +712,12 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let window_width = f32::from(window.viewport_size().width);
+        let motion = &cx.theme().motion;
         let expansion = transition(
             "activity-rail-expansion",
             if self.sidebar_expanded { 1_f32 } else { 0. },
-            Transition::new(theme.motion.duration_normal).easing(theme.motion.easing_move.clone()),
+            Transition::new(motion.duration_normal).easing(motion.easing_move.clone()),
             window,
             cx,
         );
@@ -734,7 +741,7 @@ impl Render for Workspace {
             .relative()
             .flex()
             .flex_col()
-            .bg(theme.background)
+            .bg(cx.theme().background)
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 if let Some(first) = paths.paths().first() {
                     this.load_path(first.clone(), false, cx);
@@ -825,9 +832,11 @@ impl Render for Workspace {
                             .min_w_0()
                             .overflow_hidden()
                             .child(content)
-                            .with_animation(page_id, style::enter_animation(&theme), |page, t| {
-                                page.opacity(0.5 + 0.5 * t)
-                            }),
+                            .with_animation(
+                                page_id,
+                                style::enter_animation(cx.theme()),
+                                |page, t| page.opacity(0.5 + 0.5 * t),
+                            ),
                     ),
             )
             .child(self.render_status_bar(window_width, cx))

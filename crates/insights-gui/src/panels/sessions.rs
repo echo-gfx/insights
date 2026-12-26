@@ -150,7 +150,7 @@ impl Focusable for SessionsPanel {
 
 impl Render for SessionsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = crate::style::ChromeStyle::panel_theme(cx.theme());
+        let theme = cx.theme();
         let Ok((selection, markers, domain_filter, time_unit)) =
             self.workspace.read_with(cx, |ws, _| {
                 (

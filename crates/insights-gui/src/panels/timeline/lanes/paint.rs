@@ -1,7 +1,7 @@
 use gpui_kit::component::theme::Theme;
 use gpui_kit::{
-    AnyElement, Bounds, Font, FontWeight, Hsla, Pixels, SharedString, TextAlign, TextRun, Window,
-    bounds, div, fill, hsla, point, prelude::*, px, size,
+    AnyElement, BorderStyle, Bounds, Font, FontWeight, Hsla, Pixels, SharedString, TextAlign,
+    TextRun, Window, bounds, div, fill, point, prelude::*, px, quad, size,
 };
 use insights_i18n::{t, tf};
 use insights_model::{FlowKind, TrackId};
@@ -23,7 +23,6 @@ pub(super) struct LanePaintData {
     track_sep: Hsla,
     row_alt: Hsla,
     crosshair_color: Hsla,
-    select_border: Hsla,
     label_font_family: SharedString,
     frame_boundary_color: Hsla,
     search_border: Hsla,
@@ -318,14 +317,7 @@ impl TimelinePanel {
                                 height: BAR_HEIGHT,
                                 x_start: x_offset + *x_start,
                                 x_end: x_offset + *x_end,
-                                swatch: if has_search && !search_hit && !selected {
-                                    Swatch {
-                                        fill: swatch.fill.opacity(0.24),
-                                        ink: palette.ink.opacity(0.45),
-                                    }
-                                } else {
-                                    swatch
-                                },
+                                swatch,
                                 selected,
                                 search_hit,
                                 label,
@@ -362,19 +354,19 @@ impl TimelinePanel {
                                 height: (BAR_HEIGHT * busy as f32).max(2.),
                                 x_start: x_offset + *x_start,
                                 x_end: x_offset + *x_end,
-                                swatch: if has_search && !search_hit {
-                                    Swatch {
-                                        fill: swatch.fill.opacity(0.22),
-                                        ink: palette.ink.opacity(0.45),
-                                    }
-                                } else {
-                                    swatch
-                                },
+                                swatch,
                                 selected: false,
                                 search_hit,
                                 label,
                             }
                         }
+                    })
+                    .map(|mut bar| {
+                        if has_search && !bar.search_hit && !bar.selected {
+                            bar.swatch.fill = bar.swatch.fill.opacity(0.16);
+                            bar.swatch.ink = theme.muted_foreground;
+                        }
+                        bar
                     })
                     .collect();
                 Some((row.row_index, bars))
@@ -385,21 +377,12 @@ impl TimelinePanel {
             grid: theme.foreground.opacity(0.055),
             track_sep: theme.border,
             row_alt: theme.sidebar.opacity(if dark { 0.42 } else { 0.55 }),
-            crosshair_color: theme.cyan.opacity(0.85),
-            select_border: if dark {
-                hsla(0.0, 0.0, 0.98, 0.95)
-            } else {
-                hsla(210.0 / 360.0, 0.92, 0.24, 0.95)
-            },
+            crosshair_color: theme.foreground.opacity(0.8),
             label_font_family: theme.font_family.clone(),
-            frame_boundary_color: if dark {
-                theme.cyan.opacity(0.20)
-            } else {
-                theme.cyan.opacity(0.24)
-            },
+            frame_boundary_color: theme.foreground.opacity(0.18),
             search_border: theme.warning,
-            measure_fill: theme.cyan.opacity(0.12),
-            measure_edge: theme.cyan.opacity(0.92),
+            measure_fill: theme.primary.opacity(0.08),
+            measure_edge: theme.primary,
             group_band_fill: theme.tab_bar.opacity(if dark { 0.55 } else { 0.65 }),
             bubble_fill: theme.warning.opacity(if dark { 0.20 } else { 0.18 }),
             bubble_edge: theme.warning.opacity(0.85),
@@ -569,6 +552,16 @@ pub(super) fn paint_lane_canvas(
         ));
     }
 
+    if let Some((mx0, mx1)) = data.measure_px {
+        window.paint_quad(fill(
+            bounds(
+                point(left + px(mx0), top),
+                size(px((mx1 - mx0).max(1.5)), height),
+            ),
+            data.measure_fill,
+        ));
+    }
+
     let font = Font {
         family: data.label_font_family.clone(),
         weight: FontWeight::MEDIUM,
@@ -587,11 +580,6 @@ pub(super) fn paint_lane_canvas(
         ));
     }
     if let Some((mx0, mx1)) = data.measure_px {
-        let mw = (mx1 - mx0).max(1.5);
-        window.paint_quad(fill(
-            bounds(point(left + px(mx0), top), size(px(mw), height)),
-            data.measure_fill,
-        ));
         window.paint_quad(fill(
             bounds(point(left + px(mx0), top), size(px(1.5), height)),
             data.measure_edge,
@@ -641,34 +629,23 @@ fn paint_bars(
                 point(left + px(bar.x_start), bar_y + px(BAR_HEIGHT - bar.height)),
                 size(px(bar_w), px(bar.height)),
             );
-            window.paint_quad(fill(bar_bounds, bar.swatch.fill));
-            if bar_w > 4. && bar.height == BAR_HEIGHT {
-                window.paint_quad(fill(
-                    bounds(bar_bounds.origin, size(px(bar_w), px(1.))),
-                    bar.swatch.ink.opacity(0.10),
-                ));
-            }
             if bar.selected || bar.search_hit {
-                let border = if bar.exact || !bar.search_hit {
-                    data.select_border
+                let border = if bar.selected {
+                    bar.swatch.ink
                 } else {
                     data.search_border
                 };
                 let thickness = if bar.exact { 2. } else { 1. };
-                window.paint_quad(fill(
-                    bounds(
-                        point(left + px(bar.x_start), bar_y),
-                        size(px(bar_w), px(thickness)),
-                    ),
+                window.paint_quad(quad(
+                    bar_bounds,
+                    px(0.),
+                    bar.swatch.fill,
+                    px(thickness),
                     border,
+                    BorderStyle::Solid,
                 ));
-                window.paint_quad(fill(
-                    bounds(
-                        point(left + px(bar.x_start), bar_y + px(BAR_HEIGHT - thickness)),
-                        size(px(bar_w), px(thickness)),
-                    ),
-                    border,
-                ));
+            } else {
+                window.paint_quad(fill(bar_bounds, bar.swatch.fill));
             }
             if let Some(text) = &bar.label {
                 let runs = [TextRun {

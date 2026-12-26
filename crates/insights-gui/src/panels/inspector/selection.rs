@@ -119,9 +119,6 @@ impl InspectorPanel {
                     time_unit,
                 ))
             })
-            .child(section(theme, t!("ui.inspector.debug_context")).child(linked_section))
-            .when_some(annotations_card, |this, card| this.child(card))
-            .when_some(flows_card, |this, card| this.child(card))
             .when_some(selected_marker, |this, marker| {
                 this.child(marker_summary_section(
                     theme,
@@ -130,6 +127,9 @@ impl InspectorPanel {
                     time_unit,
                 ))
             })
+            .child(section(theme, t!("ui.inspector.debug_context")).child(linked_section))
+            .when_some(annotations_card, |this, card| this.child(card))
+            .when_some(flows_card, |this, card| this.child(card))
             .into_any_element()
     }
 }
@@ -192,7 +192,7 @@ fn instance_section(
             theme,
             t!("common.duration"),
             format_duration(slice.dur_ns as f64, time_unit),
-            Some(theme.cyan),
+            Some(theme.primary),
             vs_mean.is_none(),
         )
         .into_any_element(),
@@ -221,11 +221,7 @@ fn marker_summary_section(
             theme,
             t!("ui.inspector.domain"),
             tr(marker.domain.label()),
-            Some(match marker.domain {
-                insights_model::TrackDomain::Gpu => theme.cyan,
-                insights_model::TrackDomain::Cpu => theme.blue,
-                insights_model::TrackDomain::Other => theme.muted_foreground,
-            }),
+            Some(crate::palette::domain_ink(theme, marker.domain)),
             false,
         )
         .into_any_element(),
@@ -247,7 +243,7 @@ fn marker_summary_section(
                     marker.inclusive_time_ns as f64 / frame_count as f64,
                     time_unit,
                 ),
-                Some(theme.cyan),
+                Some(theme.primary),
                 false,
             )
             .into_any_element(),

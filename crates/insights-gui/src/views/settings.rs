@@ -15,8 +15,8 @@ use insights_i18n::{Language, t, tf, tr};
 use insights_tools::{Role, ToolKind};
 
 use crate::{
-    style::{self, ChromeStyle, DETAIL, GROUP_GAP, INSET, ROW, TEXT},
-    theme::{ALLOWED_TARGET_FPS, TimeUnit, UserPreferences},
+    style::{self, DETAIL, GROUP_GAP, INSET, ROW, TEXT},
+    theme::{ALLOWED_TARGET_FPS, ThemePreference, TimeUnit, UserPreferences},
     workspace::Workspace,
 };
 
@@ -47,11 +47,7 @@ fn section_heading(theme: &Theme, icon: IconName, label: &'static str) -> impl I
         .items_center()
         .h(px(20.))
         .gap_1p5()
-        .child(
-            Icon::new(icon)
-                .size_3p5()
-                .text_color(ChromeStyle::new(theme).accent),
-        )
+        .child(Icon::new(icon).size_3p5().text_color(theme.primary))
         .child(style::panel_label(theme, label).text_size(px(13.)))
 }
 
@@ -82,7 +78,7 @@ impl SettingsPage {
 
     fn choices<T: Copy + Eq + 'static, const N: usize>(
         &self,
-        colors: ChromeStyle,
+        theme: &Theme,
         id: &'static str,
         options: [(T, impl Into<SharedString>); N],
         selected: T,
@@ -95,7 +91,7 @@ impl SettingsPage {
             .compact()
             .p(px(1.))
             .rounded(px(6.))
-            .bg(colors.hover)
+            .bg(theme.accent)
             .children(options.into_iter().enumerate().map(|(i, (value, label))| {
                 style::button((id, i))
                     .ghost()
@@ -115,16 +111,15 @@ impl SettingsPage {
                                 .min_w(px(44.))
                                 .rounded(style::BUTTON_RADIUS)
                                 .text_size(TEXT)
-                                .text_color(colors.secondary)
+                                .text_color(theme.muted_foreground)
                                 .when(value == selected, |el| {
-                                    el.bg(colors.segment)
-                                        .text_color(colors.text)
+                                    el.bg(theme.popover)
+                                        .text_color(theme.foreground)
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .shadow_sm()
                                 })
                                 .when(value != selected, |el| {
                                     el.hover(|s| {
-                                        s.text_color(colors.text).bg(colors.border.opacity(0.6))
+                                        s.text_color(theme.foreground).bg(theme.border.opacity(0.6))
                                     })
                                 })
                                 .child(label),
@@ -172,7 +167,6 @@ impl SettingsPage {
         prefs: &UserPreferences,
         compact: bool,
     ) -> impl IntoElement {
-        let colors = ChromeStyle::new(theme);
         let width = label_width(compact);
         let row = |label| style::property_row(theme, label, Some(width)).h(ROW);
         let section = |icon, label| {
@@ -182,18 +176,19 @@ impl SettingsPage {
                 .child(section_heading(theme, icon, label))
         };
         let theme_choice = self.choices(
-            colors,
+            theme,
             "pref-theme",
             [
-                (false, t!("ui.settings.dark")),
-                (true, t!("ui.settings.light")),
+                (ThemePreference::Dark, t!("ui.settings.dark")),
+                (ThemePreference::Light, t!("ui.settings.light")),
+                (ThemePreference::System, t!("ui.settings.system")),
             ],
-            !theme.is_dark(),
+            prefs.theme,
             t!("ui.settings.apply_this_theme_immediately_and_on"),
-            UserPreferences::set_light,
+            |prefs, mode| prefs.theme = mode,
         );
         let language = self.choices(
-            colors,
+            theme,
             "pref-language",
             [
                 (Language::System, t!("ui.settings.system")),
@@ -205,7 +200,7 @@ impl SettingsPage {
             |prefs, language| prefs.language = language,
         );
         let fps = self.choices(
-            colors,
+            theme,
             "pref-fps",
             ALLOWED_TARGET_FPS.map(|fps| (fps, fps.to_string())),
             prefs.target_fps,
@@ -213,7 +208,7 @@ impl SettingsPage {
             |prefs, fps| prefs.target_fps = fps,
         );
         let unit = self.choices(
-            colors,
+            theme,
             "pref-unit",
             [TimeUnit::Auto, TimeUnit::Ms, TimeUnit::Us].map(|unit| (unit, unit.label())),
             prefs.time_unit,
@@ -221,7 +216,7 @@ impl SettingsPage {
             |prefs, unit| prefs.time_unit = unit,
         );
         let wheel = self.choices(
-            colors,
+            theme,
             "pref-wheel",
             [
                 (true, t!("ui.settings.zoom")),
@@ -405,7 +400,7 @@ impl SettingsPage {
                                 .child(
                                     style::button(("tool-choose", idx))
                                         .ghost()
-                                        .text_color(ChromeStyle::new(theme).accent)
+                                        .text_color(theme.primary)
                                         .label(t!("ui.settings.choose"))
                                         .accessibility_label(tf!(
                                             "ui.settings.choose_executable",
@@ -616,7 +611,7 @@ impl Render for SettingsPage {
             return div().into_any_element();
         };
         let ws = workspace.read(cx);
-        let theme = &ChromeStyle::panel_theme(cx.theme());
+        let theme = cx.theme();
         let compact = window.viewport_size().width < px(900.);
         div()
             .size_full()

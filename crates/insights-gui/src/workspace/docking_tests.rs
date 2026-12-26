@@ -1,6 +1,7 @@
 use super::*;
 use crate::session::load_synthetic_demo;
 use crate::style;
+use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::{TestAppContext, VisualTestContext, component::Root, size};
 use insights_ingest::synthetic::{SyntheticConfig, generate};
 
@@ -241,6 +242,66 @@ fn dock_tabs_animate_content_and_reverse_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn inspector_collapses_at_each_workspace_breakpoint(cx: &mut TestAppContext) {
+    let (ws, mut cx) = mount(cx, true);
+    for (page, breakpoint) in [("ctrl-2", 1280.), ("ctrl-1", 1080.)] {
+        cx.simulate_keystrokes(page);
+        for width in [720., 880., breakpoint - 1., breakpoint, 1440., 1920.] {
+            cx.simulate_resize(size(px(width), px(600.)));
+            cx.run_until_parked();
+            assert_eq!(
+                ws.read_with(&cx, |ws, cx| ws.panel_visibility(cx).1),
+                width >= breakpoint
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn appearance_switches_from_system_to_explicit_mode(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, false);
+    cx.simulate_keystrokes("ctrl-,");
+    cx.update(|window, cx| window.click(("pref-theme", 2usize), cx));
+    cx.run_until_parked();
+    let is_dark = cx.update(|window, cx| {
+        assert_eq!(ws.read(cx).prefs.theme, ThemePreference::System);
+        assert_eq!(cx.theme().mode, ThemeMode::from(window.appearance()));
+        cx.theme().is_dark()
+    });
+    cx.dispatch_action(ToggleTheme);
+    cx.run_until_parked();
+    ws.read_with(&cx, |ws, cx| {
+        assert_ne!(ws.prefs.theme, ThemePreference::System);
+        assert_ne!(cx.theme().is_dark(), is_dark);
+    });
+}
+
+#[gpui_kit::test]
+fn summary_menus_apply_the_chosen_filter_directly(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    use insights_query::comparison::Status;
+    let (ws, mut cx) = mount(cx, true);
+    choose_menu_item(&mut cx, "threshold", 3);
+    assert_eq!(ws.read_with(&cx, |ws, _| ws.pair.threshold), 10.);
+    choose_menu_item(&mut cx, "status", 6);
+    cx.update(|window, _| {
+        let status = window.find("status");
+        let label = status.label().unwrap();
+        assert!(
+            label.contains(crate::session::status_label(Status::Unavailable)),
+            "{label}"
+        );
+    });
+    cx.simulate_keystrokes("ctrl-1");
+    choose_menu_item(&mut cx, "domain", 2);
+    assert_eq!(
+        ws.read_with(&cx, |ws, _| ws.domain_filter),
+        Some(TrackDomain::Cpu)
+    );
+}
+
+#[gpui_kit::test]
 fn title_bar_search_follows_clicks_and_keyboard_focus(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
     let (ws, mut cx) = mount(cx, false);
@@ -332,7 +393,7 @@ fn session_menu_highlights_on_hover(cx: &mut TestAppContext) {
                     .find("session-menu")
                     .bounds()
                     .scale(window.scale_factor());
-                let hover = style::ChromeStyle::new(cx.theme()).hover;
+                let hover = cx.theme().accent;
                 let highlighted = window
                     .painted_quads()
                     .iter()
@@ -466,7 +527,8 @@ fn settings_fit_minimum_window_and_apply_preferences(cx: &mut TestAppContext) {
         assert_eq!(ws.prefs.time_unit, crate::theme::TimeUnit::Us);
         assert!(!ws.prefs.wheel_zoom);
         assert!(!ws.prefs.default_inspector_open && !ws.prefs.default_bottom_open);
-        assert!(ws.prefs.is_light() && !cx.theme().is_dark());
+        assert_eq!(ws.prefs.theme, ThemePreference::Light);
+        assert!(!cx.theme().is_dark());
         assert_eq!(cx.theme().radius, px(2.));
         assert_eq!(cx.theme().radius_lg, px(4.));
         assert!(!cx.theme().shadow);

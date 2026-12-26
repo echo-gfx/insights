@@ -8,12 +8,13 @@ use gpui_kit::component::{
     Sizable, Size,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
+    menu::{DropdownMenu, PopupMenuItem},
     table::{DataTable, TableEvent, TableState},
     theme::ActiveTheme,
 };
 use gpui_kit::{
-    App, ClipboardItem, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Subscription,
-    WeakEntity, Window, div, prelude::*, px,
+    Anchor, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, IntoElement, Render,
+    SharedString, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use insights_i18n::{t, tf, tr};
 use insights_model::TrackDomain;
@@ -123,6 +124,40 @@ impl SummaryPanel {
         }
     }
 
+    fn filter_menu<T: Copy + PartialEq + 'static>(
+        cx: &Context<Self>,
+        id: &'static str,
+        hint: &'static str,
+        selected: T,
+        choices: &'static [T],
+        label: fn(T) -> SharedString,
+        change: fn(&mut Self, T, &mut Context<Self>),
+    ) -> impl IntoElement + use<T> {
+        let panel = cx.weak_entity();
+        let current = label(selected);
+        Button::new(id)
+            .rounded(crate::style::BUTTON_RADIUS)
+            .ghost()
+            .xsmall()
+            .label(current.clone())
+            .tooltip(hint)
+            .accessibility_label(format!("{hint} · {current}"))
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+                for &value in choices {
+                    let panel = panel.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label(value))
+                            .checked(value == selected)
+                            .on_click(move |_, _, cx| {
+                                let _ = panel.update(cx, |this, cx| change(this, value, cx));
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+
     fn copy(&self, cx: &mut Context<Self>) {
         let table = self.table.read(cx);
         if let Some(text) = table
@@ -209,8 +244,7 @@ impl Render for SummaryPanel {
             }
             count
         });
-        let theme = crate::style::ChromeStyle::panel_theme(cx.theme());
-        let colors = crate::style::ChromeStyle::new(&theme);
+        let theme = cx.theme();
         let domain = filters.domain;
         let status = filters.status;
         let compact = width < 800.;
@@ -240,34 +274,33 @@ impl Render for SummaryPanel {
                     .child(
                         Styled::h(Input::new(&self.input).xsmall(), crate::style::CONTROL)
                             .rounded(crate::style::BUTTON_RADIUS)
-                            .bg(colors.field)
-                            .border_color(colors.border),
+                            .bg(theme.popover)
+                            .border_color(theme.input),
                     ),
             )
-            .child(
-                Button::new("domain")
-                    .rounded(crate::style::BUTTON_RADIUS)
-                    .ghost()
-                    .xsmall()
-                    .label(tr(domain.map_or("All domains", TrackDomain::label)))
-                    .tooltip(t!("ui.summary.cycle_all_domains_gpu_cpu_and_other"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let next = match domain {
-                            None => Some(TrackDomain::Gpu),
-                            Some(TrackDomain::Gpu) => Some(TrackDomain::Cpu),
-                            Some(TrackDomain::Cpu) => Some(TrackDomain::Other),
-                            _ => None,
-                        };
-                        if diff {
-                            this.filters.domain = next;
-                            cx.notify()
-                        } else {
-                            let _ = this
-                                .workspace
-                                .update(cx, |ws, cx| ws.set_domain_filter(next, cx));
-                        }
-                    })),
-            );
+            .child(Self::filter_menu(
+                cx,
+                "domain",
+                t!("ui.summary.filter_by_domain"),
+                domain,
+                &[
+                    None,
+                    Some(TrackDomain::Gpu),
+                    Some(TrackDomain::Cpu),
+                    Some(TrackDomain::Other),
+                ],
+                |d| tr(d.map_or("All domains", TrackDomain::label)).into(),
+                |this, value, cx| {
+                    if this.diff {
+                        this.filters.domain = value;
+                        cx.notify();
+                    } else {
+                        let _ = this
+                            .workspace
+                            .update(cx, |ws, cx| ws.set_domain_filter(value, cx));
+                    }
+                },
+            ));
         if diff {
             for (name, metric) in [
                 ("Mean", Metric::Mean),
@@ -283,7 +316,7 @@ impl Render for SummaryPanel {
                         .ghost()
                         .toggled(metric == filters.metric)
                         .when(metric == filters.metric, |s| {
-                            s.bg(colors.selected).text_color(colors.accent)
+                            s.bg(theme.popover).text_color(theme.foreground)
                         })
                         .label(tr(name))
                         .on_click(move |_, _, cx| {
@@ -291,49 +324,44 @@ impl Render for SummaryPanel {
                         }),
                 );
             }
-            let ws = self.workspace.clone();
             controls = controls
-                .child(
-                    Button::new("status")
-                        .rounded(crate::style::BUTTON_RADIUS)
-                        .ghost()
-                        .xsmall()
-                        .label(status.map_or_else(
-                            || t!("ui.summary.all_changes").into(),
-                            |s| crate::session::status_label(s).to_owned(),
-                        ))
-                        .tooltip(t!("ui.summary.filter_by_change_status"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.filters.status = match status {
-                                None => Some(Status::Regression),
-                                Some(Status::Regression) => Some(Status::Improvement),
-                                Some(Status::Improvement) => Some(Status::Added),
-                                Some(Status::Added) => Some(Status::Removed),
-                                Some(Status::Removed) => Some(Status::Stable),
-                                _ => None,
-                            };
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("threshold")
-                        .rounded(crate::style::BUTTON_RADIUS)
-                        .ghost()
-                        .xsmall()
-                        .label(format!("±{}%", filters.threshold))
-                        .tooltip(t!("ui.summary.cycle_noise_threshold_0_pct_1_pct_5"))
-                        .on_click(move |_, _, cx| {
-                            let _ = ws.update(cx, |ws, cx| {
-                                ws.pair.threshold = match ws.pair.threshold as u32 {
-                                    0 => 1.,
-                                    1 => 5.,
-                                    5 => 10.,
-                                    _ => 0.,
-                                };
-                                ws.notify_compare(cx);
-                            });
-                        }),
-                );
+                .child(Self::filter_menu(
+                    cx,
+                    "status",
+                    t!("ui.summary.filter_by_change_status"),
+                    status,
+                    &[
+                        None,
+                        Some(Status::Regression),
+                        Some(Status::Improvement),
+                        Some(Status::Added),
+                        Some(Status::Removed),
+                        Some(Status::Stable),
+                        Some(Status::Unavailable),
+                    ],
+                    |s| {
+                        s.map_or(t!("ui.summary.all_changes"), crate::session::status_label)
+                            .into()
+                    },
+                    |this, value, cx| {
+                        this.filters.status = value;
+                        cx.notify();
+                    },
+                ))
+                .child(Self::filter_menu(
+                    cx,
+                    "threshold",
+                    t!("ui.summary.noise_threshold"),
+                    filters.threshold,
+                    &[0., 1., 5., 10.],
+                    |value| format!("±{value}%").into(),
+                    |this, value, cx| {
+                        let _ = this.workspace.update(cx, |ws, cx| {
+                            ws.pair.threshold = value;
+                            ws.notify_compare(cx);
+                        });
+                    },
+                ));
         } else {
             controls = controls.child(
                 Button::new("hide-roots")

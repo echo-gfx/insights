@@ -237,7 +237,7 @@ impl TimelinePanel {
                             .font_family(theme.mono_font_family.clone())
                             .text_size(px(if compact && !sub_highlight { 11. } else { 10. }))
                             .text_color(if sub_highlight {
-                                theme.cyan
+                                theme.primary
                             } else {
                                 theme.muted_foreground
                             })
@@ -623,7 +623,7 @@ impl TimelinePanel {
                                 .rounded(theme.radius)
                                 .border_1()
                                 .border_color(if self.flow_mode != super::FlowMode::Off {
-                                    theme.cyan.opacity(0.65)
+                                    theme.primary.opacity(0.65)
                                 } else {
                                     theme.border
                                 })
@@ -635,7 +635,7 @@ impl TimelinePanel {
                                 .text_size(px(10.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if self.flow_mode != super::FlowMode::Off {
-                                    theme.cyan
+                                    theme.primary
                                 } else {
                                     theme.muted_foreground
                                 })

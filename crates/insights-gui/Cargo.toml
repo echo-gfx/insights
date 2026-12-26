@@ -11,8 +11,8 @@ ui-inspector = ["gpui-kit/inspector"]
 
 [dependencies]
 anyhow.workspace = true
-gpui-fps = { version = "1.1", optional = true }
-gpui-kit = { version = "1.1", features = ["component", "assets"] }
+gpui-fps = { version = "1.1", default-features = false, features = ["gpui-fast"], optional = true }
+gpui-kit = { version = "1.1", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
 insights-tools.workspace = true
 insights-i18n.workspace = true
 insights-ingest.workspace = true
@@ -25,7 +25,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 insights-ingest = { workspace = true, features = ["synthetic"] }
-gpui-kit = { version = "1.1", features = ["test-support"] }
+gpui-kit = { version = "1.1", default-features = false, features = ["test-support"] }
 
 [lints]
 workspace = true

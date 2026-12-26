@@ -1,6 +1,6 @@
 use gpui_kit::{
     AnyElement, Context, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, ScrollEvent, canvas, div, prelude::*,
+    Pixels, ScrollEvent, canvas, div, prelude::*, px,
 };
 
 use super::super::TimelinePanel;
@@ -111,12 +111,8 @@ impl TimelinePanel {
                 }
             }))
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
-                let (dx, dy) = match event.delta {
-                    gpui_kit::ScrollDelta::Pixels(point) => {
-                        (f32::from(point.x), f32::from(point.y))
-                    }
-                    gpui_kit::ScrollDelta::Lines(point) => (point.x * 40.0, point.y * 40.0),
-                };
+                let delta = event.delta.pixel_delta(px(40.0));
+                let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
                 if dx.abs() > dy.abs() && dx.abs() > 0.5 {
                     this.viewport.pan_pixels(-dx);
                     this.hovered = None;

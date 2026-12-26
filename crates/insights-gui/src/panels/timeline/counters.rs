@@ -53,7 +53,7 @@ impl TimelinePanel {
         let fill_color = accent.opacity(if dark { 0.24 } else { 0.20 });
         let edge_color = accent.opacity(if dark { 0.92 } else { 0.85 });
         let grid_color = theme.border.opacity(if dark { 0.4 } else { 0.65 });
-        let crosshair_color = theme.cyan.opacity(0.85);
+        let crosshair_color = theme.foreground.opacity(0.8);
         let badge_bg = accent.opacity(if dark { 0.16 } else { 0.12 });
 
         let header = div()

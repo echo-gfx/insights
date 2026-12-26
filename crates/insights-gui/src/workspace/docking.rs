@@ -14,6 +14,11 @@ use std::time::Duration;
 use std::{cell::Cell, rc::Rc};
 
 const VERSION: usize = 2;
+const INSPECTOR_WIDTH: f32 = 272.;
+
+fn narrow_layout(width: Pixels, compare: bool) -> bool {
+    width < px(if compare { 1280. } else { 1080. })
+}
 const SINGLE: &[(&str, &str)] = &[
     ("timeline", "Timeline"),
     ("summary", "Summary"),
@@ -60,7 +65,6 @@ impl BasePanel for DockPanel {
 }
 impl Panel for DockPanel {
     fn title(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = style::ChromeStyle::new(cx.theme());
         let motion = &cx.theme().motion;
         let t = transition(
             (self.name, "selection"),
@@ -69,10 +73,11 @@ impl Panel for DockPanel {
             window,
             cx,
         );
+        let theme = cx.theme();
         div()
             .relative()
             .text_size(px(12.))
-            .text_color(colors.secondary.blend(colors.accent.opacity(t)))
+            .text_color(theme.muted_foreground.blend(theme.foreground.opacity(t)))
             .font_weight(FontWeight::MEDIUM)
             .child(tr(self.title))
             .child(
@@ -84,7 +89,7 @@ impl Panel for DockPanel {
                     .w(relative(t))
                     .h(px(2.))
                     .rounded_full()
-                    .bg(colors.accent.opacity(t)),
+                    .bg(theme.table_active_border.opacity(t)),
             )
     }
     fn inner_padding(&self, _: &App) -> bool {
@@ -241,8 +246,7 @@ impl ModeLayout {
             result.inspector = prefs.default_inspector_open;
             result.analysis = prefs.default_bottom_open;
         }
-        result.narrow =
-            f32::from(window.viewport_size().width) < if names == DUAL { 1440. } else { 1080. };
+        result.narrow = narrow_layout(window.viewport_size().width, names == DUAL);
         result.apply_visibility(cx);
         result
     }
@@ -267,13 +271,14 @@ impl ModeLayout {
         let size = window.viewport_size();
         let height = (f32::from(size.height) - 58.).max(240.);
         let analysis_height = f32::min(analysis_height, height * 0.49);
-        let width = (f32::from(size.width) - 44. - 272.).max(200.);
+        let width = (f32::from(size.width) - f32::from(crate::style::RAIL_WIDTH) - INSPECTOR_WIDTH)
+            .max(200.);
         let center = DockLayout::v_split()
             .child(tabs(&self.panels[..1]), Some(px(height - analysis_height)))
             .child(tabs(&self.panels[1..last]), Some(px(analysis_height)));
         let tree = DockLayout::h_split()
             .child(center, Some(px(width)))
-            .child(tabs(&self.panels[last..]), Some(px(272.)));
+            .child(tabs(&self.panels[last..]), Some(px(INSPECTOR_WIDTH)));
         self.area.update(cx, |area, cx| {
             area.set_zoomed_out(window, cx);
             area.set_locked(false, window, cx);
@@ -340,11 +345,18 @@ impl ModeLayout {
                         .iter()
                         .find(|p| p.read(cx).name == name)?
                         .read(cx);
-                    p.visible.then(|| p.measured.get()).flatten()
+                    p.visible.then_some(p)
                 };
-                let mut size =
-                    panel(*active_index).or_else(|| (0..node.children.len()).find_map(panel))?;
-                size.height += px(30.); // Native dock tab strip
+                let visible = || (0..node.children.len()).filter_map(panel);
+                let mut size = panel(*active_index)
+                    .and_then(|p| p.measured.get())
+                    .or_else(|| visible().find_map(|p| p.measured.get()))?;
+                // The dock uses a 30px title for one panel and a 2rem strip for tabs.
+                size.height += if visible().count() > 1 {
+                    cx.theme().font_size * 2.
+                } else {
+                    px(30.)
+                };
                 Some(size)
             }
             PanelInfo::Stack { sizes, axis } => {
@@ -533,12 +545,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let narrow = f32::from(window.viewport_size().width)
-            < if self.page == AppPage::Compare {
-                1440.
-            } else {
-                1080.
-            };
+        let narrow = narrow_layout(window.viewport_size().width, self.page == AppPage::Compare);
         let mode = self.current_layout();
         if mode.narrow != narrow {
             if !narrow && window.has_active_sheet(cx) {

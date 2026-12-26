@@ -419,7 +419,7 @@ impl TableDelegate for Markers {
                     div()
                         .text_color(theme.foreground)
                         .when(active, |el| {
-                            el.text_color(theme.cyan)
+                            el.text_color(theme.primary)
                                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                         })
                         .overflow_hidden()

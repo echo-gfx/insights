@@ -49,7 +49,7 @@ impl Focusable for InspectorPanel {
 
 impl Render for InspectorPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = style::ChromeStyle::panel_theme(cx.theme());
+        let theme = cx.theme();
         let Ok((
             session,
             frame_stats,
@@ -69,7 +69,7 @@ impl Render for InspectorPanel {
                 ws.selection.clone(),
                 ws.selected_slice.clone(),
                 ws.active_markers(),
-                ws.evidence_panel(&self.workspace, None, &theme, cx),
+                ws.evidence_panel(&self.workspace, None, theme, cx),
                 ws.prefs.time_unit,
                 ws.prefs.target_fps,
                 ws.prefs.frame_budget_ns(),
@@ -97,7 +97,7 @@ impl Render for InspectorPanel {
             .bg(theme.sidebar)
             .border_b_1()
             .border_color(theme.border)
-            .child(panel_label(&theme, t!("ui.inspector.selected_marker")))
+            .child(panel_label(theme, t!("ui.inspector.selected_marker")))
             .when(has_selection, |this| {
                 this.child(
                     Button::new("inspector-clear-selection")
@@ -113,7 +113,7 @@ impl Render for InspectorPanel {
 
         let body = if has_selection {
             self.render_selection_view(selection::SelectionParams {
-                theme: &theme,
+                theme,
                 session: &session,
                 frame_count: frame_stats.frame_count,
                 selected_slice,
@@ -124,7 +124,7 @@ impl Render for InspectorPanel {
         } else {
             self.render_overview_view(
                 overview::OverviewParams {
-                    theme: &theme,
+                    theme,
                     session: &session,
                     frame_stats: &frame_stats,
                     gpu_bubbles: &gpu_bubbles.report,
