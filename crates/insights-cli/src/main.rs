@@ -177,6 +177,16 @@ fn requested_language() -> Language {
 fn try_run_internal_worker() -> Option<ExitCode> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next()?;
+    #[cfg(windows)]
+    if first == "--internal-tool" {
+        return Some(match insights_tools::downloads::windows::run_worker(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        });
+    }
     if first != insights_ingest::sqlite::INTERNAL_PIX_WORKER_ARG {
         return None;
     }
@@ -240,13 +250,12 @@ fn open_with_trace_processor_prompt(
             let confirmed = if auto {
                 true
             } else if let Some(spec) = insights_tools::trace_processor::current_prebuilt() {
-                let mb = format!("{:.1}", spec.file_size as f64 / (1024.0 * 1024.0));
                 eprintln!(
                     "{}",
                     tf!(
                         "cli.tools.trace_processor_missing_prompt",
                         version = spec.version,
-                        mb = mb
+                        arch = spec.arch
                     )
                 );
                 eprint!("{}", t!("cli.tools.trace_processor_download_confirm"));

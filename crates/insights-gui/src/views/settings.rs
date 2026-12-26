@@ -17,7 +17,7 @@ use insights_tools::{Role, ToolKind};
 use crate::{
     style::{self, ChromeStyle, DETAIL, GROUP_GAP, INSET, ROW, TEXT},
     theme::{ALLOWED_TARGET_FPS, TimeUnit, UserPreferences},
-    workspace::Workspace,
+    workspace::{ToolAction, Workspace},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -299,7 +299,7 @@ impl SettingsPage {
         };
         let actions_cell = || {
             div()
-                .w(px(136.))
+                .w(px(320.))
                 .flex_shrink_0()
                 .flex()
                 .gap_1()
@@ -335,6 +335,13 @@ impl SettingsPage {
         let rows = ordered.iter().copied().enumerate().map(|(idx, kind)| {
             let heading = idx == 0 || ordered[idx - 1].group() != kind.group();
             let detected = tools.iter().find(|t| t.kind == kind);
+            let name = kind.display_name();
+            let package = ws
+                .downloads
+                .iter()
+                .enumerate()
+                .find(|(_, status)| status.package.kind == kind)
+                .map(|(idx, status)| (idx, status.package, status.installed, status.path));
             let env_var = kind.environment_variable();
             let (badge, path, hint) = match detected {
                 _ if !kind.supported() => (
@@ -370,11 +377,62 @@ impl SettingsPage {
             };
             let choose = self.workspace.clone();
             let reset = self.workspace.clone();
+            let download_action = package.map(|status| {
+                let download_ws = self.workspace.clone();
+                let button = if ws.tool_action == Some((status.1.kind, ToolAction::Download)) {
+                    t!("ui.settings.downloading")
+                } else if status.2 {
+                    t!("ui.settings.redownload")
+                } else {
+                    t!("ui.settings.download")
+                };
+                style::button(("settings-download", status.0))
+                    .secondary()
+                    .disabled(ws.tool_action.is_some())
+                    .tooltip(status.1.url)
+                    .accessibility_label(format!("{button} {name}"))
+                    .label(button)
+                    .on_click(move |_, _, cx| {
+                        let _ = download_ws.update(cx, |ws, cx| {
+                            ws.manage_tool(status.1, ToolAction::Download, cx)
+                        });
+                    })
+            });
+            #[cfg(windows)]
+            let path_switch = package.map(|status| {
+                use gpui_kit::component::switch::Switch;
+                use insights_tools::downloads::PathState;
+                let path_ws = self.workspace.clone();
+                let label = match status.3 {
+                    PathState::Preexisting => t!("ui.settings.path_existing"),
+                    PathState::Unavailable => t!("ui.settings.path_unavailable"),
+                    _ => t!("ui.settings.system_path"),
+                };
+                Switch::new(("settings-path", status.0))
+                    .xsmall()
+                    .checked(matches!(status.3, PathState::On | PathState::Preexisting))
+                    .disabled(
+                        ws.tool_action.is_some()
+                            || !(status.3 == PathState::On
+                                || (status.3 == PathState::Off && status.2)),
+                    )
+                    .label(label)
+                    .accessibility_label(format!("{name} {label}"))
+                    .on_change(move |&enable, _, cx| {
+                        let _ = path_ws.update(cx, |ws, cx| {
+                            ws.manage_tool(status.1, ToolAction::SystemPath(enable), cx)
+                        });
+                    })
+            });
             let group = match kind.group() {
                 Role::Viewer => t!("ui.settings.viewers"),
                 Role::Collector => t!("ui.settings.capture_tools"),
                 Role::Exporter => t!("ui.settings.exporters"),
             };
+            let actions =
+                actions_cell().when_some(download_action, |actions, button| actions.child(button));
+            #[cfg(windows)]
+            let actions = actions.when_some(path_switch, |actions, switch| actions.child(switch));
             div()
                 .flex_shrink_0()
                 .when(heading, |el| {
@@ -405,7 +463,7 @@ impl SettingsPage {
                                 }),
                         )
                         .child(
-                            actions_cell()
+                            actions
                                 .child(
                                     style::button(("tool-choose", idx))
                                         .ghost()
@@ -494,12 +552,7 @@ impl SettingsPage {
         ws: &Workspace,
         compact: bool,
     ) -> impl IntoElement {
-        let download_ws = self.workspace.clone();
         let clear_ws = self.workspace.clone();
-        let tp_detected = ws
-            .bridge_tools
-            .iter()
-            .any(|t| t.kind == ToolKind::TraceProcessor);
         let cache = &ws.cache_stats;
         let cache_mb = format!("{:.2}", cache.bytes as f64 / (1024.0 * 1024.0));
         let row = || {
@@ -512,12 +565,6 @@ impl SettingsPage {
                 .border_color(theme.table_row_border)
         };
         let label = || div().w(label_width(compact)).flex_shrink_0();
-        let tp_label = if ws.downloading_tp {
-            t!("ui.settings.downloading")
-        } else {
-            t!("ui.settings.download")
-        };
-
         settings_section("settings-storage")
             .child(
                 div()
@@ -528,49 +575,8 @@ impl SettingsPage {
                     .child(section_heading(
                         theme,
                         IconName::Layers,
-                        t!("ui.settings.storage_and_downloads"),
+                        t!("ui.settings.cache"),
                     )),
-            )
-            .child(
-                row()
-                    .child(
-                        label()
-                            .whitespace_nowrap()
-                            .child(ToolKind::TraceProcessor.display_name()),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .text_size(DETAIL)
-                            .text_color(theme.muted_foreground)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(tf!(
-                                "ui.settings.trace_processor_download_desc",
-                                version = insights_tools::trace_processor::TRACE_PROCESSOR_VERSION
-                            )),
-                    )
-                    .child(
-                        style::button("settings-download-tp")
-                            .secondary()
-                            .disabled(
-                                ws.downloading_tp
-                                    || tp_detected
-                                    || insights_tools::trace_processor::current_prebuilt()
-                                        .is_none(),
-                            )
-                            .label(if tp_detected {
-                                t!("ui.settings.detected")
-                            } else {
-                                tp_label
-                            })
-                            .on_click(move |_, _, cx| {
-                                let _ = download_ws
-                                    .update(cx, |ws, cx| ws.download_trace_processor(cx));
-                            }),
-                    ),
             )
             .child(
                 row()
