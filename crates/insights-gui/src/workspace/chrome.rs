@@ -6,10 +6,12 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::{
-    Anchor, ClickEvent, Context, ExternalPaths, FontWeight, IntoElement, div, prelude::*, px,
+    Anchor, AnimationExt, ClickEvent, Context, Div, ExternalPaths, FontWeight, IntoElement, div,
+    prelude::*, px,
 };
 use insights_i18n::{t, tf, tr};
 
@@ -20,25 +22,24 @@ use crate::views::SettingsSection;
 use super::{AppPage, Workspace};
 
 impl Workspace {
-    pub(super) fn render_activity_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_activity_rail(&self, expansion: f32, cx: &mut Context<Self>) -> Div {
         let colors = style::ChromeStyle::new(cx.theme());
-        let item = |id: &'static str, page: Option<AppPage>, icon, label: &'static str| {
+        let width = style::RAIL_WIDTH + (style::SIDEBAR_WIDTH - style::RAIL_WIDTH) * expansion;
+        let item = |id: &'static str,
+                    page: Option<AppPage>,
+                    icon,
+                    title: &'static str,
+                    hint: &'static str| {
             let active = page == Some(self.page);
             let marked = page == Some(AppPage::Compare) && self.comparison.is_some();
             let icon = div()
+                .debug_selector(|| format!("{id}-icon"))
                 .relative()
                 .flex()
                 .items_center()
                 .justify_center()
                 .size(px(32.))
-                .rounded(style::SURFACE_RADIUS)
-                .text_color(colors.secondary)
-                .when(active, |el| {
-                    el.bg(colors.selected).text_color(colors.accent)
-                })
-                .when(!active, |el| {
-                    el.group_hover(id, |s| s.bg(colors.hover).text_color(colors.text))
-                })
+                .flex_shrink_0()
                 .child(Icon::new(icon).size(px(18.)))
                 .when(marked, |el| {
                     el.child(
@@ -55,7 +56,7 @@ impl Workspace {
                 .group(id)
                 .relative()
                 .flex_shrink_0()
-                .w(style::RAIL_WIDTH)
+                .w(width)
                 .h(px(40.))
                 .child(
                     Button::new(id)
@@ -64,9 +65,38 @@ impl Workspace {
                         .p_0()
                         .bg(gpui_kit::transparent_black())
                         .when(page.is_some(), |button| button.aria_selected(active))
-                        .accessibility_label(label)
-                        .tooltip(label)
-                        .child(icon)
+                        .accessibility_label(hint)
+                        .tooltip(hint)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .w(width - style::RAIL_ITEM_MARGIN * 2)
+                                .overflow_hidden()
+                                .rounded(style::SURFACE_RADIUS)
+                                .text_color(colors.secondary)
+                                .when(active, |el| {
+                                    el.bg(colors.selected).text_color(colors.accent)
+                                })
+                                .when(!active, |el| {
+                                    el.group_hover(id, |s| {
+                                        s.bg(colors.hover).text_color(colors.text)
+                                    })
+                                })
+                                .child(icon)
+                                .when(expansion > 0., |el| {
+                                    el.child(
+                                        div()
+                                            .debug_selector(|| format!("{id}-title"))
+                                            .flex_shrink_0()
+                                            .ml_1()
+                                            .whitespace_nowrap()
+                                            .text_size(style::TEXT)
+                                            .opacity(expansion)
+                                            .child(title),
+                                    )
+                                }),
+                        )
                         .on_click(cx.listener(move |ws, _, window, cx| match page {
                             Some(AppPage::Settings) => {
                                 ws.open_settings(SettingsSection::Preferences, window, cx)
@@ -80,18 +110,21 @@ impl Workspace {
                         div()
                             .absolute()
                             .left(px(1.))
-                            .top(px(11.))
                             .w(px(3.))
-                            .h(px(18.))
                             .rounded(px(1.5))
-                            .bg(colors.accent),
+                            .bg(colors.accent)
+                            .with_animation(
+                                ("rail-indicator", self.page as usize),
+                                style::enter_animation(cx.theme()),
+                                |bar, t| bar.top(px(20. - 9. * t)).h(px(18. * t)),
+                            ),
                     )
                 })
         };
         let dark = cx.theme().is_dark();
         div()
             .relative()
-            .w(style::RAIL_WIDTH)
+            .w(width)
             .h_full()
             .flex_shrink_0()
             .flex()
@@ -114,12 +147,14 @@ impl Workspace {
                 "rail-timeline",
                 Some(AppPage::Workspace),
                 IconName::SquareActivity,
+                t!("ui.common.timeline"),
                 t!("ui.workspace.timeline_ctrl_1"),
             ))
             .child(item(
                 "rail-compare",
                 Some(AppPage::Compare),
                 IconName::GitCompare,
+                tr("Compare"),
                 t!("ui.workspace.compare_ctrl_2"),
             ))
             .child(div().flex_1())
@@ -127,6 +162,7 @@ impl Workspace {
                 "toggle-theme-btn",
                 None,
                 if dark { IconName::Sun } else { IconName::Moon },
+                t!("ui.settings.theme"),
                 if dark {
                     t!("ui.workspace.switch_to_light_theme")
                 } else {
@@ -137,6 +173,7 @@ impl Workspace {
                 "rail-settings",
                 Some(AppPage::Settings),
                 IconName::Settings,
+                t!("ui.common.settings"),
                 t!("ui.workspace.settings_ctrl"),
             ))
     }
@@ -323,6 +360,7 @@ impl Workspace {
         let active_load = self
             .active_load()
             .map(|(side, label)| (side, label.to_owned()));
+        let busy = self.is_busy();
         let context_text = if let Some(msg) = self
             .status_message
             .clone()
@@ -437,6 +475,9 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .overflow_hidden()
+                    .when(busy, |row| {
+                        row.child(Spinner::new().with_size(px(14.)).color(colors.accent))
+                    })
                     .child(
                         div()
                             .min_w_0()
@@ -528,8 +569,8 @@ impl Workspace {
                             }),
                     )
                     .child(
-                        style::floating(Popover::new("shortcuts-popover"), &theme)
-                            .p_2()
+                        Popover::new("shortcuts-popover")
+                            .appearance(false)
                             .anchor(Anchor::BottomRight)
                             .trigger(
                                 Button::new("shortcuts-help-btn")
@@ -540,7 +581,7 @@ impl Workspace {
                             )
                             .content(move |_, _, cx| {
                                 let t = style::ChromeStyle::panel_theme(cx.theme());
-                                div().w(px(320.)).flex().flex_col().gap_2().children(
+                                let content = div().w(px(320.)).flex().flex_col().gap_2().children(
                                     shortcuts_groups.iter().map(|(heading, items)| {
                                         div()
                                             .flex()
@@ -581,6 +622,15 @@ impl Workspace {
                                                     )
                                             }))
                                     }),
+                                );
+                                style::popup(
+                                    "shortcuts-help-enter",
+                                    style::floating(div(), &t)
+                                        .debug_selector(|| "shortcuts-help".into())
+                                        .p_2()
+                                        .child(content),
+                                    px(10.),
+                                    &t,
                                 )
                             }),
                     ),

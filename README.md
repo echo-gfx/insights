@@ -43,6 +43,11 @@ Run `insights doctor` to inspect built-in readers, detected viewers, and RenderD
 
 ## Build options
 
+- **Windows x64 installer:** Install [NSIS 3](https://nsis.sourceforge.io/Download) in its default location or put `makensis.exe` on `PATH`. From PowerShell, run
+  ```powershell
+  .\scripts\build-windows-installer.ps1
+  ```
+  This builds the desktop app and `target\release\setup.exe`. Setup requires administrator privileges and installs for all users under `%ProgramFiles%\Echo Insights` by default. Launch from Start and uninstall from Windows Settings.
 - **Headless CLI (Linux & Windows, stable Rust 1.88+):**
   ```sh
   cargo build --locked -p insights-cli --no-default-features

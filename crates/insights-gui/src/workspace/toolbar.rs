@@ -118,7 +118,7 @@ impl Workspace {
                             "toggle-sidebar",
                             IconName::PanelLeft,
                             t!("ui.toolbar.toggle_sidebar_ctrl_b"),
-                            self.sidebar_visible,
+                            self.sidebar_expanded,
                             colors,
                         )
                         .on_click(cx.listener(|ws, _, _, cx| ws.toggle_sidebar(cx))),

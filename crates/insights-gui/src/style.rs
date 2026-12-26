@@ -2,7 +2,8 @@
 //! Data marks, ruler ticks and hit targets in the timeline have their own scale.
 use gpui_kit::component::{Sizable, button::Button, theme::Theme, tooltip::Tooltip};
 use gpui_kit::{
-    AnyElement, Div, ElementId, FontWeight, Hsla, Pixels, SharedString, div, prelude::*, px, rgb,
+    AnimationExt, AnyElement, Div, ElementId, FontWeight, Hsla, Pixels, SharedString, div,
+    prelude::*, px, rgb,
 };
 
 pub(crate) const TEXT: Pixels = px(12.);
@@ -12,6 +13,9 @@ pub(crate) const SEARCH: Pixels = px(28.);
 pub(crate) const TITLE_HEIGHT: Pixels = px(36.);
 pub(crate) const TITLE_BUTTON: Pixels = px(26.);
 pub(crate) const RAIL_WIDTH: Pixels = px(44.);
+pub(crate) const SIDEBAR_WIDTH: Pixels = px(144.);
+/// Horizontal margin between a rail item's edge and its highlight row.
+pub(crate) const RAIL_ITEM_MARGIN: Pixels = px(6.);
 pub(crate) const BUTTON_RADIUS: Pixels = px(5.);
 pub(crate) const SURFACE_RADIUS: Pixels = px(8.);
 pub(crate) const ROW: Pixels = px(28.);
@@ -80,6 +84,22 @@ impl ChromeStyle {
         }
         theme
     }
+}
+
+pub(crate) fn enter_animation(theme: &Theme) -> gpui_kit::Animation {
+    let easing = theme.motion.easing_enter.clone();
+    gpui_kit::Animation::new(theme.motion.duration_normal).with_easing(move |t| easing.sample(t))
+}
+
+pub(crate) fn popup<E: IntoElement + Styled + 'static>(
+    id: impl Into<ElementId>,
+    surface: E,
+    from: Pixels,
+    theme: &Theme,
+) -> gpui_kit::AnimationElement<E> {
+    surface.with_animation(id, enter_animation(theme), move |el, t| {
+        el.relative().top(from * (1. - t)).opacity(t)
+    })
 }
 
 pub(crate) fn button(id: impl Into<ElementId>) -> Button {

@@ -174,7 +174,6 @@ impl Workspace {
             .inset_0()
             .flex()
             .justify_center()
-            .pt(px(50.))
             .occlude()
             .child(
                 div()
@@ -192,6 +191,11 @@ impl Workspace {
                     .self_start()
                     .overflow_hidden()
                     .child(command),
+            )
+            .with_animation(
+                "commands-enter",
+                style::enter_animation(&theme),
+                |overlay, t| overlay.pt(px(42. + 8. * t)).opacity(t),
             )
     }
 }

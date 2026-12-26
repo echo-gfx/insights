@@ -31,7 +31,7 @@ Click the recording name in the title bar (or **Open trace…**) to open the ses
 | Scroll / `Ctrl+Scroll` | Scroll tracks or zoom per Settings; `Ctrl+Scroll` always zooms around the cursor |
 | `Shift+Drag` | Measure a time range on the timeline |
 | Double-click slice | Focus the viewport on that slice's range |
-| `Ctrl+B` / `Ctrl+I` / `Ctrl+J` | Toggle Sidebar / Inspector / bottom Analysis drawer (Inspector overlays on narrow windows) |
+| `Ctrl+B` / `Ctrl+I` / `Ctrl+J` | Toggle sidebar labels / Inspector / bottom Analysis drawer (sidebar icons stay visible, Inspector overlays on narrow windows) |
 | `Ctrl+Shift+P` | Open Command Palette (search commands, switch layouts, restore panels) |
 | `Ctrl+C` | Copy the selected table row as tab-separated values |
 | `Ctrl+Shift+C` | Copy debug context for the current selection |

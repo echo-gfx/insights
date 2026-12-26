@@ -7,11 +7,13 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Icon,
     button::ButtonVariants,
-    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+    menu::{PopupMenu, PopupMenuItem},
+    popover::Popover,
     theme::ActiveTheme,
 };
 use gpui_kit::{
-    Context, FontWeight, IntoElement, TextOverflow, WeakEntity, Window, div, prelude::*, px,
+    Context, DismissEvent, Focusable, FontWeight, IntoElement, TextOverflow, WeakEntity, Window,
+    div, prelude::*, px,
 };
 use insights_model::SourceFormat;
 
@@ -98,6 +100,7 @@ fn recent_files(mut menu: PopupMenu, paths: &[PathBuf], ws: &WeakEntity<Workspac
                             .max_w(px(510.))
                             .build(window, cx)
                     })
+                    .map(|row| style::popup(("session-recent-enter", i), row, px(-5.), cx.theme()))
             })
             .accessibility_label(path.display().to_string())
             .on_click(move |_, _, cx| {
@@ -168,6 +171,14 @@ fn details(slot: &SessionSlot, unit: TimeUnit, side: &'static str) -> PopupMenuI
                             .child(value.clone()),
                     )
             }))
+            .map(|rows| {
+                style::popup(
+                    format!("session-details-{side}-enter"),
+                    rows,
+                    px(-5.),
+                    cx.theme(),
+                )
+            })
     })
     .disabled(true)
 }
@@ -401,7 +412,7 @@ impl Workspace {
                     other
                 }))
             });
-        style::button("session-menu")
+        let trigger = style::button("session-menu")
             .ghost()
             .h(style::TITLE_BUTTON)
             .px_1p5()
@@ -413,7 +424,32 @@ impl Workspace {
                 Icon::new(IconName::ChevronDown)
                     .size_3p5()
                     .text_color(colors.secondary),
-            )
-            .dropdown_menu(move |menu, window, cx| file_menu(menu, &ws, window, cx))
+            );
+        Popover::new("session-popover")
+            .appearance(false)
+            .overlay_closable(false)
+            .trigger(trigger)
+            .content(move |_, window, cx| {
+                // Keep keyboard selection and focus across frames, rebuild on the next open.
+                let popover = cx.weak_entity();
+                let menu = window.use_keyed_state("session-popup", cx, |window, cx| {
+                    let menu = PopupMenu::build(window, cx, |menu, window, cx| {
+                        file_menu(menu, &ws, window, cx)
+                    });
+                    menu.focus_handle(cx).focus(window, cx);
+                    window
+                        .subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
+                            let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
+                        })
+                        .detach();
+                    menu
+                });
+                style::popup(
+                    "session-menu-enter",
+                    div().child(menu.read(cx).clone()),
+                    px(-10.),
+                    cx.theme(),
+                )
+            })
     }
 }

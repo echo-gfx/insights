@@ -37,6 +37,10 @@ fn label_width(compact: bool) -> gpui_kit::Pixels {
     px(if compact { 150. } else { 180. })
 }
 
+fn settings_section(id: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div().id(id).w_full().max_w(px(1040.)).flex_shrink_0()
+}
+
 fn section_heading(theme: &Theme, icon: IconName, label: &'static str) -> impl IntoElement {
     div()
         .flex()
@@ -244,11 +248,9 @@ impl SettingsPage {
             |prefs, open| prefs.default_bottom_open = open,
         );
 
-        div()
-            .id("settings-preferences")
+        settings_section("settings-preferences")
             .flex()
             .flex_col()
-            .flex_shrink_0()
             .gap(GROUP_GAP)
             .child(
                 div()
@@ -495,9 +497,7 @@ impl SettingsPage {
                 )
         });
 
-        div()
-            .id("settings-tools")
-            .flex_shrink_0()
+        settings_section("settings-tools")
             .child(
                 div()
                     .h(ROW)
@@ -565,9 +565,7 @@ impl SettingsPage {
                 .border_color(theme.table_row_border)
         };
         let label = || div().w(label_width(compact)).flex_shrink_0();
-        div()
-            .id("settings-storage")
-            .flex_shrink_0()
+        settings_section("settings-storage")
             .child(
                 div()
                     .h(ROW)
@@ -632,7 +630,7 @@ impl Render for SettingsPage {
         let compact = window.viewport_size().width < px(900.);
         div()
             .size_full()
-            .p(INSET)
+            .py(INSET)
             .bg(theme.background)
             .text_size(TEXT)
             .text_color(theme.foreground)
@@ -641,15 +639,15 @@ impl Render for SettingsPage {
                 div()
                     .relative()
                     .size_full()
-                    .max_w(px(1040.))
                     .child(
                         div()
                             .id("settings-detail-scroll")
                             .track_focus(&self.focus)
                             .size_full()
-                            .pr_3()
+                            .px(px(if compact { 20. } else { 32. }))
                             .flex()
                             .flex_col()
+                            .items_center()
                             .gap(GROUP_GAP)
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
