@@ -350,7 +350,8 @@ impl Workspace {
                 .flatten();
                 if let Some(path) = slot.session_path.clone() {
                     let path = std::path::absolute(&path).unwrap_or(path);
-                    ws.update_preferences(|prefs| prefs.record_recent_file(path), cx);
+                    ws.prefs.record_recent_file(path);
+                    ws.persist_preferences();
                 }
                 ws.evidence.reset();
                 ws.cache_stats = insights_tools::cache::decode_cache_stats();

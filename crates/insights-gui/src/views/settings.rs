@@ -136,11 +136,7 @@ impl SettingsPage {
                     && value != selected
                 {
                     let _ = workspace.update(cx, |ws, cx| {
-                        let previous = ws.prefs.language;
-                        ws.update_preferences(|prefs| change(prefs, value), cx);
-                        if ws.prefs.language != previous {
-                            ws.refresh_language(window, cx);
-                        }
+                        ws.update_preferences(|prefs| change(prefs, value), window, cx);
                     });
                 }
             })
@@ -163,9 +159,9 @@ impl SettingsPage {
             } else {
                 t!("ui.settings.disabled")
             })
-            .on_change(move |&value, _, cx| {
+            .on_change(move |&value, window, cx| {
                 let _ = workspace.update(cx, |ws, cx| {
-                    ws.update_preferences(|prefs| change(prefs, value), cx)
+                    ws.update_preferences(|prefs| change(prefs, value), window, cx)
                 });
             })
     }

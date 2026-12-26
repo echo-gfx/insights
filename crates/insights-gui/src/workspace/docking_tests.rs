@@ -57,6 +57,15 @@ fn mount(cx: &mut TestAppContext, compare: bool) -> (Entity<Workspace>, VisualTe
     )
 }
 
+fn choose_menu_item(cx: &mut VisualTestContext, id: &'static str, index: usize) {
+    use gpui_kit::test::TestWindowExt;
+    cx.update(|window, cx| window.click(id, cx));
+    cx.run_until_parked();
+    cx.update(|window, _| assert!(window.find("popup-menu").visible()));
+    cx.simulate_keystrokes(&format!("{}enter", "down ".repeat(index + 1)));
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
 fn title_bar_and_rail_stay_aligned_with_search_and_long_filenames(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
@@ -316,15 +325,10 @@ fn commands_and_settings_leave_slice_search_intact(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn session_menu_can_return_to_the_loaded_pair_without_reloading(cx: &mut TestAppContext) {
-    use gpui_kit::test::TestWindowExt;
     let (ws, mut cx) = mount(cx, true);
     let before = ws.read_with(&cx, |ws, _| (ws.pair.anchors, ws.load_generation));
     cx.simulate_keystrokes("ctrl-1");
-    cx.update(|window, cx| window.click("session-menu", cx));
-    cx.run_until_parked();
-    cx.update(|window, _| assert!(window.find("popup-menu").visible()));
-    cx.simulate_keystrokes("down enter");
-    cx.run_until_parked();
+    choose_menu_item(&mut cx, "session-menu", 0);
     ws.read_with(&cx, |ws, _| {
         assert_eq!(ws.page, AppPage::Compare);
         assert_eq!((ws.pair.anchors, ws.load_generation), before);

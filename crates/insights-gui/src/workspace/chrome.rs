@@ -102,7 +102,7 @@ impl Workspace {
                                 ws.open_settings(SettingsSection::Preferences, window, cx)
                             }
                             Some(page) => ws.navigate(page, window, cx),
-                            None => ws.toggle_theme(cx),
+                            None => ws.toggle_theme(window, cx),
                         })),
                 )
                 .when(active, |el| {
