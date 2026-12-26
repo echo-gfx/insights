@@ -497,6 +497,7 @@
       "show_inspector_on_launch": "启动时显示检查器",
       "status": "状态",
       "storage_and_downloads": "下载与缓存",
+      "cache": "缓存",
       "system": "跟随系统",
       "target_fps": "目标帧率",
       "theme": "主题",

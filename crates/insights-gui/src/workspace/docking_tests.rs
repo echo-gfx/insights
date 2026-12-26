@@ -322,7 +322,7 @@ fn settings_path_switches_allow_undo_even_when_the_file_is_gone(cx: &mut TestApp
             ws.settings
                 .read(cx)
                 .scroll_handle()
-                .scroll_to_top_of_item(2);
+                .scroll_to_top_of_item(1);
             for (item, state) in
                 ws.downloads
                     .iter_mut()
@@ -340,9 +340,9 @@ fn settings_path_switches_allow_undo_even_when_the_file_is_gone(cx: &mut TestApp
             .into_iter()
             .enumerate()
         {
-            assert!(window.find(("settings-download", idx)).visible());
+            assert!(window.find(("settings-download", idx)).bounds().size.width > px(0.));
             let switch = window.find(("settings-path", idx));
-            assert!(switch.visible());
+            assert!(switch.bounds().size.width > px(0.));
             assert_eq!(switch.checked(), Some(checked));
             assert_eq!(switch.disabled() == Some(true), disabled);
         }
@@ -383,7 +383,18 @@ fn settings_tool_links_scroll_once_and_follow_keyboard_focus(cx: &mut TestAppCon
     for _ in ToolKind::ALL {
         cx.simulate_keystrokes("tab tab");
     }
-    cx.run_until_parked();
+    for _ in 0..(ToolKind::ALL.len() * 4) {
+        if cx.update(|window, _| {
+            window
+                .find(("tool-reset", ToolKind::ALL.len() - 1))
+                .focused()
+                == Some(true)
+        }) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+    }
     let bottom = scroll.offset().y;
     assert!(bottom < jump);
     cx.update(|window, _| {

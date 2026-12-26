@@ -497,6 +497,7 @@
       "show_inspector_on_launch": "Show Inspector on launch",
       "status": "Status",
       "storage_and_downloads": "Downloads & cache",
+      "cache": "Cache",
       "system": "System",
       "target_fps": "Target FPS",
       "theme": "Theme",
