@@ -43,6 +43,11 @@ nix develop --no-write-lock-file
 
 ## 构建选项
 
+- **Windows x64 安装包**：将 [NSIS 3](https://nsis.sourceforge.io/Download) 安装到默认位置，或将 `makensis.exe` 所在目录加入 `PATH`。在仓库根目录打开 PowerShell，运行
+  ```powershell
+  .\scripts\build-windows-installer.ps1
+  ```
+  脚本会构建桌面版并生成 `target\release\setup.exe`。安装程序需要管理员权限，默认安装到 `%ProgramFiles%\Echo Insights`，供所有用户使用。安装后可从开始菜单启动，在 Windows 设置中卸载。
 - **无头命令行构建（Linux / Windows，稳定版 Rust 1.88+）：**
   ```sh
   cargo build --locked -p insights-cli --no-default-features
