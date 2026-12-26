@@ -600,8 +600,6 @@
       "shared_selection": "共有选区",
       "shift_drag": "Shift+拖动",
       "slices_tracks_frames": "%{p0} 个时间片 · %{p1} 条轨道 · %{p2} 帧%{fps_text}",
-      "switch_to_dark_theme": "切换至深色主题",
-      "switch_to_light_theme": "切换至浅色主题",
       "switch_views_settings": "切换视图 · 设置",
       "timeline_ctrl_1": "时间线 (Ctrl+1)",
       "toggle_sidebar_drawer_inspector": "侧栏标题 / 分析区 / 检查器",

@@ -110,12 +110,7 @@ fn title_bar_and_rail_stay_aligned_with_search_and_long_filenames(cx: &mut TestA
                 assert_eq!(center.size.height, px(28.));
                 assert!(window.find("session-menu").bounds().right() < center.left());
                 assert!(window.find("toggle-bottom-drawer").bounds().left() > center.right());
-                for id in [
-                    "rail-timeline",
-                    "rail-compare",
-                    "rail-settings",
-                    "toggle-theme-btn",
-                ] {
+                for id in ["rail-timeline", "rail-compare", "rail-settings"] {
                     let bounds = window.find(id).bounds();
                     assert_eq!(bounds.size, size(px(44.), px(40.)));
                     assert_eq!(bounds.center().x, px(22.));

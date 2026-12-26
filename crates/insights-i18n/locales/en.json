@@ -600,8 +600,6 @@
       "shared_selection": "Shared selection",
       "shift_drag": "Shift+Drag",
       "slices_tracks_frames": "%{p0} slices · %{p1} tracks · %{p2} frames%{fps_text}",
-      "switch_to_dark_theme": "Switch to dark theme",
-      "switch_to_light_theme": "Switch to light theme",
       "switch_views_settings": "Switch views · Settings",
       "timeline_ctrl_1": "Timeline (Ctrl+1)",
       "toggle_sidebar_drawer_inspector": "Sidebar titles / drawer / inspector",
