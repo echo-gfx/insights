@@ -875,7 +875,6 @@ mod tests {
             counters: Vec::new(),
             flows: Vec::new(),
             strings: StringInterner::default(),
-            correlation_anchors: Vec::new(),
         }
     }
 

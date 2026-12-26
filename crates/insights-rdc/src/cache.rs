@@ -1,69 +1,44 @@
 //! Persistent local disk cache for extracted RenderDoc replay results.
 
-use std::env;
 use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use insights_tools::cache::{self, FileFingerprint};
 
 use crate::header::HeaderFingerprint;
 use crate::replay::{REPLAY_SCHEMA_VERSION, ReplayCapture};
 
-/// Resolve the cache directory (`INSIGHTS_RDC_CACHE_DIR` overrides system cache dir).
-pub fn cache_dir() -> Option<PathBuf> {
-    if let Some(override_dir) = env::var_os("INSIGHTS_RDC_CACHE_DIR") {
-        let p = PathBuf::from(override_dir);
-        if !p.as_os_str().is_empty() {
-            return Some(p);
-        }
-    }
-    Some(insights_tools::cache_dir()?.join("rdc"))
-}
+const OVERRIDE_ENV: &str = "INSIGHTS_RDC_CACHE_DIR";
 
 /// Deterministic key combining schema version, canonical path, file size, mtime, and 4 KiB header hash.
 pub fn cache_key(path: &Path, fingerprint: &HeaderFingerprint, include_counters: bool) -> String {
-    let canonical = insights_tools::canonical_path(path).unwrap_or_else(|_| path.to_path_buf());
-    let path_str = canonical.to_string_lossy();
-    let mut hash: u128 = 0x6c62272e07bb014262b821756295c58d;
-    const PRIME: u128 = 0x0000000001000000000000000000013b;
-    let mut feed = |bytes: &[u8]| {
-        for &b in bytes {
-            hash ^= u128::from(b);
-            hash = hash.wrapping_mul(PRIME);
-        }
+    let fp = FileFingerprint {
+        size_bytes: fingerprint.metadata.file_size_bytes,
+        mtime_nanos: fingerprint.mtime_nanos,
+        header_hash: fingerprint.header_hash as u64,
     };
-    feed(&REPLAY_SCHEMA_VERSION.to_le_bytes());
-    feed(&[u8::from(include_counters)]);
-    feed(path_str.as_bytes());
-    feed(&[0xff]);
-    feed(&fingerprint.metadata.file_size_bytes.to_le_bytes());
-    feed(&fingerprint.mtime_nanos.to_le_bytes());
-    feed(&fingerprint.header_hash.to_le_bytes());
-    format!("v{REPLAY_SCHEMA_VERSION}-{hash:032x}.json")
+    cache::cache_key(
+        REPLAY_SCHEMA_VERSION,
+        path,
+        &fp,
+        &[u8::from(include_counters)],
+        "json",
+    )
 }
 
 pub fn load(key: &str) -> Option<ReplayCapture> {
-    let dir = cache_dir()?;
-    let path = dir.join(key);
+    let path = cache::entry_path("rdc", Some(OVERRIDE_ENV), key)?;
     let data = fs::read(path).ok()?;
     let capture: ReplayCapture = serde_json::from_slice(&data).ok()?;
     (capture.schema_version == REPLAY_SCHEMA_VERSION).then_some(capture)
 }
 
 pub fn save(key: &str, capture: &ReplayCapture) {
-    let Some(dir) = cache_dir() else {
+    let Some(dest) = cache::entry_path("rdc", Some(OVERRIDE_ENV), key) else {
         return;
     };
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let Ok(bytes) = serde_json::to_vec(capture) else {
-        return;
-    };
-    let Ok(mut tmp) = tempfile::NamedTempFile::new_in(&dir) else {
-        return;
-    };
-    if tmp.write_all(&bytes).is_ok() && tmp.as_file().sync_all().is_ok() {
-        let _ = tmp.persist(dir.join(key));
+    if let Ok(bytes) = serde_json::to_vec(capture) {
+        let _ = cache::atomic_write_bytes(&dest, &bytes);
     }
 }
 

@@ -88,7 +88,7 @@ fn queue_class(track_name: &str) -> Option<usize> {
 ///
 /// Explicit frame wrappers describe the measurement window. Use their
 /// children, or omit a wrapper-only track from observed GPU work.
-pub fn gpu_pass_lane_depth(track: &Track, strings: &StringInterner) -> Option<u16> {
+pub(crate) fn gpu_pass_lane_depth(track: &Track, strings: &StringInterner) -> Option<u16> {
     if track.domain() != TrackDomain::Gpu || track.lanes.is_empty() {
         return None;
     }

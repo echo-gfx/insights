@@ -79,12 +79,6 @@ impl TimelineViewport {
     pub fn zoom_centered(&mut self, factor: f64) {
         self.zoom_at_ratio(0.5, factor);
     }
-    pub fn zoom_around_timestamp(&mut self, anchor_ns: f64, factor: f64) {
-        self.zoom_at_ratio(
-            (anchor_ns - self.visible.0 as f64) / self.visible_duration() as f64,
-            factor,
-        );
-    }
     pub(crate) fn zoom_at_ratio(&mut self, ratio: f64, factor: f64) {
         let duration = self.visible.1 - self.visible.0;
         let clamped_factor = factor.clamp(0.1, 10.);

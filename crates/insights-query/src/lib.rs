@@ -13,7 +13,7 @@ mod markers;
 mod tests;
 
 pub use bottom_up::{BottomUpCaller, BottomUpEntry, summarize_bottom_up};
-pub use bubbles::{GpuBubble, GpuBubbleReport, detect_gpu_bubbles, gpu_pass_lane_depth};
+pub use bubbles::{GpuBubble, GpuBubbleReport, detect_gpu_bubbles};
 pub(crate) use bubbles::{gpu_coverage, is_frame_container_name};
 pub use counter::{CounterBucket, CounterLodResult, query_counter_lod};
 #[cfg(test)]

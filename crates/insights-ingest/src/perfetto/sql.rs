@@ -544,7 +544,6 @@ pub(super) fn read_exported_sqlite(db_path: &Path) -> Result<TraceSession> {
         tracks,
         counters,
         flows,
-        correlation_anchors: Vec::new(),
     };
     super::detect_frames(&mut session);
     Ok(session)

@@ -17,7 +17,7 @@ pub use header::{
 };
 pub use replay::{
     BackendStatus, CounterDefinition, REPLAY_SCHEMA_VERSION, ReplayAction, ReplayBackend,
-    ReplayCapture, ReplayOptions, backend_status, discover_backend, is_cancelled, replay_capture,
+    ReplayCapture, ReplayOptions, backend_status, discover_backend_with_cancel, is_cancelled,
     replay_with_options,
 };
 
@@ -39,12 +39,6 @@ pub fn open_session(path: &Path, options: &ReplayOptions) -> Result<TraceSession
         Err(err) if replay::is_cancelled(&err) => Err(err),
         Err(err) => Ok(header_only_fallback(&err)),
     }
-}
-
-/// Open an `.rdc` capture strictly, returning an error if replay fails.
-pub fn open_session_strict(path: &Path, options: &ReplayOptions) -> Result<TraceSession> {
-    let (capture, fp) = replay_with_options(path, options)?;
-    Ok(to_trace_session(&capture, &fp.metadata))
 }
 
 fn header_only_fallback(err: &anyhow::Error) -> TraceSession {

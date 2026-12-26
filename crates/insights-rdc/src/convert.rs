@@ -260,7 +260,6 @@ pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> Trace
         tracks: vec![track],
         counters,
         flows: Vec::new(),
-        correlation_anchors: Vec::new(),
     }
 }
 

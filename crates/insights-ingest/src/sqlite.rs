@@ -256,10 +256,6 @@ fn read_pix_via_isolated_worker(
     pix_payload_to_session(payload)
 }
 
-pub fn read(path: &Path, kind: ManifestAssetKind) -> Result<TraceSession> {
-    read_with_options(path, kind, true)
-}
-
 pub fn read_with_options(
     path: &Path,
     kind: ManifestAssetKind,
@@ -462,7 +458,7 @@ mod tests {
         INSERT INTO PixGpuExecution VALUES(3000,8900,8,12);
         CREATE TABLE PixCpuExecution(BeginTimestamp INTEGER,EndTimestamp INTEGER,ThreadRowId INTEGER,EventId INTEGER);
         INSERT INTO PixCpuExecution VALUES(0,500,9,11),(1000,2900,9,11);").unwrap();
-        let s = read(f.path(), ManifestAssetKind::Pix).unwrap();
+        let s = read_with_options(f.path(), ManifestAssetKind::Pix, true).unwrap();
         assert_eq!(s.total_slice_count(), 2);
         assert_eq!(s.device.backend.as_deref(), Some("D3D12"));
         let gpu = s
@@ -485,7 +481,7 @@ mod tests {
           INSERT INTO VULKAN_API VALUES(1,100,1,2,6);
           CREATE TABLE VULKAN_WORKLOAD(start integer,end integer,nameId integer,gpu integer,correlationId integer);
           INSERT INTO VULKAN_WORKLOAD VALUES(200,800,2,0,6);").unwrap();
-        let s = read(f.path(), ManifestAssetKind::NsightSystems).unwrap();
+        let s = read_with_options(f.path(), ManifestAssetKind::NsightSystems, true).unwrap();
         assert_eq!(s.total_slice_count(), 2);
         assert_eq!(s.flows.len(), 1);
         assert_eq!(s.flows[0].dst_ts_ns - s.flows[0].src_ts_ns, 100);

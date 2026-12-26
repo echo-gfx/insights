@@ -334,7 +334,6 @@ impl Collector {
             tracks,
             counters: self.counters,
             flows,
-            correlation_anchors: Vec::new(),
         }
     }
 }

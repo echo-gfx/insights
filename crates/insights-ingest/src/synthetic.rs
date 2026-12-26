@@ -327,7 +327,6 @@ pub fn generate(config: &SyntheticConfig) -> Result<TraceSession, SyntheticError
         tracks,
         counters,
         flows,
-        correlation_anchors: Vec::new(),
     })
 }
 

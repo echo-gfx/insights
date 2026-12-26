@@ -25,13 +25,13 @@ pub struct Columns {
     pub counters: BTreeMap<String, String>,
 }
 
-fn key(v: &str) -> String {
+pub(crate) fn key(v: &str) -> String {
     v.chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
         .collect()
 }
-fn column(h: &[String], names: &[&str]) -> Option<usize> {
+pub(crate) fn column(h: &[String], names: &[&str]) -> Option<usize> {
     names
         .iter()
         .find_map(|n| h.iter().position(|k| k == &key(n)))

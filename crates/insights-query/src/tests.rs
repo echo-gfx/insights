@@ -162,7 +162,6 @@ fn summarize_and_diff_isolate_domains_and_clip_time_ranges() {
             ],
             counters: Vec::new(),
             flows: Vec::new(),
-            correlation_anchors: Vec::new(),
         }
     };
 
@@ -281,7 +280,6 @@ fn detects_gpu_bubbles_on_frame_wrapped_and_flat_gpu_tracks() {
         )],
         counters: Vec::new(),
         flows: Vec::new(),
-        correlation_anchors: Vec::new(),
     };
 
     let report = detect_gpu_bubbles(&session, None, 100_000);

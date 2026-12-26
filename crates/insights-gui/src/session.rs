@@ -8,7 +8,7 @@ use insights_ingest::manifest::LinkedAsset;
 #[cfg(test)]
 use insights_ingest::synthetic::{SyntheticConfig, generate};
 use insights_model::TraceSession;
-use insights_query::percentile;
+use insights_query::analysis::{DEFAULT_BUDGET_NS, frame_stats};
 
 use crate::theme::TimeUnit;
 
@@ -67,19 +67,14 @@ impl FrameSummaryStats {
         }
         let mut durations: Vec<u64> = frames.iter().map(|frame| frame.duration_ns()).collect();
         durations.sort_unstable();
-        let frame_count = durations.len();
-        let total: u128 = durations.iter().map(|&d| d as u128).sum();
-        let avg_ns = total as f64 / frame_count as f64;
-        let avg_fps = if avg_ns > 0.0 {
-            1_000_000_000.0 / avg_ns
+        // Budget-dependent FrameStats fields are ignored; budgets are applied on demand
+        // through over_budget_count.
+        let stats = frame_stats(frames, DEFAULT_BUDGET_NS).unwrap_or_default();
+        let avg_fps = if stats.mean_ns > 0.0 {
+            1_000_000_000.0 / stats.mean_ns
         } else {
             0.0
         };
-        let min_ns = durations[0];
-        let max_ns = durations[frame_count - 1];
-        let p50_ns = percentile(&durations, 50);
-        let p95_ns = percentile(&durations, 95);
-        let p99_ns = percentile(&durations, 99);
         let mut slowest_frames: Vec<SlowFrameEntry> = frames
             .iter()
             .map(|frame| SlowFrameEntry {
@@ -96,14 +91,14 @@ impl FrameSummaryStats {
         });
         slowest_frames.truncate(5);
         Self {
-            frame_count,
-            avg_ns,
+            frame_count: stats.count,
+            avg_ns: stats.mean_ns,
             avg_fps,
-            min_ns,
-            max_ns,
-            p50_ns,
-            p95_ns,
-            p99_ns,
+            min_ns: durations[0],
+            max_ns: stats.worst_ns,
+            p50_ns: stats.p50_ns,
+            p95_ns: stats.p95_ns,
+            p99_ns: stats.p99_ns,
             slowest_frames,
             durations_sorted: durations,
         }
@@ -320,7 +315,6 @@ mod tests {
             counters: Vec::new(),
             flows: Vec::new(),
             strings: StringInterner::default(),
-            correlation_anchors: Vec::new(),
         };
         let stats = FrameSummaryStats::from_session(&session);
         assert_eq!(stats.frame_count, 10);

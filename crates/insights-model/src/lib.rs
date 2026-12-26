@@ -7,20 +7,6 @@ use hashbrown::HashTable;
 use rustc_hash::FxHasher;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// Centralized product identity used by the application and command-line interface.
-pub struct Branding;
-
-impl Branding {
-    /// Human-readable application name.
-    pub const APP_NAME: &'static str = "Echo Insights";
-
-    /// Command-line executable name.
-    pub const CLI_NAME: &'static str = "insights";
-
-    /// Default directory name for application configuration.
-    pub const CONFIG_DIRECTORY: &'static str = "echo-insights";
-}
-
 pub type StringId = u32;
 pub type TrackId = u32;
 
@@ -556,63 +542,9 @@ impl Track {
         name_id: StringId,
         kind: TrackKind,
         parent_id: Option<TrackId>,
-        mut raw_slices: Vec<RawSlice>,
+        raw_slices: Vec<RawSlice>,
     ) -> Self {
-        let raw_order = |a: &RawSlice, b: &RawSlice| {
-            a.depth
-                .cmp(&b.depth)
-                .then_with(|| a.start_ns.cmp(&b.start_ns))
-                .then_with(|| b.dur_ns.cmp(&a.dur_ns))
-        };
-        if !raw_slices.is_sorted_by(|a, b| raw_order(a, b).is_le()) {
-            raw_slices.sort_unstable_by(raw_order);
-        }
-
-        let mut lane_slices: Vec<Vec<Slice>> = Vec::new();
-        let mut lane_ends: Vec<u64> = Vec::new();
-        let mut correlations = Vec::new();
-
-        for raw in raw_slices {
-            let mut target_depth = raw.depth as usize;
-            while target_depth < lane_ends.len() && lane_ends[target_depth] > raw.start_ns {
-                target_depth += 1;
-            }
-            if target_depth >= lane_slices.len() {
-                lane_slices.resize_with(target_depth + 1, Vec::new);
-                lane_ends.resize(target_depth + 1, 0);
-            }
-            let slice_index = lane_slices[target_depth].len();
-            let slice = Slice {
-                start_ns: raw.start_ns,
-                dur_ns: raw.dur_ns,
-                name_id: raw.name_id,
-                category_id: raw.category_id,
-            };
-            lane_ends[target_depth] = slice.end_ns();
-            lane_slices[target_depth].push(slice);
-            if let Some(key) = raw.correlation_key
-                && let (Ok(depth), Ok(index)) =
-                    (u16::try_from(target_depth), u32::try_from(slice_index))
-            {
-                correlations.push(SliceCorrelation {
-                    depth,
-                    slice_index: index,
-                    key,
-                });
-            }
-        }
-
-        correlations.sort_unstable_by_key(|entry| (entry.depth, entry.slice_index));
-        let lanes = lane_slices.into_iter().map(DepthLane::new).collect();
-        Self {
-            id,
-            name_id,
-            kind,
-            parent_id,
-            lanes,
-            correlations,
-            annotations: Vec::new(),
-        }
+        Self::from_raw_slices_detailed(id, name_id, kind, parent_id, raw_slices, Vec::new()).0
     }
 
     /// Builds a depth-partitioned track with optional sparse debug annotations, returning both
@@ -803,12 +735,6 @@ impl<'de> Deserialize<'de> for CounterTrack {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct CorrelationAnchor {
-    pub key: u64,
-    pub timestamp_ns: u64,
-}
-
 /// Capture context shared by standalone traces and manifests.
 /// A missing field is unknown. Never infer GPU model from the executable name.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -884,7 +810,6 @@ pub struct TraceSession {
     pub counters: Vec<CounterTrack>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flows: Vec<FlowEdge>,
-    pub correlation_anchors: Vec<CorrelationAnchor>,
 }
 
 impl TraceSession {
@@ -903,7 +828,6 @@ impl TraceSession {
             tracks: Vec::new(),
             counters: Vec::new(),
             flows: Vec::new(),
-            correlation_anchors: Vec::new(),
         }
     }
 

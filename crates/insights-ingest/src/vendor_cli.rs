@@ -25,7 +25,7 @@ use insights_tools::{ToolKind, canonical_path, discover};
 
 use crate::events::{Events, ZoneRecord};
 use crate::manifest::ManifestAssetKind;
-use crate::tabular::Columns;
+use crate::tabular::{self, Columns};
 
 const CONVERTER_SCHEMA_VERSION: u32 = 1;
 const DEFAULT_TIMEOUT_SECS: u64 = 180;
@@ -69,6 +69,39 @@ fn os_arg(prefix: &str, path: &Path) -> OsString {
     arg
 }
 
+/// Run an external converter command, requiring exit success and surfacing stderr on failure.
+fn run_converter(cmd: &mut Command, label: &str) -> Result<insights_tools::process::RunOutput> {
+    let out = run_with_timeout(cmd, converter_timeout()).with_context(|| {
+        format!(
+            "running {label} via '{}'",
+            cmd.get_program().to_string_lossy()
+        )
+    })?;
+    if !out.status.success() {
+        let stderr = out.stderr_lossy();
+        bail!(
+            "{label} failed ({}): {}",
+            out.status,
+            if stderr.is_empty() {
+                "no error output"
+            } else {
+                &stderr
+            }
+        );
+    }
+    Ok(out)
+}
+
+/// Run an external converter and require a non-empty staged output file.
+fn run_converter_to(cmd: &mut Command, staged: &Path, label: &str) -> Result<()> {
+    run_converter(cmd, label)?;
+    ensure!(
+        staged.is_file() && staged.metadata().is_ok_and(|m| m.len() > 0),
+        "{label} succeeded without producing a non-empty output file"
+    );
+    Ok(())
+}
+
 /// Open a `.nsys-rep` capture transparently via official `nsys export --type=sqlite` + disk cache.
 /// Falls back to `viewer_only` when `nsys` is not installed.
 pub fn open_nsys_rep(path: &Path, use_cache: bool) -> Result<TraceSession> {
@@ -97,27 +130,7 @@ pub fn open_nsys_rep(path: &Path, use_cache: bool) -> Result<TraceSession> {
                 .arg("--output")
                 .arg(staged)
                 .arg(&capture);
-
-            let out = run_with_timeout(&mut cmd, converter_timeout()).with_context(|| {
-                format!("running nsys export via '{}'", tool.executable.display())
-            })?;
-            if !out.status.success() {
-                let stderr = out.stderr_lossy();
-                bail!(
-                    "nsys SQLite export failed ({}): {}",
-                    out.status,
-                    if stderr.is_empty() {
-                        "no error output"
-                    } else {
-                        &stderr
-                    }
-                );
-            }
-            ensure!(
-                staged.is_file() && staged.metadata().is_ok_and(|m| m.len() > 0),
-                "nsys export succeeded without producing a non-empty SQLite file"
-            );
-            Ok(())
+            run_converter_to(&mut cmd, staged, "nsys export")
         },
     )?;
 
@@ -169,27 +182,7 @@ pub fn open_utrace(path: &Path, use_cache: bool) -> Result<TraceSession> {
                 .arg("-NoUI")
                 .arg("-AutoQuit")
                 .arg(os_arg("-ExecOnAnalysisCompleteCmd=@=", &rsp));
-
-            let out = run_with_timeout(&mut cmd, converter_timeout()).with_context(|| {
-                format!("running UnrealInsights via '{}'", tool.executable.display())
-            })?;
-            if !out.status.success() {
-                let stderr = out.stderr_lossy();
-                bail!(
-                    "UnrealInsights timing export failed ({}): {}",
-                    out.status,
-                    if stderr.is_empty() {
-                        "no error output"
-                    } else {
-                        &stderr
-                    }
-                );
-            }
-            ensure!(
-                staged.is_file() && staged.metadata().is_ok_and(|m| m.len() > 0),
-                "UnrealInsights exited without producing a non-empty timing CSV"
-            );
-            Ok(())
+            run_converter_to(&mut cmd, staged, "UnrealInsights timing export")
         },
     )?;
 
@@ -223,26 +216,7 @@ pub fn open_pix_gpu_capture(path: &Path, use_cache: bool) -> Result<TraceSession
                 .arg("save-event-list")
                 .arg(staged)
                 .arg("--counters=*");
-
-            let out = run_with_timeout(&mut cmd, converter_timeout())
-                .with_context(|| format!("running pixtool via '{}'", tool.executable.display()))?;
-            if !out.status.success() {
-                let stderr = out.stderr_lossy();
-                bail!(
-                    "pixtool save-event-list failed ({}): {}",
-                    out.status,
-                    if stderr.is_empty() {
-                        "no error output"
-                    } else {
-                        &stderr
-                    }
-                );
-            }
-            ensure!(
-                staged.is_file() && staged.metadata().is_ok_and(|m| m.len() > 0),
-                "pixtool succeeded without producing a non-empty event-list CSV"
-            );
-            Ok(())
+            run_converter_to(&mut cmd, staged, "pixtool save-event-list")
         },
     )?;
 
@@ -270,24 +244,7 @@ fn run_tracy_csvexport_pass(
 
     let mut cmd = Command::new(tool_exe);
     cmd.arg(flag).arg(capture);
-    let out = run_with_timeout(&mut cmd, converter_timeout()).with_context(|| {
-        format!(
-            "running tracy-csvexport {flag} via '{}'",
-            tool_exe.display()
-        )
-    })?;
-    if !out.status.success() {
-        let stderr = out.stderr_lossy();
-        bail!(
-            "tracy-csvexport {flag} failed ({}): {}",
-            out.status,
-            if stderr.is_empty() {
-                "no error output"
-            } else {
-                &stderr
-            }
-        );
-    }
+    let out = run_converter(&mut cmd, &format!("tracy-csvexport {flag}"))?;
 
     if use_cache && let Some(dest) = cached {
         let _ = cache::atomic_write_bytes(dest, &out.stdout);
@@ -301,25 +258,20 @@ fn ingest_tracy_cpu_csv(events: &mut Events, bytes: &[u8]) -> Result<usize> {
     }
     let mut reader = ReaderBuilder::new().flexible(true).from_reader(bytes);
     let headers = reader.headers()?.clone();
-    let norm: Vec<String> = headers.iter().map(norm_header).collect();
-    let find_col = |candidates: &[&str]| {
-        candidates
-            .iter()
-            .find_map(|c| norm.iter().position(|h| h == &norm_header(c)))
-    };
-    let Some(name_col) = find_col(&["name"]) else {
+    let norm: Vec<String> = headers.iter().map(tabular::key).collect();
+    let Some(name_col) = tabular::column(&norm, &["name"]) else {
         return Ok(0);
     };
-    let Some(start_col) = find_col(&["ns_since_start"]) else {
+    let Some(start_col) = tabular::column(&norm, &["ns_since_start"]) else {
         return Ok(0);
     };
-    let Some(dur_col) = find_col(&["exec_time_ns"]) else {
+    let Some(dur_col) = tabular::column(&norm, &["exec_time_ns"]) else {
         return Ok(0);
     };
-    let thread_col = find_col(&["thread"]);
-    let file_col = find_col(&["src_file"]);
-    let line_col = find_col(&["src_line"]);
-    let text_col = find_col(&["value"]);
+    let thread_col = tabular::column(&norm, &["thread"]);
+    let file_col = tabular::column(&norm, &["src_file"]);
+    let line_col = tabular::column(&norm, &["src_line"]);
+    let text_col = tabular::column(&norm, &["value"]);
 
     let mut count = 0_usize;
     for row in reader.records() {
@@ -408,22 +360,17 @@ fn ingest_tracy_gpu_csv(events: &mut Events, bytes: &[u8]) -> Result<usize> {
     }
     let mut reader = ReaderBuilder::new().flexible(true).from_reader(bytes);
     let headers = reader.headers()?.clone();
-    let norm: Vec<String> = headers.iter().map(norm_header).collect();
-    let find_col = |candidates: &[&str]| {
-        candidates
-            .iter()
-            .find_map(|c| norm.iter().position(|h| h == &norm_header(c)))
-    };
-    let Some(name_col) = find_col(&["name"]) else {
+    let norm: Vec<String> = headers.iter().map(tabular::key).collect();
+    let Some(name_col) = tabular::column(&norm, &["name"]) else {
         return Ok(0);
     };
-    let Some(start_col) = find_col(&["Time from start of program"]) else {
+    let Some(start_col) = tabular::column(&norm, &["Time from start of program"]) else {
         return Ok(0);
     };
-    let Some(dur_col) = find_col(&["GPU execution time"]) else {
+    let Some(dur_col) = tabular::column(&norm, &["GPU execution time"]) else {
         return Ok(0);
     };
-    let file_col = find_col(&["src_file"]);
+    let file_col = tabular::column(&norm, &["src_file"]);
 
     let mut count = 0_usize;
     for row in reader.records() {
@@ -553,20 +500,7 @@ fn run_cached_json_cmd(
 
     let mut cmd = Command::new(tool_exe);
     cmd.args(args);
-    let out = run_with_timeout(&mut cmd, converter_timeout())
-        .with_context(|| format!("running {label} via '{}'", tool_exe.display()))?;
-    if !out.status.success() {
-        let stderr = out.stderr_lossy();
-        bail!(
-            "{label} failed ({}): {}",
-            out.status,
-            if stderr.is_empty() {
-                "no error output"
-            } else {
-                &stderr
-            }
-        );
-    }
+    let out = run_converter(&mut cmd, label)?;
     let parsed: serde_json::Value = serde_json::from_slice(&out.stdout)
         .with_context(|| format!("parse JSON output from {label}"))?;
     if use_cache && let Some(dest) = cached {
@@ -782,13 +716,6 @@ pub fn open_ngfx_gputrace(path: &Path, use_cache: bool) -> Result<TraceSession> 
     events.finish()
 }
 
-fn norm_header(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
-}
-
 fn has_unit_token(lower: &str, unit: &str) -> bool {
     let trimmed = lower.trim();
     if trimmed == unit {
@@ -825,15 +752,10 @@ pub(crate) fn parse_pix_event_list_csv(path: &Path) -> Result<TraceSession> {
         .from_path(path)
         .with_context(|| format!("open PIX event list CSV '{}'", path.display()))?;
     let headers = reader.headers()?.clone();
-    let norm: Vec<String> = headers.iter().map(norm_header).collect();
-    let find_col = |candidates: &[&str]| {
-        candidates
-            .iter()
-            .find_map(|c| norm.iter().position(|h| h == &norm_header(c)))
-    };
+    let norm: Vec<String> = headers.iter().map(tabular::key).collect();
 
-    let name_col = find_col(&["Name", "Event", "Event Name", "EventName", "Call"]);
-    let dur_col = find_col(&[
+    let name_col = tabular::column(&norm, &["Name", "Event", "Event Name", "EventName", "Call"]);
+    let dur_col = tabular::column(&norm, &[
         "Duration (ns)",
         "Duration (us)",
         "Duration (ms)",
@@ -846,15 +768,15 @@ pub(crate) fn parse_pix_event_list_csv(path: &Path) -> Result<TraceSession> {
         "Time (ms)",
     ])
     .context("PIX event list CSV missing a Duration column")?;
-    let start_col = find_col(&[
+    let start_col = tabular::column(&norm, &[
         "Start Time (ns)",
         "Start Time",
         "StartTime",
         "BeginTimestamp",
         "Timestamp",
     ]);
-    let queue_col = find_col(&["Queue", "Command Queue", "CommandQueue", "Track"]);
-    let eid_col = find_col(&["Event ID", "EventID", "EID", "ID"]);
+    let queue_col = tabular::column(&norm, &["Queue", "Command Queue", "CommandQueue", "Track"]);
+    let eid_col = tabular::column(&norm, &["Event ID", "EventID", "EID", "ID"]);
 
     let dur_scale = duration_scale_from_header(&headers[dur_col]);
     let start_scale = start_col.map_or(1.0, |i| duration_scale_from_header(&headers[i]));
@@ -971,28 +893,7 @@ pub fn open_presentmon_etl(path: &Path, use_cache: bool) -> Result<TraceSession>
                 .arg(&capture)
                 .arg("--output_file")
                 .arg(staged);
-
-            let out = run_with_timeout(&mut cmd, converter_timeout()).with_context(|| {
-                format!("running PresentMon via '{}'", tool.executable.display())
-            })?;
-            if !out.status.success() {
-                let stderr = out.stderr_lossy();
-                bail!(
-                    "PresentMon ETL conversion failed ({}): {}",
-                    out.status,
-                    if stderr.is_empty() {
-                        "no error output"
-                    } else {
-                        &stderr
-                    }
-                );
-            }
-            ensure!(
-                staged.is_file() && staged.metadata().is_ok_and(|m| m.len() > 0),
-                "PresentMon did not produce a non-empty CSV for '{}'",
-                path.display()
-            );
-            Ok(())
+            run_converter_to(&mut cmd, staged, "PresentMon ETL conversion")
         },
     )?;
 

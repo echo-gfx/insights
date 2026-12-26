@@ -174,11 +174,7 @@ pub fn backend_status() -> BackendStatus {
 /// 2. Configured `INSIGHTS_RENDERDOC_PYTHON` (env var or saved Settings override) that can `import renderdoc`
 /// 3. Auto-probed Python on `PATH` that can `import renderdoc`
 /// 4. Installed official `qrenderdoc` (`INSIGHTS_QRENDERDOC` / Settings / `PATH` / standard install dirs)
-pub fn discover_backend(explicit_python: Option<&Path>) -> Result<Option<ReplayBackend>> {
-    discover_backend_with_cancel(explicit_python, None)
-}
-
-fn discover_backend_with_cancel(
+pub fn discover_backend_with_cancel(
     explicit_python: Option<&Path>,
     cancel: Option<&CancelToken>,
 ) -> Result<Option<ReplayBackend>> {
@@ -266,11 +262,6 @@ fn python_has_renderdoc(exe: &Path, cancel: Option<&CancelToken>) -> bool {
         run_with_timeout_and_cancel(&mut cmd, Duration::from_secs(PROBE_TIMEOUT_SECS), cancel),
         Ok(out) if out.status.success()
     )
-}
-
-/// Replay an `.rdc` capture with default options (cache enabled, timings + standard counters).
-pub fn replay_capture(path: &Path) -> Result<(ReplayCapture, HeaderFingerprint)> {
-    replay_with_options(path, &ReplayOptions::default())
 }
 
 /// Replay an `.rdc` capture with explicit options.

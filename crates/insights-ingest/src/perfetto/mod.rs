@@ -9,29 +9,7 @@ use std::path::Path;
 use insights_model::{SourceFormat, TraceSession};
 use rustc_hash::FxHashSet;
 
-use crate::Ingestor;
-
 pub(crate) use frames::detect_frames;
-
-pub struct PerfettoIngestor;
-
-impl Ingestor for PerfettoIngestor {
-    fn can_ingest(&self, path: &Path) -> bool {
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            return false;
-        };
-        let lower = name.to_ascii_lowercase();
-        lower.ends_with(".pftrace")
-            || lower.ends_with(".pftrace.gz")
-            || lower.ends_with(".perfetto-trace")
-            || lower.ends_with(".perfetto-trace.gz")
-            || lower.ends_with(".pb")
-    }
-
-    fn ingest(&self, path: &Path) -> anyhow::Result<TraceSession> {
-        read_with_options(path, true)
-    }
-}
 
 /// Open a Perfetto capture using official `trace_processor_shell` (cached when `use_cache` is true).
 pub fn read_with_options(path: &Path, use_cache: bool) -> anyhow::Result<TraceSession> {

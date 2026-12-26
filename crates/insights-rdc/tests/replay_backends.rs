@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use insights_model::{AnnotationValue, SourceFormat};
 use insights_rdc::{
-    NO_TIMING_WARNING, ReplayBackend, ReplayOptions, SEQUENTIAL_TIMING_WARNING, discover_backend,
-    open_session,
+    NO_TIMING_WARNING, ReplayBackend, ReplayOptions, SEQUENTIAL_TIMING_WARNING,
+    discover_backend_with_cancel, open_session,
 };
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -475,7 +475,7 @@ fn misconfigured_python_without_renderdoc_falls_back_to_qrenderdoc() {
     ]);
 
     assert_eq!(
-        discover_backend(None).unwrap(),
+        discover_backend_with_cancel(None, None).unwrap(),
         Some(ReplayBackend::QRenderDoc {
             executable: fake_qrenderdoc
         })
