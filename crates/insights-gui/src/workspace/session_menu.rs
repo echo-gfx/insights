@@ -418,11 +418,6 @@ impl Workspace {
             .px_1p5()
             .accessibility_label(hint.clone())
             .tooltip(hint)
-            // The ghost hover background is theme accent at 50% alpha — nearly
-            // identical to the title bar. Paint the rail's hover pill instead.
-            .group_hover("session-menu", |this| {
-                this.bg(colors.hover).text_color(colors.text)
-            })
             .child(Icon::new(icon).size_4().text_color(colors.secondary))
             .child(label)
             .child(
@@ -430,39 +425,31 @@ impl Workspace {
                     .size_3p5()
                     .text_color(colors.secondary),
             );
-        div()
-            .group("session-menu")
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .child(
-                Popover::new("session-popover")
-                    .appearance(false)
-                    .overlay_closable(false)
-                    .trigger(trigger)
-                    .content(move |_, window, cx| {
-                        // Keep keyboard selection and focus across frames, rebuild on the next open.
-                        let popover = cx.weak_entity();
-                        let menu = window.use_keyed_state("session-popup", cx, |window, cx| {
-                            let menu = PopupMenu::build(window, cx, |menu, window, cx| {
-                                file_menu(menu, &ws, window, cx)
-                            });
-                            menu.focus_handle(cx).focus(window, cx);
-                            window
-                                .subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
-                                    let _ =
-                                        popover.update(cx, |state, cx| state.dismiss(window, cx));
-                                })
-                                .detach();
-                            menu
-                        });
-                        style::popup(
-                            "session-menu-enter",
-                            div().child(menu.read(cx).clone()),
-                            px(-10.),
-                            cx.theme(),
-                        )
-                    }),
-            )
+        Popover::new("session-popover")
+            .appearance(false)
+            .overlay_closable(false)
+            .trigger(trigger)
+            .content(move |_, window, cx| {
+                // Keep keyboard selection and focus across frames, rebuild on the next open.
+                let popover = cx.weak_entity();
+                let menu = window.use_keyed_state("session-popup", cx, |window, cx| {
+                    let menu = PopupMenu::build(window, cx, |menu, window, cx| {
+                        file_menu(menu, &ws, window, cx)
+                    });
+                    menu.focus_handle(cx).focus(window, cx);
+                    window
+                        .subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
+                            let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
+                        })
+                        .detach();
+                    menu
+                });
+                style::popup(
+                    "session-menu-enter",
+                    div().child(menu.read(cx).clone()),
+                    px(-10.),
+                    cx.theme(),
+                )
+            })
     }
 }
