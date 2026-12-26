@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Icon,
-    button::ButtonVariants,
+    button::{ButtonCustomVariant, ButtonVariants},
     menu::{PopupMenu, PopupMenuItem},
     popover::Popover,
     theme::ActiveTheme,
@@ -413,7 +413,12 @@ impl Workspace {
                 }))
             });
         let trigger = style::button("session-menu")
-            .ghost()
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .foreground(colors.text)
+                    .hover(colors.hover)
+                    .active(colors.selected),
+            )
             .h(style::TITLE_BUTTON)
             .px_1p5()
             .accessibility_label(hint.clone())

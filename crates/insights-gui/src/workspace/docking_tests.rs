@@ -324,6 +324,31 @@ fn commands_and_settings_leave_slice_search_intact(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn session_menu_highlights_on_hover(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (_, mut cx) = mount(cx, false);
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        cx.update(|window, cx| Theme::change(mode, Some(window), cx));
+        for target in ["session-menu", "toggle-sidebar"] {
+            cx.update(|window, cx| window.hover(target, cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let bounds = window
+                    .find("session-menu")
+                    .bounds()
+                    .scale(window.scale_factor());
+                let hover = style::ChromeStyle::new(cx.theme()).hover;
+                let highlighted = window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.bounds == bounds && quad.background == hover.into());
+                assert_eq!(highlighted, target == "session-menu");
+            });
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn session_menu_can_return_to_the_loaded_pair_without_reloading(cx: &mut TestAppContext) {
     let (ws, mut cx) = mount(cx, true);
     let before = ws.read_with(&cx, |ws, _| (ws.pair.anchors, ws.load_generation));
