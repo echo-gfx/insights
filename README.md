@@ -48,7 +48,7 @@ Run `insights doctor` to inspect built-in readers, detected viewers, and RenderD
   .\scripts\build-windows-installer.ps1
   ```
   This builds the desktop app and `target\release\setup.exe`. Setup requires administrator privileges and installs for all users under `%ProgramFiles%\Echo Insights` by default. Launch from Start and uninstall from Windows Settings.
-- **Headless CLI (Linux & Windows, stable Rust 1.88+):**
+- **Headless CLI (Linux & Windows, stable Rust 1.89+):**
   ```sh
   cargo build --locked -p insights-cli --no-default-features
   ```

@@ -21,7 +21,7 @@ insights gui fixtures/pacing.manifest.json
 
 *Linux 上使用 Nix？* 可先执行 `nix develop --no-write-lock-file` 进入开发环境，再运行上述命令。
 
-> **没有图形环境？** 可用 `cargo build --locked -p insights-cli --no-default-features`（支持稳定版 Rust 1.88+）构建无头命令行版本，保留相同的 `export PATH` 后直接跟做下文各步的 CLI 命令。如果后续运行 `insights gui` 提示子命令不存在，重新执行上面的默认构建即可。
+> **没有图形环境？** 可用 `cargo build --locked -p insights-cli --no-default-features`（支持稳定版 Rust 1.89+）构建无头命令行版本，保留相同的 `export PATH` 后直接跟做下文各步的 CLI 命令。如果后续运行 `insights gui` 提示子命令不存在，重新执行上面的默认构建即可。
 
 按 `Ctrl+,` 打开**设置**，将**语言**设为「简体中文」，**目标帧率**设为 **60**。修改会立即生效并自动保存，按 `Ctrl+1` 返回时间线。
 
