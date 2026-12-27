@@ -13,8 +13,8 @@ use gpui_kit::{
 };
 use insights_i18n::t;
 
-use super::{AppPage, Workspace};
-use crate::style::{self, RAIL_WIDTH, SEARCH, TITLE_BUTTON};
+use super::{AppPage, TimelineTarget, Workspace};
+use crate::style::{self, RAIL_WIDTH, SEARCH, TITLE_BUTTON, icon_button};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ToolbarLayout {
@@ -43,16 +43,6 @@ impl ToolbarLayout {
             compact: width < 880.,
         }
     }
-}
-
-fn icon_button(id: &'static str, icon: IconName, label: &'static str) -> Button {
-    style::button(id)
-        .ghost()
-        .size(TITLE_BUTTON)
-        .p_0()
-        .accessibility_label(label)
-        .tooltip(label)
-        .child(Icon::new(icon).size_4())
 }
 
 fn panel_button(
@@ -141,6 +131,15 @@ impl Workspace {
                     .items_center()
                     .gap_0p5()
                     .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .when(
+                        self.page == AppPage::Workspace && !self.has_sources(),
+                        |row| {
+                            row.child(
+                                icon_button("add-source", IconName::Plus, t!("ui.sources.add_tip"))
+                                    .on_click(cx.listener(|ws, _, _, cx| ws.open_sources(cx))),
+                            )
+                        },
+                    )
                     .child(
                         panel_button(
                             "toggle-bottom-drawer",
@@ -266,6 +265,9 @@ impl Workspace {
             .read(cx)
             .focus_handle(cx)
             .is_focused(window);
+        let filter = self
+            .search_filter()
+            .filter(|enabled| *enabled || focused || has_query);
         let input = Styled::h(
             Input::new(&self.search_input)
                 .id("slice-search-input")
@@ -273,9 +275,10 @@ impl Workspace {
                 .appearance(false)
                 .bordered(false)
                 .xsmall()
-                .when(!layout.compact || !has_query, |input| {
-                    input.prefix(search_icon())
-                })
+                .when(
+                    filter.is_none() && (!layout.compact || !has_query),
+                    |input| input.prefix(search_icon()),
+                )
                 .when(!has_query && !focused, |input| {
                     // Keep the shortcut inside the input's focus target.
                     input.suffix(
@@ -302,6 +305,19 @@ impl Workspace {
             .pl_2()
             .pr_0p5()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .when_some(filter, |bar, enabled| {
+                bar.child(
+                    panel_button(
+                        "search-in-selection",
+                        IconName::Funnel,
+                        t!("ui.toolbar.search_in_selection"),
+                        enabled,
+                        theme,
+                    )
+                    .size(px(20.))
+                    .on_click(cx.listener(|ws, _, window, cx| ws.toggle_search_filter(window, cx))),
+                )
+            })
             .child(div().min_w_0().flex_1().child(input))
             .when(has_query, |bar| {
                 let count = self.search_count();
@@ -386,7 +402,7 @@ impl Workspace {
         let position = self.search_cursor.map_or(0, |i| i + 1);
         let (side, initial) = match self.search_cursor {
             Some(i) if self.page == AppPage::Compare => {
-                if i < self.search_matches[0].len() {
+                if matches!(self.search_hit(i), Some((TimelineTarget::Compare(0), _))) {
                     (t!("ui.toolbar.base"), "B ")
                 } else {
                     (t!("ui.toolbar.head"), "H ")

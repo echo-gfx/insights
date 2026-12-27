@@ -61,9 +61,8 @@ impl TimelinePanel {
                         }
                     }
                     Some(DragMode::Measure { anchor_ns }) => {
-                        let current_ns = this.viewport.timestamp_at(x);
-                        this.viewport
-                            .set_measure_range(Some((anchor_ns, current_ns)));
+                        let current_ns = this.viewport.time_on_axis(x);
+                        this.viewport.measure_axis(anchor_ns, current_ns);
                         this.hovered = None;
                         activate = true;
                     }
@@ -73,15 +72,9 @@ impl TimelinePanel {
                         let hovered = this
                             .workspace
                             .read_with(cx, |ws, _| {
-                                this.hit_test_at(
-                                    &ws.slot(this.side).session,
-                                    &ws.slot(this.side).gpu_bubbles,
-                                    row,
-                                    x,
-                                    y,
-                                    width,
-                                )
-                                .map(|(_, info)| info)
+                                let slot = ws.timeline_slot(this.target)?;
+                                this.hit_test_at(&slot.session, &slot.gpu_bubbles, row, x, y, width)
+                                    .map(|(_, info)| info)
                             })
                             .ok()
                             .flatten();
@@ -97,14 +90,8 @@ impl TimelinePanel {
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 if !*hovered {
                     this.viewport.set_crosshair(None);
-                    if matches!(this.drag.take(), Some(DragMode::Measure { .. }))
-                        && this.side.is_none()
-                    {
-                        let range = this.viewport.measure_range();
-                        let ws = this.workspace.clone();
-                        cx.defer(move |cx| {
-                            let _ = ws.update(cx, |ws, cx| ws.set_active_time_range(range, cx));
-                        });
+                    if matches!(this.drag.take(), Some(DragMode::Measure { .. })) {
+                        this.commit_measure(cx);
                     }
                     this.hovered = None;
                     this.viewport_hover_changed(cx);
@@ -186,17 +173,21 @@ impl TimelinePanel {
                         return;
                     }
                     if event.modifiers.shift {
-                        let anchor_ns = this.viewport.timestamp_at(x);
-                        this.viewport
-                            .set_measure_range(Some((anchor_ns, anchor_ns)));
+                        let anchor_ns = this.viewport.time_on_axis(x);
+                        this.viewport.measure_axis(anchor_ns, anchor_ns);
                         this.drag = Some(DragMode::Measure { anchor_ns });
                     } else {
-                        this.viewport.set_measure_range(None);
-                        if this.side.is_none() {
-                            let ws = this.workspace.clone();
-                            cx.defer(move |cx| {
-                                let _ = ws.update(cx, |ws, cx| ws.set_active_time_range(None, cx));
-                            });
+                        // Keep the inspected window while picking a related
+                        // event, including a point on a standalone JFR track.
+                        let keep =
+                            matches!(this.target, crate::workspace::TimelineTarget::Source(_))
+                                && this
+                                    .workspace
+                                    .read_with(cx, |ws, _| ws.show_window_evidence())
+                                    .unwrap_or(false);
+                        if !keep {
+                            this.viewport.set_measure_range(None);
+                            this.commit_measure(cx);
                         }
                         this.drag = Some(DragMode::Pan {
                             anchor_x: x,
@@ -211,13 +202,7 @@ impl TimelinePanel {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, _, cx| {
                     match this.drag.take() {
-                        Some(DragMode::Measure { .. }) if this.side.is_none() => {
-                            let range = this.viewport.measure_range();
-                            let ws = this.workspace.clone();
-                            cx.defer(move |cx| {
-                                let _ = ws.update(cx, |ws, cx| ws.set_active_time_range(range, cx));
-                            });
-                        }
+                        Some(DragMode::Measure { .. }) => this.commit_measure(cx),
                         Some(DragMode::Pan { moved: false, .. }) => {
                             let Some(bounds) = this.lane_bounds.get() else {
                                 return;

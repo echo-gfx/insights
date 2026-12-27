@@ -3,35 +3,44 @@ use insights_i18n::{t, tf};
 use insights_model::{StringId, TraceSession, TrackDomain};
 use insights_query::comparison::Instance;
 
-use crate::workspace::{GpuGaps, MarkerKey, SelectedSlice};
+use crate::workspace::{GpuGaps, MarkerKey, SelectedSlice, TimelineTarget};
 
 use super::super::{HoverInfo, TimelinePanel};
 use super::{HitTarget, ROW_PITCH};
 
 impl TimelinePanel {
     fn select_hit(&self, hit: Option<HitTarget>, cx: &mut Context<Self>) {
-        let side = self.side;
+        let target = self.target;
         let ws = self.workspace.clone();
         cx.defer(move |cx| {
-            let _ = ws.update(cx, |ws, cx| match (side, hit) {
-                (side, Some(HitTarget::Slice(hit, _))) => {
-                    if let Some(slice) = SelectedSlice::from_hit(&ws.slot(side).session, hit) {
-                        match side {
-                            Some(i) => ws.pick_pair(i, Some(slice), cx),
-                            None => ws.select_slice_instance(slice, cx),
+            let _ = ws.update(cx, |ws, cx| {
+                if let TimelineTarget::Source(id) = target
+                    && !ws.activate_source(id, cx)
+                {
+                    return;
+                }
+                match hit {
+                    Some(HitTarget::Slice(hit, _)) => {
+                        if let Some(slice) = ws
+                            .timeline_slot(target)
+                            .and_then(|slot| SelectedSlice::from_hit(&slot.session, hit))
+                        {
+                            match target {
+                                TimelineTarget::Compare(i) => ws.pick_pair(i, Some(slice), cx),
+                                TimelineTarget::Source(_) => ws.select_slice_instance(slice, cx),
+                            }
                         }
                     }
-                }
-                (Some(i), None) => ws.pick_pair(i, None, cx),
-                (None, None) => ws.clear_selection(cx),
-                (
-                    None,
+                    None => match target {
+                        TimelineTarget::Compare(i) => ws.pick_pair(i, None, cx),
+                        TimelineTarget::Source(_) => ws.clear_selection(cx),
+                    },
                     Some(HitTarget::Aggregate {
                         marker_path: Some(key),
                         ..
-                    }),
-                ) => ws.select_marker(key, cx),
-                _ => {}
+                    }) if matches!(target, TimelineTarget::Source(_)) => ws.select_marker(key, cx),
+                    _ => {}
+                }
             });
         });
     }
@@ -46,13 +55,17 @@ impl TimelinePanel {
     ) {
         let row = (y / ROW_PITCH).floor().max(0.) as usize;
         let Ok(hit) = self.workspace.read_with(cx, |ws, _| {
-            let slot = ws.slot(self.side);
+            let slot = ws.timeline_slot(self.target)?;
             self.hit_test_at(&slot.session, &slot.gpu_bubbles, row, x, y, width)
-                .map(|(target, _)| target)
         }) else {
             return;
         };
+        let sample = hit.as_ref().is_some_and(|(_, info)| info.sample);
+        let hit = hit.map(|(target, _)| target);
         match &hit {
+            Some(HitTarget::Slice(s, _)) if zoom && sample => {
+                self.viewport.focus_sample(s.start_ns)
+            }
             Some(HitTarget::Slice(s, end)) if zoom => {
                 self.viewport.focus_range(s.start_ns, *end, 0.15)
             }
@@ -81,13 +94,8 @@ impl TimelinePanel {
     ) -> Option<(HitTarget, HoverInfo)> {
         let (track, depth) = self.resolve_row(session, row_index)?;
         let lane = track.lanes.get(depth as usize)?;
-        let (start, end) = self.viewport.visible_range();
-        let axis_ns = self.viewport.time_on_axis(x_px);
-        if axis_ns < start as i128 || axis_ns >= end as i128 {
-            return None;
-        }
+        let ns = self.viewport.local_time_at(x_px)?;
         let ns_per_px = self.viewport.visible_duration() as f64 / width_px.max(1) as f64;
-        let ns = axis_ns as u64;
         let tol_ns = (ns_per_px * 2.0).ceil() as u64;
         let track_name = session
             .strings
@@ -113,6 +121,7 @@ impl TimelinePanel {
                     depth,
                     start_ns: bubble.start_ns,
                     dur_ns: bubble.duration_ns,
+                    sample: false,
                     aggregate_count: None,
                     active_duration_ns: None,
                 };
@@ -159,6 +168,7 @@ impl TimelinePanel {
                     .map(str::to_owned);
                 let marker_path = name
                     .as_deref()
+                    .filter(|_| !session.is_sample_track(track))
                     .filter(|_| {
                         // An aggregate spanning different parents has no single marker path.
                         let d = depth as usize;
@@ -183,8 +193,9 @@ impl TimelinePanel {
                     depth,
                     start_ns: min_start,
                     dur_ns: span_ns,
+                    sample: session.is_sample_track(track),
                     aggregate_count: Some(range.len()),
-                    active_duration_ns: Some(active_ns),
+                    active_duration_ns: (!session.is_sample_track(track)).then_some(active_ns),
                 };
                 return Some((
                     HitTarget::Aggregate {
@@ -210,6 +221,7 @@ impl TimelinePanel {
             depth,
             start_ns: slice.start_ns,
             dur_ns: slice.dur_ns,
+            sample: session.is_sample_track(track),
             aggregate_count: None,
             active_duration_ns: None,
         };

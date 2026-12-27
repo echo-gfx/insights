@@ -90,9 +90,9 @@ impl Workspace {
             .bridge_tools
             .iter()
             .any(|tool| tool.kind == ToolKind::TraceProcessor)
-            && let Some((target, path, no_cache)) = self.pending_tp_retry.take()
+            && !self.pending_tp_retries.is_empty()
         {
-            self.start_load(target, Some(path), no_cache, cx);
+            self.retry_loads(cx);
         }
     }
 

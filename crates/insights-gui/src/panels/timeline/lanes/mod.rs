@@ -8,17 +8,15 @@ mod labels;
 mod paint;
 mod plan;
 
-use std::collections::HashSet;
-
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::{Context, Hsla, IntoElement, div, prelude::*, px};
-use insights_model::{StringId, TraceSession, TrackId};
+use insights_model::{TraceSession, TrackId};
 use insights_query::{DrawPrimitive, comparison::Instance};
 
 use crate::palette::Swatch;
 use crate::theme::TimeUnit;
-use crate::workspace::{GpuGaps, MarkerKey, SelectedSlice};
+use crate::workspace::{GpuGaps, MarkerKey, SearchMatches, SelectedSlice};
 
 use super::{FlowMode, TimelinePanel};
 
@@ -86,7 +84,7 @@ pub(in crate::panels) enum DragMode {
         moved: bool,
     },
     Measure {
-        anchor_ns: u64,
+        anchor_ns: i128,
     },
 }
 
@@ -103,12 +101,12 @@ pub(in crate::panels::timeline) struct LaneWindowQuery<'a> {
 
 /// View inputs shared by the lane canvas, bundled to keep signatures short.
 pub(in crate::panels::timeline) struct LaneView<'a> {
+    pub origin: i128,
     pub selection: Option<&'a MarkerKey>,
     pub colors: &'a [u8],
-    pub search_active: bool,
+    pub search: Option<&'a SearchMatches>,
     pub selected_slice: Option<&'a SelectedSlice>,
     pub gpu_bubbles: &'a GpuGaps,
-    pub search_matching_ids: &'a HashSet<StringId>,
     pub label_width: f32,
     pub time_unit: TimeUnit,
     pub wheel_zoom: bool,
@@ -128,6 +126,7 @@ pub(in crate::panels::timeline) struct LanesParams<'a> {
 
 /// A single slice/aggregate bar queued for the paint pass.
 pub(super) struct PaintBar {
+    pub point: bool,
     pub x_start: f32,
     pub x_end: f32,
     pub swatch: Swatch,
@@ -135,7 +134,13 @@ pub(super) struct PaintBar {
     pub exact: bool,
     pub height: f32,
     pub search_hit: bool,
-    pub label: Option<String>,
+    pub label: Option<BarLabel>,
+}
+
+pub(super) struct BarLabel {
+    pub text: String,
+    /// Byte boundary before the optional duration or aggregate count.
+    pub name_len: usize,
 }
 
 /// A GPU track gap highlight queued for the paint pass.
@@ -189,7 +194,12 @@ impl TimelinePanel {
             px(params.total_rows.saturating_sub(params.last_row) as f32 * ROW_PITCH + 16.0);
 
         let paint_data = self.build_paint_data(&params, &theme);
-        let tooltip_el = self.hover_tooltip(&theme, content_height, params.view.time_unit);
+        let tooltip_el = self.hover_tooltip(
+            &theme,
+            content_height,
+            params.view.time_unit,
+            params.view.origin,
+        );
         let lane_area = self.lane_area(
             content_height,
             params.view.wheel_zoom,

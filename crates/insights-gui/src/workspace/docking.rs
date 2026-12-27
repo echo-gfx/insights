@@ -406,6 +406,7 @@ impl ModeLayout {
 pub(super) struct Layouts {
     modes: [ModeLayout; 2],
     edit: u64,
+    inspector_sheet: Option<AppPage>,
 }
 fn layout_path() -> PathBuf {
     crate::theme::preference_path().with_file_name("layouts.json")
@@ -437,7 +438,7 @@ impl Workspace {
             ModeLayout::new(
                 SINGLE,
                 vec![
-                    self.panels.timeline.clone().into(),
+                    self.panels.stack.clone().into(),
                     self.panels.summary.clone().into(),
                     self.panels.call_tree.clone().into(),
                     self.panels.bottom_up.clone().into(),
@@ -469,7 +470,11 @@ impl Workspace {
                     }
                 }));
         }
-        self.layouts = Some(Layouts { modes, edit: 0 });
+        self.layouts = Some(Layouts {
+            modes,
+            edit: 0,
+            inspector_sheet: None,
+        });
     }
     pub(super) fn update_panel_defaults(&mut self, old: (bool, bool), cx: &mut Context<Self>) {
         let new = (
@@ -540,6 +545,20 @@ impl Workspace {
         let mode = &self.layouts.as_ref().unwrap().modes[self.mode_index()];
         (mode.analysis_visible(cx), mode.inspector_visible(cx))
     }
+    /// An Inspector sheet lives above the dock tree. A new page can become
+    /// active via a shortcut or a completed load, without resizing the dock.
+    pub(super) fn dismiss_stale_inspector(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(layouts) = &mut self.layouts
+            && layouts
+                .inspector_sheet
+                .is_some_and(|page| page != self.page)
+        {
+            layouts.inspector_sheet = None;
+            if window.has_active_sheet(cx) {
+                window.close_sheet(cx);
+            }
+        }
+    }
     pub(super) fn dock_content(
         &mut self,
         window: &mut Window,
@@ -591,6 +610,7 @@ impl Workspace {
                 window.close_sheet(cx)
             } else {
                 let content = layout.panels[last].read(cx).content.clone();
+                self.layouts.as_mut().unwrap().inspector_sheet = Some(self.page);
                 window.open_sheet(cx, move |sheet, _, _| {
                     sheet
                         .title(t!("ui.docking.inspector"))

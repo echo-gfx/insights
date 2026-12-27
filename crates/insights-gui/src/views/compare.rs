@@ -1,10 +1,12 @@
 //! Synchronized timeline pair and the independently dockable comparison inspector.
 use crate::{
     palette::{domain_ink, status_ink},
+    panels::inspector::{annotations_section, instance_section},
     session::{format_count, format_duration},
     style::{self, panel_label},
-    workspace::Workspace,
+    workspace::{TimelineTarget, Workspace},
 };
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
@@ -16,6 +18,7 @@ use gpui_kit::{
     px,
 };
 use insights_i18n::{t, tr};
+use insights_model::SourceFormat;
 use insights_query::comparison::Metric;
 
 pub(crate) struct ComparePage {
@@ -159,6 +162,7 @@ impl Render for ComparePage {
         } else {
             t!("ui.compare.independent")
         };
+        let show_pin = pair.locked && !pair.locating && pair.pending == [None; 2];
         let toolbar = div()
             .id("compare-controls")
             .h(px(30.))
@@ -181,7 +185,22 @@ impl Render for ComparePage {
             ))
             .child(open(1))
             .child(div().flex_1())
-            .when(!compact, |el| {
+            .when(show_pin, |el| {
+                let workspace = self.workspace.clone();
+                el.child(
+                    Button::new("pair-reference")
+                        .xsmall()
+                        .ghost()
+                        .compact()
+                        .icon(IconName::Pin)
+                        .when(!compact, |b| b.label(reference))
+                        .tooltip(t!("ui.sources.show_reference"))
+                        .on_click(move |_, _, cx| {
+                            let _ = workspace.update(cx, |ws, cx| ws.show_pair_reference(cx));
+                        }),
+                )
+            })
+            .when(!compact && !show_pin, |el| {
                 el.child(
                     div()
                         .text_color(theme.muted_foreground)
@@ -339,6 +358,41 @@ impl Render for CompareInspector {
                     ));
             }
         }
+        // Reuse the event inspector on the active side. A sampled stack has
+        // no regression row, but it still has a local time and a call site.
+        let side = pair.active;
+        let session = &ws.slot(Some(side)).session;
+        let event = pair.instances[side]
+            .as_ref()
+            .filter(|_| session.source_format == SourceFormat::Jfr)
+            .map(|slice| {
+                let origin = ws.timeline_origin(TimelineTarget::Compare(side));
+                let overlap = pair
+                    .scope
+                    .and_then(|range| slice.clipped_duration(range[side]));
+                let annotations = annotations_section(
+                    theme,
+                    session,
+                    slice,
+                    unit,
+                    &self.workspace,
+                    &ws.search_query,
+                );
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(style::GROUP_GAP)
+                    .pt_2()
+                    .child(div().text_color(theme.primary).child(format!(
+                        "{} · {}",
+                        [t!("ui.common.base"), t!("ui.common.head")][side],
+                        slice.name
+                    )))
+                    .child(instance_section(
+                        theme, slice, None, session, origin, overlap, unit,
+                    ))
+                    .when_some(annotations, |el, card| el.child(card))
+            });
         let evidence = || {
             let mut items = div().flex().flex_col().gap_2();
             for i in 0..2 {
@@ -357,18 +411,28 @@ impl Render for CompareInspector {
                                 slot.label()
                             )),
                     )
+                    .when_some(
+                        pair.instances[i].as_ref().filter(|s| s.sample && i != side),
+                        |el, s| {
+                            el.child(div().text_color(theme.primary).child(format!(
+                                "{} · {}",
+                                t!("ui.sources.sample"),
+                                s.name
+                            )))
+                        },
+                    )
                     .child(ws.evidence_panel(&self.workspace, Some(i), theme, cx));
             }
             items
         };
         let Some(row) = pair.row() else {
             return body
-                .child(
+                .child(event.unwrap_or_else(|| {
                     div()
                         .py_1()
                         .text_color(theme.muted_foreground)
-                        .child(t!("ui.compare.select_a_marker_to_inspect_both")),
-                )
+                        .child(t!("ui.compare.select_a_marker_to_inspect_both"))
+                }))
                 .child(evidence())
                 .into_any_element();
         };
@@ -421,10 +485,10 @@ impl Render for CompareInspector {
             ));
         }
         let calls = stats.map(|s| s.map_or_else(|| "—".into(), |s| format_count(s.call_count)));
-        let durations = pair
-            .instances
-            .each_ref()
-            .map(|s| format(s.as_ref().map(|s| s.dur_ns as f64)));
+        let durations = pair.instances.each_ref().map(|s| match s {
+            Some(s) if s.sample => t!("ui.sources.sample").to_owned(),
+            _ => format(s.as_ref().map(|s| s.dur_ns as f64)),
+        });
         let frame_ids = std::array::from_fn(|i| {
             ws.debug_context(Some(i), cx)
                 .location
@@ -462,6 +526,8 @@ impl Render for CompareInspector {
                     .text_color(theme.muted_foreground)
                     .child(note),
             );
-        body.child(evidence()).into_any_element()
+        body.when_some(event, |el, details| el.child(details))
+            .child(evidence())
+            .into_any_element()
     }
 }

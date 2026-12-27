@@ -325,11 +325,12 @@ impl Workspace {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let time_unit = self.prefs.time_unit;
-        let duration_ns = self
-            .base
-            .session
-            .end_ns
-            .saturating_sub(self.base.session.start_ns) as f64;
+        let slot = if self.page == AppPage::Workspace {
+            self.active_slot()
+        } else {
+            &self.base
+        };
+        let duration_ns = slot.session.end_ns.saturating_sub(slot.session.start_ns) as f64;
         let compare = self.page == AppPage::Compare;
         let selection_path = match self.page {
             AppPage::Workspace => self.selection.as_ref(),
@@ -345,7 +346,18 @@ impl Workspace {
             .status_message
             .clone()
             .or_else(|| active_load.as_ref().map(|(_, label)| label.clone()))
-        {
+            // Evaluate this against the current slot so the warning goes
+            // away on a successful retry, removal or switch of source.
+            .or_else(|| {
+                match self.page {
+                    AppPage::Workspace => slot.viewer_warning(),
+                    AppPage::Compare => slot
+                        .viewer_warning()
+                        .or_else(|| self.comparison.as_ref()?.viewer_warning()),
+                    AppPage::Settings => None,
+                }
+                .map(str::to_owned)
+            }) {
             msg
         } else if compare {
             if self.pair.loading {
@@ -366,12 +378,12 @@ impl Workspace {
         } else {
             format!(
                 "{} · {}",
-                format_source(self.base.session.source_format),
+                format_source(slot.session.source_format),
                 format_duration(duration_ns, time_unit)
             )
         };
-        let fps_text = if self.base.frame_stats.frame_count > 0 {
-            format!(" · {:.1} fps", self.base.frame_stats.avg_fps)
+        let fps_text = if slot.frame_stats.frame_count > 0 {
+            format!(" · {:.1} fps", slot.frame_stats.avg_fps)
         } else {
             String::new()
         };
@@ -410,6 +422,7 @@ impl Workspace {
                 t!("ui.common.workspace"),
                 vec![
                     ("Ctrl+Shift+P", t!("ui.workspace.commands_layouts")),
+                    ("Ctrl+Alt+O", t!("ui.sources.add")),
                     ("Ctrl+Enter", t!("ui.common.open_associated_capture")),
                     ("Ctrl+Shift+C", t!("ui.common.copy_debug_context")),
                     (
@@ -478,10 +491,10 @@ impl Workspace {
                         )
                     })
                     .when_some(
-                        self.pending_tp_retry.as_ref().and_then(|_| {
-                            self.downloads.iter().find(|row| {
-                                row.status.package.kind == insights_tools::ToolKind::TraceProcessor
-                            })
+                        self.downloads.iter().find(|row| {
+                            !self.pending_tp_retries.is_empty()
+                                && row.status.package.kind
+                                    == insights_tools::ToolKind::TraceProcessor
                         }),
                         |this, row| {
                             use insights_tools::downloads::{Action, Scope};
@@ -547,7 +560,7 @@ impl Workspace {
                             .child(if compare && let Some(head) = &self.comparison {
                                 tf!(
                                     "ui.workspace.base_f_head_f",
-                                    p0 = self.base.session.frames.len(),
+                                    p0 = slot.session.frames.len(),
                                     p1 = format_duration(duration_ns, time_unit),
                                     p2 = head.session.frames.len(),
                                     p3 = format_duration(
@@ -556,12 +569,21 @@ impl Workspace {
                                         time_unit
                                     )
                                 )
+                            } else if let Some((events, samples)) = slot.jfr_counts() {
+                                let counters: usize =
+                                    slot.session.counters.iter().map(|c| c.samples.len()).sum();
+                                tf!(
+                                    "ui.sources.totals",
+                                    spans = format_count(events as u64),
+                                    samples = format_count(samples as u64),
+                                    counters = format_count(counters as u64)
+                                )
                             } else if self.has_loaded_session {
                                 tf!(
                                     "ui.workspace.slices_tracks_frames",
-                                    p0 = format_count(self.base.session.total_slice_count() as u64),
-                                    p1 = self.base.session.tracks.len(),
-                                    p2 = self.base.session.frames.len(),
+                                    p0 = format_count(slot.session.total_slice_count() as u64),
+                                    p1 = slot.session.tracks.len(),
+                                    p2 = slot.session.frames.len(),
                                     fps_text = fps_text
                                 )
                             } else {

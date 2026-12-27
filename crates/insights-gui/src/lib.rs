@@ -17,9 +17,25 @@ use gpui_kit::component::Root;
 use gpui_kit::{WindowOptions, point, prelude::*, px, size};
 use workspace::build_workspace;
 
+/// One additional timeline. A signed offset explicitly locates its first
+/// timestamp relative to the primary recording's start.
+#[derive(Clone, Debug)]
+pub struct AdditionalSource {
+    pub path: PathBuf,
+    pub offset_ns: Option<i64>,
+}
+
 /// Starts the desktop application with a trace loaded from the optional source,
 /// or on the Welcome screen when `source` is `None`.
 pub fn run(source: Option<PathBuf>, compare: Option<PathBuf>) {
+    run_with_sources(source, compare, Vec::new())
+}
+
+pub fn run_with_sources(
+    source: Option<PathBuf>,
+    compare: Option<PathBuf>,
+    additional: Vec<AdditionalSource>,
+) {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
@@ -40,8 +56,14 @@ pub fn run(source: Option<PathBuf>, compare: Option<PathBuf>) {
             };
             gpui_kit::open_window(window_options, cx, move |window, cx| {
                 window.set_window_title("Echo Insights");
-                let workspace =
-                    build_workspace(window, cx, source.as_deref(), compare.as_deref(), prefs);
+                let workspace = build_workspace(
+                    window,
+                    cx,
+                    source.as_deref(),
+                    compare.as_deref(),
+                    additional,
+                    prefs,
+                );
                 cx.new(|cx| Root::new(workspace, window, cx))
             })
             .detach_and_log_err(cx);

@@ -28,6 +28,55 @@ fn json_cmd(dir: &Path, args: &[&str], code: i32) -> Value {
 }
 
 #[test]
+#[cfg(feature = "gui")]
+fn related_recordings_require_a_primary_and_one_or_no_offsets_per_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let d = temp.path();
+    let help = invoke(d, &["gui", "--help", "--lang", "zh-CN"], 0);
+    let text = String::from_utf8_lossy(&help.stdout);
+    assert!(text.contains("--add-source") && text.contains("--offset-ns"));
+    for invalid in [
+        &["gui", "--add-source", "j.jfr"][..],
+        &["gui", "main.tracy", "--offset-ns", "0"],
+        &[
+            "gui",
+            "main.tracy",
+            "--compare",
+            "head.tracy",
+            "--add-source",
+            "j.jfr",
+        ],
+        &[
+            "gui",
+            "main.tracy",
+            "--add-source",
+            "j.jfr",
+            "--offset-ns",
+            "bad",
+        ],
+    ] {
+        invoke(d, invalid, 1);
+    }
+    let out = invoke(
+        d,
+        &[
+            "gui",
+            "main.tracy",
+            "--add-source",
+            "j.jfr",
+            "--add-source",
+            "trace.json",
+            "--offset-ns",
+            "-900000",
+            "--lang",
+            "en",
+        ],
+        1,
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("one --offset-ns per --add-source"));
+}
+
+#[test]
 fn doctor_finds_the_jfr_exporter_in_java_home_after_path() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("test jdk");

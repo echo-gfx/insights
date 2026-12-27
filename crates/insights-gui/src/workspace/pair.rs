@@ -25,6 +25,7 @@ pub(crate) struct PairState {
     pub rows: Arc<Vec<MarkerDiff>>,
     pub warnings: Vec<String>,
     pub scope: Option<Bounds>,
+    pub(super) filter_search: bool,
     pub loading: bool,
     pub locating: bool,
     generation: u64,
@@ -46,7 +47,7 @@ impl PairState {
             };
             cx.new(|cx| {
                 let mut panel = TimelinePanel::new(ws.clone(), session, cx);
-                panel.side = Some(side);
+                panel.target = TimelineTarget::Compare(side);
                 panel.counters_collapsed = true;
                 panel
             })
@@ -65,6 +66,7 @@ impl PairState {
             rows: Arc::default(),
             warnings: Vec::new(),
             scope: None,
+            filter_search: false,
             loading: false,
             locating: false,
             generation: 0,
@@ -81,21 +83,6 @@ impl PairState {
         self.focus_generation += 1;
         self.locating = false;
     }
-}
-
-fn common_window(
-    bounds: Bounds,
-    anchors: [u64; 2],
-    source: usize,
-    range: (u64, u64),
-) -> Option<Bounds> {
-    let mut lo = range.0 as i128 - anchors[source] as i128;
-    let mut hi = range.1 as i128 - anchors[source] as i128;
-    for (i, (start, end)) in bounds.into_iter().enumerate() {
-        lo = lo.max(start as i128 - anchors[i] as i128);
-        hi = hi.min(end as i128 - anchors[i] as i128);
-    }
-    (hi > lo).then(|| anchors.map(|t| ((t as i128 + lo) as u64, (t as i128 + hi) as u64)))
 }
 
 fn best_match(rows: &[MarkerDiff], metric: Metric, threshold: f64) -> Option<MarkerKey> {
@@ -133,18 +120,16 @@ impl Workspace {
                         return;
                     }
                     let side = usize::from(source == ws.pair.timelines[1]);
-                    let width = source.read(cx).gutter;
-                    if width != ws.pair.timelines[1 - side].read(cx).gutter {
-                        ws.pair.timelines[1 - side].update(cx, |other, cx| {
-                            other.gutter = width;
-                            cx.notify();
-                        });
-                    }
                     if event.activate && ws.pair.active != side {
                         ws.pair.active = side;
                         ws.notify_compare(cx);
                     }
-                    ws.mirror_view(side, cx);
+                    axis::mirror(
+                        ws.pair_axes(),
+                        side,
+                        ws.pair.linked && ws.pair.anchors.is_some(),
+                        cx,
+                    );
                 },
             ));
         }
@@ -152,41 +137,21 @@ impl Workspace {
             self.reset_comparison(cx)
         }
     }
-    fn mirror_view(&self, side: usize, cx: &mut App) {
-        if self.pair.linked
-            && let Some(anchors) = self.pair.anchors
-        {
-            let source = self.pair.timelines[side].read(cx).viewport;
-            self.pair.timelines[1 - side].update(cx, |other, cx| {
-                other
-                    .viewport
-                    .mirror(source, anchors[1 - side] as i128 - anchors[side] as i128);
-                cx.notify();
-            });
-        }
+    fn pair_axes(&self) -> impl Iterator<Item = axis::Entry<'_>> + Clone {
+        let anchors = self.pair.anchors.unwrap_or_default();
+        self.pair
+            .timelines
+            .iter()
+            .zip(anchors.map(|ns| TimeMapping::new(ns, 0)))
     }
+
     fn configure_axes(&self, cx: &mut App) {
-        let anchors = self.pair.anchors.filter(|_| self.pair.linked);
-        let limits = anchors.map(|times| {
-            let mut lo = 0;
-            let mut hi = 1;
-            for (side, t) in times.into_iter().enumerate() {
-                let session = &self.slot(Some(side)).session;
-                lo = lo.min(session.start_ns as i128 - t as i128);
-                hi = hi.max(session.end_ns as i128 - t as i128);
-            }
-            (lo, hi)
-        });
-        for (i, timeline) in self.pair.timelines.iter().enumerate() {
-            timeline.update(cx, |panel, cx| {
-                panel.viewport.set_limits(limits.map(|(lo, hi)| {
-                    let start = anchors.unwrap()[i] as i128;
-                    (start + lo, start + hi)
-                }));
-                cx.notify();
-            });
-        }
-        self.mirror_view(self.pair.active, cx);
+        axis::configure(
+            self.pair_axes(),
+            self.pair.active,
+            self.pair.linked && self.pair.anchors.is_some(),
+            cx,
+        );
     }
     pub(crate) fn notify_compare(&self, cx: &mut App) {
         for timeline in &self.pair.timelines {
@@ -214,7 +179,7 @@ impl Workspace {
     pub(super) fn swap_pair(&mut self, cx: &mut Context<Self>) {
         self.pair.timelines.swap(0, 1);
         for (i, timeline) in self.pair.timelines.iter().enumerate() {
-            timeline.update(cx, |panel, _| panel.side = Some(i));
+            timeline.update(cx, |panel, _| panel.target = TimelineTarget::Compare(i));
         }
         self.pair.instances.swap(0, 1);
         self.pair.pending.swap(0, 1);
@@ -228,7 +193,8 @@ impl Workspace {
         self.compute_diff(self.pair.scope, false, cx);
     }
     fn compute_diff(&mut self, scope: Option<Bounds>, auto_focus: bool, cx: &mut Context<Self>) {
-        let refresh_instances = self.pair.scope != scope || self.pair.locating;
+        let scope_changed = self.pair.scope != scope;
+        let refresh_instances = scope_changed || self.pair.locating;
         if refresh_instances {
             self.pair.instances = [None, None];
         }
@@ -236,6 +202,10 @@ impl Workspace {
         self.pair.invalidate_focus();
         let focus_generation = self.pair.focus_generation;
         self.pair.scope = scope;
+        if scope_changed && self.pair.filter_search {
+            self.pair.filter_search = scope.is_some();
+            self.recompute_search_matches(cx);
+        }
         self.pair.rows = Arc::default();
         self.pair.warnings.clear();
         self.pair.loading = self.has_loaded_session && self.comparison.is_some();
@@ -369,14 +339,20 @@ impl Workspace {
     }
     fn reveal_pair(&self, cx: &mut App) {
         let mut offsets = None::<(i128, i128)>;
+        let alignment = self
+            .pair
+            .anchors
+            .filter(|_| self.pair.linked)
+            .map(TimeAlignment::from_anchors);
         for (i, slice) in self.pair.instances.iter().enumerate() {
             let Some(slice) = slice else { continue };
             self.pair.timelines[i].update(cx, |panel, cx| {
                 panel.reveal(&self.slot(Some(i)).session, slice);
-                if let Some(anchors) = self.pair.anchors.filter(|_| self.pair.linked) {
-                    let lo = slice.start_ns as i128 - anchors[i] as i128;
-                    let hi = lo + slice.dur_ns.max(1) as i128;
-                    offsets = Some(offsets.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+                if let Some(alignment) = &alignment {
+                    if let Some(lo) = alignment.source_to_axis(i, i128::from(slice.start_ns)) {
+                        let hi = lo + slice.dur_ns.max(1) as i128;
+                        offsets = Some(offsets.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+                    }
                 } else {
                     panel
                         .viewport
@@ -385,15 +361,13 @@ impl Workspace {
                 cx.notify();
             });
         }
-        if let Some((lo, hi)) = offsets
-            && let Some(anchors) = self.pair.anchors
-        {
+        if let (Some((lo, hi)), Some(alignment)) = (offsets, alignment) {
             let pad = ((hi - lo) / 3).max(1);
-            for (i, t) in anchors.into_iter().enumerate() {
-                self.pair.timelines[i].update(cx, |panel, cx| {
-                    panel
-                        .viewport
-                        .set_axis(t as i128 + lo - pad, t as i128 + hi + pad);
+            for (i, timeline) in self.pair.timelines.iter().enumerate() {
+                timeline.update(cx, |panel, cx| {
+                    if let Some(range) = alignment.source_axis_range(i, (lo - pad, hi + pad)) {
+                        panel.viewport.set_axis(range.0, range.1);
+                    }
                     cx.notify();
                 });
             }
@@ -407,8 +381,8 @@ impl Workspace {
     ) {
         self.pair.invalidate_focus();
         self.pair.active = side;
-        let key = slice.as_ref().map(|s| s.key());
-        if key != self.pair.selected {
+        let key = slice.as_ref().filter(|s| !s.sample).map(|s| s.key());
+        if key.is_none() || key != self.pair.selected {
             self.pair.instances[1 - side] = None
         }
         self.pair.selected = key;
@@ -441,12 +415,18 @@ impl Workspace {
             self.pair.linked = true;
             self.pair.anchors = Some([a, b]);
             self.configure_axes(cx);
+            axis::reveal(self.pair_axes(), 0, cx);
             if self.pair.scope.is_some() {
                 self.compute_diff(None, false, cx)
             }
         }
         self.notify_compare(cx);
         cx.notify();
+    }
+    pub(crate) fn show_pair_reference(&self, cx: &mut App) {
+        if self.pair.locked && self.pair.anchors.is_some() {
+            axis::center_on(self.pair_axes(), 0, cx);
+        }
     }
     pub(crate) fn toggle_link(&mut self, cx: &mut Context<Self>) {
         if self.pair.anchors.is_none() {
@@ -478,7 +458,7 @@ impl Workspace {
             return;
         }
         let source = self.pair.active;
-        let bounds = std::array::from_fn(|i| {
+        let bounds: Bounds = std::array::from_fn(|i| {
             let session = &self.slot(Some(i)).session;
             (session.start_ns, session.end_ns)
         });
@@ -486,9 +466,11 @@ impl Workspace {
             .read(cx)
             .viewport
             .measure_range();
-        let scope = range
-            .zip(self.pair.anchors)
-            .and_then(|(r, t)| common_window(bounds, t, source, r));
+        let alignment = self.pair.anchors.map(TimeAlignment::from_anchors);
+        let scope: Option<Bounds> = range
+            .zip(alignment)
+            .and_then(|(r, alignment)| alignment.common_window(&bounds, source, r))
+            .and_then(|ranges| ranges.try_into().ok());
         if scope.is_none() {
             self.status_message = Some(t!("ui.pair.align_two_slices_and_shift_drag_a").into());
             cx.notify();
@@ -506,7 +488,7 @@ impl Workspace {
             }
         } else if self.pair.scope.is_some() {
             self.compute_diff(None, false, cx)
-        } else if self.pair.selected.is_some() {
+        } else if self.pair.selected.is_some() || self.pair.instances.iter().any(Option::is_some) {
             self.pick_pair(self.pair.active, None, cx)
         } else {
             return false;
@@ -572,15 +554,15 @@ mod tests {
     #[test]
     fn selection_is_clipped_to_equal_valid_time_on_both_sides() {
         let bounds = [(100, 200), (990, 1120)];
-        let anchors = [140, 1000];
+        let alignment = TimeAlignment::from_anchors([140, 1000]);
         assert_eq!(
-            common_window(bounds, anchors, 0, (100, 190)),
-            Some([(130, 190), (990, 1050)])
+            alignment.common_window(&bounds, 0, (100, 190)),
+            Some(vec![(130, 190), (990, 1050)])
         );
         assert_eq!(
-            common_window(bounds, anchors, 1, (1020, 1120)),
-            Some([(160, 200), (1020, 1060)])
+            alignment.common_window(&bounds, 1, (1020, 1120)),
+            Some(vec![(160, 200), (1020, 1060)])
         );
-        assert_eq!(common_window(bounds, anchors, 0, (100, 130)), None);
+        assert_eq!(alignment.common_window(&bounds, 0, (100, 130)), None);
     }
 }

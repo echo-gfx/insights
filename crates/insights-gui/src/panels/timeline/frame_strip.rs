@@ -22,6 +22,7 @@ use super::{FrameStripDrag, TimelinePanel};
 
 /// Frame overview strip height at the top of the timeline.
 const FRAME_STRIP_HEIGHT: f32 = 46.0;
+pub(super) const COMPACT_HEIGHT: f32 = 28.;
 
 pub(super) struct FrameCache {
     budget: u64,
@@ -168,7 +169,7 @@ impl TimelinePanel {
                 false,
             )
         };
-        let compact = self.side.is_some();
+        let compact = self.compact;
         let collapse_ids = collapsible_ids.to_vec();
         let label_hint = if sub_highlight {
             t!("ui.timeline.measured_duration_percentage_of_the")
@@ -209,7 +210,11 @@ impl TimelinePanel {
         div()
             .flex()
             .items_center()
-            .h(px(if compact { 28. } else { FRAME_STRIP_HEIGHT }))
+            .h(px(if compact {
+                COMPACT_HEIGHT
+            } else {
+                FRAME_STRIP_HEIGHT
+            }))
             .flex_shrink_0()
             .bg(strip_bg)
             .border_b_1()
@@ -347,7 +352,7 @@ impl TimelinePanel {
                                     if moved_px <= 3.0 {
                                         let Ok(frame_range) =
                                             this.workspace.read_with(cx, |ws, _| {
-                                                ws.slot(this.side)
+                                                ws.timeline_slot(this.target)?
                                                     .session
                                                     .frames
                                                     .iter()
@@ -362,11 +367,11 @@ impl TimelinePanel {
                                         };
                                         if let Some((start_ns, end_ns)) = frame_range {
                                             let ws = this.workspace.clone();
-                                            let side = this.side;
+                                            let target = this.target;
                                             cx.defer(move |cx| {
                                                 let _ = ws.update(cx, |ws, cx| {
-                                                    ws.focus_debug_frame(
-                                                        side,
+                                                    ws.focus_timeline_frame(
+                                                        target,
                                                         (start_ns, end_ns),
                                                         cx,
                                                     )
@@ -398,22 +403,18 @@ impl TimelinePanel {
                                     let target_ns = this.viewport.world_start()
                                         + (ratio as f64 * world_dur) as u64;
                                     let Ok(frame_range) = this.workspace.read_with(cx, |ws, _| {
-                                        ws.slot(this.side)
-                                            .session
-                                            .frames
+                                        let frames = &ws.timeline_slot(this.target)?.session.frames;
+                                        frames
                                             .iter()
                                             .find(|frame| {
                                                 target_ns >= frame.start_ns
                                                     && target_ns < frame.end_ns
                                             })
                                             .or_else(|| {
-                                                ws.slot(this.side).session.frames.iter().min_by_key(
-                                                    |frame| {
-                                                        let mid =
-                                                            frame.start_ns / 2 + frame.end_ns / 2;
-                                                        mid.abs_diff(target_ns)
-                                                    },
-                                                )
+                                                frames.iter().min_by_key(|frame| {
+                                                    let mid = frame.start_ns / 2 + frame.end_ns / 2;
+                                                    mid.abs_diff(target_ns)
+                                                })
                                             })
                                             .map(|frame| (frame.start_ns, frame.end_ns))
                                     }) else {
@@ -421,10 +422,14 @@ impl TimelinePanel {
                                     };
                                     if let Some((start_ns, end_ns)) = frame_range {
                                         let ws = this.workspace.clone();
-                                        let side = this.side;
+                                        let target = this.target;
                                         cx.defer(move |cx| {
                                             let _ = ws.update(cx, |ws, cx| {
-                                                ws.focus_debug_frame(side, (start_ns, end_ns), cx)
+                                                ws.focus_timeline_frame(
+                                                    target,
+                                                    (start_ns, end_ns),
+                                                    cx,
+                                                )
                                             });
                                         });
                                         this.viewport_changed(cx);

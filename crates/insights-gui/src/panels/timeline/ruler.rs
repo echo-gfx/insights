@@ -6,6 +6,7 @@ use insights_i18n::t;
 
 use crate::session::format_ruler_tick;
 use crate::theme::TimeUnit;
+use crate::workspace::TimelineTarget;
 
 use super::TimelinePanel;
 
@@ -30,7 +31,7 @@ pub(super) struct RulerParams<'a> {
     pub minor_ticks: &'a [f32],
     pub frame_markers: &'a [(u64, f32)],
     pub step_ns: u64,
-    pub origin: u64,
+    pub origin: i128,
     pub lane_width: f32,
     pub track_count: usize,
     pub label_width: f32,
@@ -76,10 +77,10 @@ impl TimelinePanel {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.muted_foreground)
-                            .child(match self.side {
-                                Some(0) => t!("ui.timeline.base"),
-                                Some(_) => t!("ui.timeline.head"),
-                                None => t!("ui.common.tracks"),
+                            .child(match self.target {
+                                TimelineTarget::Compare(0) => t!("ui.timeline.base"),
+                                TimelineTarget::Compare(_) => t!("ui.timeline.head"),
+                                TimelineTarget::Source(_) => t!("ui.common.tracks"),
                             }),
                     )
                     .child(
@@ -153,7 +154,7 @@ impl TimelinePanel {
                         )
                     }))
                     .when_some(self.viewport.crosshair(), |el, x| {
-                        let ns = self.viewport.time_on_axis(x) - origin as i128;
+                        let ns = self.viewport.time_on_axis(x) - origin;
                         el.child(
                             div()
                                 .absolute()

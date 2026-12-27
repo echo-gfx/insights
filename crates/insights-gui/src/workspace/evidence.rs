@@ -139,8 +139,8 @@ impl Workspace {
             self.pair.timelines[i].clone()
         } else {
             self.clear_selection(cx);
-            self.set_active_time_range(Some(range), cx);
-            self.panels.timeline.clone()
+            self.set_active_time_range(Some((range.0.into(), range.1.into())), cx);
+            self.source_timeline()
         };
         timeline.update(cx, |panel, cx| {
             panel.viewport.set_measure_range(Some(range));
@@ -165,7 +165,7 @@ impl Workspace {
                 ) {
                     self.pair.timelines[i].update(cx, |p, cx| {
                         p.reveal(s, &slice);
-                        p.focus_range(slice.start_ns, slice.end_ns(), cx);
+                        p.focus_slice(&slice, cx);
                     });
                     self.pick_pair(i, Some(slice), cx);
                 }
@@ -252,10 +252,61 @@ impl Workspace {
         let side = (self.page == AppPage::Compare).then_some(self.pair.active);
         self.copy_context(side, cx);
     }
+    fn handoff(&self, side: Option<usize>, context: &DebugContext, index: Option<usize>) -> String {
+        let mut text = self.slot(side).handoff(context, index);
+        if side.is_some() || !self.has_sources() {
+            return text;
+        }
+        use super::sources::Alignment;
+        use std::fmt::Write;
+        let source = self.active_source();
+        let alignment = match source.alignment {
+            Alignment::Primary => "primary".to_owned(),
+            Alignment::Relative => "start-aligned, uncalibrated".to_owned(),
+            Alignment::Calibrated(error) => format!("clock ±{error} ns"),
+            Alignment::Manual => "manual".to_owned(),
+        };
+        let offset = source.start_offset();
+        let _ = write!(
+            text,
+            "\nShared axis · {} · {alignment} · offset {offset:+} ns",
+            self.primary_slot().label()
+        );
+        if let Some(slice) = &self.selected_slice {
+            let start = source.mapping.to_axis(slice.start_ns.into());
+            if slice.sample {
+                let _ = write!(text, " · sample at {start} ns");
+            } else {
+                let end = source.mapping.to_axis(slice.end_ns().into());
+                let _ = write!(text, " · [{start}, {end}) ns");
+            }
+        }
+        if let Some((lo, hi)) = self.sources.scope {
+            let _ = write!(text, "\nSelection · [{lo}, {hi}) ns (axis)");
+            if let Some((owner, number)) = self.scope_frame()
+                && let Some(slot) = self.timeline_slot(TimelineTarget::Source(owner))
+            {
+                let _ = write!(text, " · {} · Frame #{number}", slot.label());
+            }
+            if let Some(event) = self.selected_boundary_event() {
+                use insights_query::window::BoundaryEvent;
+                text.push_str(match event {
+                    BoundaryEvent::MayLeave => {
+                        "\nClock uncertainty · selected event may fall outside the selection"
+                    }
+                    BoundaryEvent::MayEnter => {
+                        "\nClock uncertainty · selected event may overlap the selection"
+                    }
+                });
+            }
+        }
+        text
+    }
+
     fn copy_context(&mut self, side: Option<usize>, cx: &mut Context<Self>) {
         let ctx = self.debug_context(side, cx);
         let index = self.unique_link(side, &ctx).ok().flatten();
-        let text = self.slot(side).handoff(&ctx, index);
+        let text = self.handoff(side, &ctx, index);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.status_message = Some(t!("ui.evidence.debug_context_copied").into());
         cx.notify();
@@ -289,7 +340,9 @@ impl Workspace {
         };
         let result = launch(tool, &asset.path, event);
         if result.is_ok() && event.is_none() {
-            cx.write_to_clipboard(ClipboardItem::new_string(slot.handoff(&context, index)));
+            cx.write_to_clipboard(ClipboardItem::new_string(
+                self.handoff(side, &context, index),
+            ));
         }
         self.evidence.launch_id += 1;
         let ticket = self.evidence.launch_id;
@@ -419,13 +472,16 @@ impl Workspace {
             &binding,
             Some((primary, asset)),
         )?;
-        let slot = if side == Some(1) {
-            self.comparison.as_mut().unwrap()
-        } else {
-            &mut self.base
-        };
-        Arc::make_mut(&mut slot.resolutions)[i] = Some(resolve(&slot.session, &binding));
-        Arc::make_mut(&mut slot.linked_assets)[i].binding = Some(binding);
+        let session = slot.session.clone();
+        let resolution = resolve(&session, &binding);
+        // Swapping Base and Head can leave a second view of this same recording.
+        for view in self
+            .all_slots_mut()
+            .filter(|view| Arc::ptr_eq(&session, &view.session))
+        {
+            Arc::make_mut(&mut view.resolutions)[i] = Some(resolution.clone());
+            Arc::make_mut(&mut view.linked_assets)[i].binding = Some(binding.clone());
+        }
         self.evidence.edit = None;
         Ok(())
     }
@@ -628,6 +684,28 @@ impl Workspace {
         let event = slot.event(index, context);
         let action = ToolAction::for_path(&asset.path, &self.bridge_tools, event);
         let mut buttons = div().flex().flex_wrap().gap_1();
+        if side.is_none()
+            && index.is_some()
+            && asset.path.is_file()
+            && !matches!(
+                asset.kind,
+                ManifestAssetKind::Attachment | ManifestAssetKind::RenderDoc
+            )
+            && !self
+                .workspace_slots()
+                .any(|s| s.primary.as_ref().is_some_and(|a| a.path == asset.path))
+        {
+            let add = workspace.clone();
+            let linked = asset.clone();
+            buttons = buttons.child(
+                style::button(format!("{id}-add"))
+                    .secondary()
+                    .label(t!("ui.sources.overlay"))
+                    .on_click(move |_, _, cx| {
+                        let _ = add.update(cx, |ws, cx| ws.add_linked_asset(linked.clone(), cx));
+                    }),
+            );
+        }
         match action {
             ToolAction::Open(_) | ToolAction::Locate(_) => {
                 if let Some(eid) = event {
@@ -699,6 +777,33 @@ impl Workspace {
                     );
                 }
             }
+        }
+        if index.is_none()
+            && asset.kind == ManifestAssetKind::Jfr
+            && slot.session.tracks.is_empty()
+            && slot.session.counters.is_empty()
+        {
+            let settings = workspace.clone();
+            let retry = workspace.clone();
+            buttons = buttons
+                .child(
+                    style::button(format!("{id}-configure-jfr"))
+                        .ghost()
+                        .label(t!("ui.sources.configure_jfr"))
+                        .on_click(move |_, window, cx| {
+                            let _ = settings.update(cx, |ws, cx| {
+                                ws.open_settings(SettingsSection::Tool(ToolKind::Jfr), window, cx)
+                            });
+                        }),
+                )
+                .child(
+                    style::button(format!("{id}-retry-jfr"))
+                        .secondary()
+                        .label(t!("ui.sources.retry_jfr"))
+                        .on_click(move |_, _, cx| {
+                            let _ = retry.update(cx, |ws, cx| ws.reload_without_cache(side, cx));
+                        }),
+                );
         }
         if let Some(meta) = &asset.rdc_metadata {
             let version = meta.renderdoc_version.as_deref().unwrap_or("RDC");
@@ -816,8 +921,7 @@ impl Workspace {
                                 });
                             }),
                     );
-            } else if (context.location.frame_id.is_some()
-                || !context.location.marker_path.is_empty())
+            } else if context.can_bind()
                 && slot.manifest.as_ref().is_some_and(|f| f.is_file())
                 && !slot.session.metadata.ambiguous_stream
             {

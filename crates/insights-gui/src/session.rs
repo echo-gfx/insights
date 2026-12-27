@@ -112,8 +112,22 @@ impl FrameSummaryStats {
 
 pub(crate) fn load_session_with_options(
     source: Option<&Path>,
+    asset: Option<LinkedAsset>,
     options: insights_ingest::OpenOptions,
 ) -> anyhow::Result<LoadedSession> {
+    if let Some(mut asset) = asset {
+        let session = insights_ingest::read_asset_with_options(
+            &asset.path,
+            asset.kind,
+            &asset.columns,
+            options,
+        )?;
+        // The binding describes the parent recording's selection.
+        asset.binding = None;
+        let mut loaded = LoadedSession::from_session(session);
+        loaded.primary = Some(asset);
+        return Ok(loaded);
+    }
     match source {
         None => Ok(LoadedSession::from_session(TraceSession::empty())),
         Some(path) => {

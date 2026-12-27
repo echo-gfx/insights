@@ -18,7 +18,10 @@ use gpui_kit::{
 use insights_model::SourceFormat;
 
 use super::{AppPage, SessionSlot, Workspace, toolbar::ToolbarLayout};
-use crate::actions::{GoCompare, OpenComparison, OpenTrace, SwapComparison, WorkbenchCommand};
+use crate::actions::{
+    AddSource, GoCompare, OpenCompareBase, OpenComparison, OpenTrace, SwapComparison,
+    WorkbenchCommand,
+};
 use crate::session::{format_count, format_duration, format_source};
 use crate::style;
 use crate::theme::TimeUnit;
@@ -114,24 +117,28 @@ fn recent_files(mut menu: PopupMenu, paths: &[PathBuf], ws: &WeakEntity<Workspac
 fn details(slot: &SessionSlot, unit: TimeUnit, side: &'static str) -> PopupMenuItem {
     let session = &slot.session;
     let path = slot_path(slot);
+    let (frames, slices) = match slot.jfr_counts() {
+        Some((events, samples)) => (
+            (t!("ui.sources.samples"), samples),
+            (t!("ui.sources.events"), events),
+        ),
+        None => (
+            (t!("ui.common.frames"), session.frames.len()),
+            (t!("ui.session_menu.slices"), session.total_slice_count()),
+        ),
+    };
     let values = [
         (
             t!("ui.session_menu.format"),
             format_source(session.source_format).to_owned(),
         ),
         (t!("common.duration"), duration(slot, unit)),
-        (
-            t!("ui.common.frames"),
-            format_count(session.frames.len() as u64),
-        ),
+        (frames.0, format_count(frames.1 as u64)),
         (
             t!("ui.common.tracks"),
             format_count(session.tracks.len() as u64),
         ),
-        (
-            t!("ui.session_menu.slices"),
-            format_count(session.total_slice_count() as u64),
-        ),
+        (slices.0, format_count(slices.1 as u64)),
         (
             t!("ui.session_menu.linked_captures"),
             slot.linked_assets.len().to_string(),
@@ -202,6 +209,8 @@ fn file_menu(
     let view = entity.read(cx);
     let base = view.has_loaded_session.then_some(&view.base);
     let head = view.comparison.as_ref();
+    let workspace_slot =
+        (view.page == AppPage::Workspace && view.has_loaded_session).then(|| view.active_slot());
     let unit = view.prefs.time_unit;
     let recent = view.prefs.recent_files.clone();
     let mut menu = menu
@@ -209,7 +218,7 @@ fn file_menu(
         .max_w(px(310.))
         .accessibility_label(t!("ui.session_menu.session"))
         .action_context(view.focus.clone());
-    if let (Some(base), Some(head)) = (base, head) {
+    if let (None, Some(base), Some(head)) = (workspace_slot, base, head) {
         let rows = [(t!("ui.common.base"), base), (t!("ui.common.head"), head)]
             .map(|(side, slot)| (side, slot.label(), duration(slot, unit)));
         menu = menu
@@ -243,13 +252,22 @@ fn file_menu(
                 .disabled(true),
             )
             .separator();
-    } else if let Some(slot) = base.or(head) {
-        let summary = tf!(
-            "ui.session_menu.frames",
-            p0 = format_source(slot.session.source_format),
-            p1 = format_count(slot.session.frames.len() as u64),
-            p2 = duration(slot, unit)
-        );
+    } else if let Some(slot) = workspace_slot.or(base).or(head) {
+        let summary = if let Some((events, samples)) = slot.jfr_counts() {
+            tf!(
+                "ui.session_menu.jfr",
+                events = format_count(events as u64),
+                samples = format_count(samples as u64),
+                duration = duration(slot, unit)
+            )
+        } else {
+            tf!(
+                "ui.session_menu.frames",
+                p0 = format_source(slot.session.source_format),
+                p1 = format_count(slot.session.frames.len() as u64),
+                p2 = duration(slot, unit)
+            )
+        };
         let title = slot.label();
         menu = menu
             .item(
@@ -285,7 +303,7 @@ fn file_menu(
             .menu_with_icon(
                 t!("ui.session_menu.replace_base"),
                 IconName::FolderOpen,
-                Box::new(OpenTrace),
+                Box::new(OpenCompareBase),
             )
             .menu_with_icon(
                 t!("ui.session_menu.replace_head"),
@@ -310,10 +328,17 @@ fn file_menu(
                 Box::new(OpenComparison),
             );
     }
-    let info = [
-        base.map(|slot| details(slot, unit, "Base")),
-        head.map(|slot| details(slot, unit, "Head")),
-    ];
+    if view.has_loaded_session {
+        menu = menu.menu_with_icon(t!("ui.sources.add"), IconName::Plus, Box::new(AddSource));
+    }
+    let info = if let Some(slot) = workspace_slot {
+        [Some(details(slot, unit, t!("ui.common.timeline"))), None]
+    } else {
+        [
+            base.map(|slot| details(slot, unit, "Base")),
+            head.map(|slot| details(slot, unit, "Head")),
+        ]
+    };
     if !recent.is_empty() {
         let ws = ws.clone();
         menu = menu.submenu_with_icon(
@@ -357,7 +382,11 @@ impl Workspace {
         let base = self.has_loaded_session.then_some(&self.base);
         let head = self.comparison.as_ref();
         let pair = self.page == AppPage::Compare && base.is_some() && head.is_some();
-        let slot = base.or(head);
+        let slot = if self.page == AppPage::Workspace && self.has_loaded_session {
+            Some(self.active_slot())
+        } else {
+            base.or(head)
+        };
         let icon = if pair {
             IconName::GitCompare
         } else {

@@ -9,16 +9,16 @@ use gpui_kit::{
 };
 use insights_i18n::{t, tf};
 use insights_model::CounterTrack;
-use insights_query::query_counter_lod;
+use insights_query::{CounterLodResult, query_counter_lod};
 
-use super::TimelinePanel;
+use super::{TimelinePanel, TimelineViewport};
 
 const COUNTER_ROW_HEIGHT: f32 = 42.0;
 const COUNTER_HEADER_HEIGHT: f32 = 22.0;
 
 pub(super) struct CounterCache {
     key: (u64, u64, u32),
-    lods: Vec<std::rc::Rc<insights_query::CounterLodResult>>,
+    lods: Vec<std::rc::Rc<CounterLodResult>>,
 }
 pub(super) struct CountersParams<'a> {
     pub theme: &'a Theme,
@@ -27,7 +27,6 @@ pub(super) struct CountersParams<'a> {
     pub visible_end: u64,
     pub width_px: u32,
     pub label_width: f32,
-    pub crosshair_ns: Option<u64>,
 }
 
 impl TimelinePanel {
@@ -43,11 +42,11 @@ impl TimelinePanel {
             visible_end,
             width_px,
             label_width,
-            crosshair_ns,
         } = params;
         let dark = theme.is_dark();
         let collapsed = self.counters_collapsed;
         let offset = self.viewport.project(visible_start as i128);
+        let right = self.viewport.project(visible_end as i128);
         let crosshair_x = self.viewport.crosshair();
         let accent = theme.cyan;
         let fill_color = accent.opacity(if dark { 0.24 } else { 0.20 });
@@ -120,25 +119,9 @@ impl TimelinePanel {
             }
             let rows = counters.iter().enumerate().map(|(idx, counter)| {
                 let lod = cache.as_ref().unwrap().lods[idx].clone();
-                let readout_value = crosshair_ns
-                    .and_then(|ts| {
-                        lod.buckets
-                            .iter()
-                            .min_by_key(|b| b.timestamp_ns.abs_diff(ts))
-                            .map(|b| b.last_value)
-                    })
-                    .unwrap_or(lod.visible_max);
-                let unit_suffix = counter
-                    .unit
-                    .as_deref()
-                    .filter(|u| !u.is_empty())
-                    .map(|u| format!(" {u}"))
-                    .unwrap_or_default();
-                let readout_text = if lod.buckets.is_empty() {
-                    "—".to_owned()
-                } else {
-                    format!("{}{unit_suffix}", format_counter_value(readout_value))
-                };
+                let readout_text = counter_readout(counter, &lod, self.viewport)
+                    .map(|value| format_readout(value, counter.unit.as_deref()))
+                    .unwrap_or_else(|| "—".to_owned());
                 let max_val = lod.visible_max.max(lod.track_max);
                 let min_val = 0.0_f64.min(lod.visible_min.min(lod.track_min));
                 let span = (max_val - min_val).max(1e-9);
@@ -232,20 +215,22 @@ impl TimelinePanel {
                                             .clamp(0.0, 1.0)
                                             as f32;
                                         let bar_h = (norm_max * usable_h).max(1.0);
-                                        let bar_w = (bucket.x_end - bucket.x_start).max(1.5);
+                                        // A final observation 1 ns before the end can round
+                                        // to the right edge. Keep its bar in the recording.
+                                        let bar_w = (bucket.x_end - bucket.x_start)
+                                            .max(1.5)
+                                            .min((right - offset).max(1.));
+                                        let bar_x = left
+                                            + px((offset + bucket.x_start)
+                                                .min(right - bar_w)
+                                                .max(0.));
                                         let bar_y = baseline_y - px(bar_h);
                                         window.paint_quad(fill(
-                                            bounds(
-                                                point(left + px(offset + bucket.x_start), bar_y),
-                                                size(px(bar_w), px(bar_h)),
-                                            ),
+                                            bounds(point(bar_x, bar_y), size(px(bar_w), px(bar_h))),
                                             fill_color,
                                         ));
                                         window.paint_quad(fill(
-                                            bounds(
-                                                point(left + px(offset + bucket.x_start), bar_y),
-                                                size(px(bar_w), px(1.5)),
-                                            ),
+                                            bounds(point(bar_x, bar_y), size(px(bar_w), px(1.5))),
                                             edge_color,
                                         ));
                                     }
@@ -269,7 +254,7 @@ impl TimelinePanel {
             div()
                 .id("timeline-counters-body")
                 .flex_shrink_0()
-                .max_h(px(if self.side.is_some() { 68. } else { 126. }))
+                .max_h(px(if self.compact { 68. } else { 126. }))
                 .overflow_y_scrollbar()
                 .flex()
                 .flex_col()
@@ -285,6 +270,38 @@ impl TimelinePanel {
     }
 }
 
+/// Show the visible peak at rest, and the closest actual observation while
+/// inspecting a time. A linked cursor outside this source has no reading.
+fn counter_readout(
+    counter: &CounterTrack,
+    lod: &CounterLodResult,
+    view: TimelineViewport,
+) -> Option<f64> {
+    if lod.buckets.is_empty() {
+        return None;
+    }
+    if view.crosshair().is_none() {
+        return Some(lod.visible_max);
+    }
+    let ts = view.local_crosshair()?;
+    let (lo, hi) = view.visible_range();
+    let samples = counter.samples_in(lo, hi);
+    let after = samples.partition_point(|sample| sample.timestamp_ns <= ts);
+    samples[after.saturating_sub(1)..]
+        .iter()
+        .take(2)
+        .min_by_key(|sample| sample.timestamp_ns.abs_diff(ts))
+        .map(|sample| sample.value)
+}
+
+fn format_readout(value: f64, unit: Option<&str>) -> String {
+    match unit {
+        Some("fraction") => format!("{:.2}%", value * 100.),
+        Some(unit) if !unit.is_empty() => format!("{} {unit}", format_counter_value(value)),
+        _ => format_counter_value(value),
+    }
+}
+
 fn format_counter_value(value: f64) -> String {
     let abs = value.abs();
     if abs >= 1_000_000.0 {
@@ -295,5 +312,52 @@ fn format_counter_value(value: f64) -> String {
         format!("{value:.0}")
     } else {
         format!("{value:.2}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use insights_model::CounterSample;
+
+    #[test]
+    fn linked_cursor_distinguishes_an_empty_margin_from_an_idle_readout() {
+        let counter = CounterTrack::new(
+            "JVM user CPU".into(),
+            Some("fraction".into()),
+            vec![
+                CounterSample {
+                    timestamp_ns: 0,
+                    value: 0.25,
+                },
+                CounterSample {
+                    timestamp_ns: 3,
+                    value: 0.75,
+                },
+                CounterSample {
+                    timestamp_ns: 99,
+                    value: 0.05,
+                },
+            ],
+        );
+        let mut view = TimelineViewport::new(0, 100, 20.);
+        view.set_limits(Some((-50, 150)));
+        view.reset();
+        let lod = query_counter_lod(&counter, 0, 100, 10);
+        assert_eq!(lod.buckets.len(), 2);
+        assert_eq!(counter_readout(&counter, &lod, view), Some(0.75));
+        for (x, expected) in [
+            (4., None),
+            (5., Some(0.25)),
+            (5.3, Some(0.75)),
+            (14.9, Some(0.05)),
+            (15., None),
+            (18., None),
+        ] {
+            view.set_crosshair(Some(x));
+            assert_eq!(counter_readout(&counter, &lod, view), expected, "x = {x}");
+        }
+        assert_eq!(format_readout(0.0578, counter.unit.as_deref()), "5.78%");
+        assert_eq!(format_readout(57., Some("MHz")), "57 MHz");
     }
 }
