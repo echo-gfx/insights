@@ -65,6 +65,7 @@ nix develop --no-write-lock-file
 - [Engine Integration and RenderDoc Event Queries](docs/capture.md) — 自研引擎 Chrome Trace JSON 扩展约定与无头 `insights replay` 查询
 - [Validation and Reproduction](docs/validation.md) — 自动化测试、公开抓包对照基准与平台验收边界
 - [Product Scope and Boundaries](docs/PLAN.md) — 项目定位与接入验收标准
+- [参与开发](CONTRIBUTING.md) — 开发环境、[项目架构](docs/architecture.md)、本地验证和 [Agent 协作流程](AGENTS.md)
 
 ## 许可证
 

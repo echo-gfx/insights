@@ -44,6 +44,7 @@
             packages = with pkgs; [
               rustToolchain
               git
+              python3
               pkg-config
               fontconfig
               freetype

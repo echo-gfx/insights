@@ -4,6 +4,48 @@
 
 The verification steps below were run on Linux / WSL using Cargo (and the optional Nix dev shell). Checked-in synthetic fixtures validate UI behavior, CLI output, and statistical definitions; public third-party traces and real vendor tools have separate scripts and explicit hardware boundaries.
 
+## Local verification
+
+See [development setup](../CONTRIBUTING.md#development-environment) for prerequisites.
+Run [verify.py](../scripts/verify.py) from the repository root with Python 3.10+.
+It uses the standard library and the active Rust toolchain.
+
+```sh
+python3 scripts/verify.py --dry-run
+python3 scripts/verify.py
+python3 scripts/verify.py --base main
+python3 scripts/verify.py gui
+python3 scripts/verify.py full
+```
+
+The default `auto` mode compares branch commits against the merge base with
+local `main`, falling back to `origin/main`. It also includes staged, unstaged
+and non-ignored untracked paths. A rename checks both locations. Multiple areas
+combine their checks. `full` includes all other suites. Use `--base REF` for a
+different branch or commit, or `--base HEAD` for local edits only. An empty
+diff runs no checks. In a shallow checkout without a usable base, select a
+suite directly. Explicit suites need no branch history.
+
+| Suite | Selected for | Checks |
+| --- | --- | --- |
+| `infra` | Markdown, documentation images and verification scripts | Local doc links, skill metadata and verification tests in temporary Git repositories. No Rust build. |
+| `cli` | CLI and report assets | Locale tests and headless CLI tests |
+| `gui` | Desktop crate and themes | GUI with all features and locale tests on nightly |
+| `data` | Fixtures, ingest, query, Tracy and RGP | Tests for all four crates and the headless CLI |
+| `replay` | RenderDoc crate, replay checker and event location script | RDC and tools tests, headless build and driver-free replay protocol |
+| `full` | Shared model, tools, Cargo manifests and lockfiles, CI, environment and unrecognized paths | Infrastructure, Clippy, workspace tests with all features, separate headless tests and replay check |
+
+Locale changes select both `cli` and `gui`. The ingest RDC adapter selects
+`data` and `replay`. Every Rust suite checks workspace formatting. The runner
+prints the affected paths and commands. If a check fails, it stops and exits nonzero.
+`--dry-run` only previews the selection. The replay executable placeholder is
+resolved from Cargo's build output during execution.
+
+CI runs `infra` in addition to its existing [Rust and dependency checks](../.github/workflows/ci.yml).
+Local `full` uses `cargo test`. It does not switch toolchains, run the Windows
+matrix, fetch public recordings, install viewers, launch a real replay or run
+performance benchmarks. Cargo may fetch missing locked dependencies.
+
 ## Tutorial fixtures, UI, and i18n
 
 ```sh

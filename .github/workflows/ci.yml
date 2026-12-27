@@ -52,6 +52,8 @@ jobs:
       RUSTFLAGS: -C link-arg=-fuse-ld=mold -C debuginfo=line-tables-only
     steps:
       - uses: actions/checkout@v7
+      - name: Check contributor docs, skills and verification routing
+        run: python3 scripts/verify.py infra
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: clippy, rustfmt
