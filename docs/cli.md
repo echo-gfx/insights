@@ -42,13 +42,19 @@ Launch the desktop workbench (requires the default `gui` Cargo feature).
 
 ```sh
 insights gui [SOURCE] [--compare <HEAD>]
+insights gui SOURCE --add-source <FILE>... [--offset-ns <SIGNED_NS>...]
 ```
 
 - `SOURCE` — Optional trace file, manifest, or capture directory to open.
 - `--compare <HEAD>` — Optional second recording to open directly in Compare view alongside `SOURCE`.
+- `--add-source <FILE>` — Add another timeline from the same run to the primary timeline. Repeat the flag for each file or manifest. Requires `SOURCE` and conflicts with `--compare`.
+- `--offset-ns <SIGNED_NS>` — Place the start of the corresponding added recording this many nanoseconds from the primary start. Positive values move it later and negative values move it earlier. Supply one flag per added source in the same order, or omit all offsets to use [clock metadata or uncalibrated starts](guide.md#multiple-recordings-from-one-run). An explicit zero sets a manual alignment.
 
 ```sh
 insights gui fixtures/pacing.manifest.json
+insights gui engine.tracy --add-source profile.jfr
+insights gui fixtures/tutorial/base.json --add-source fixtures/tutorial/runtime.jfr.json --offset-ns 0
+insights gui engine.tracy --add-source profile.jfr --add-source system.pftrace --offset-ns -2000000 --offset-ns 350000
 insights gui fixtures/tutorial/base.json --compare fixtures/tutorial/head.json
 ```
 
@@ -121,7 +127,7 @@ insights doctor [--download-trace-processor [--all-users]] [--clear-cache] [--fo
 | --- | --- |
 | `--download-trace-processor` | Install or repair the current user's Perfetto suite, including `trace_processor_shell` (Apache-2.0). The CLI and desktop share the same verified installation. |
 | `--all-users` | Use with `--download-trace-processor` to install for everyone on this computer. Windows requests administrator approval. Linux uses `pkexec` or accepts the command from a root shell. |
-| `--clear-cache` | Clear cached decode and replay artifacts (`perfetto`, `nsys`, `utrace`, `pix`, `pix-timing`, `tracy`, `ngfx`, `etl`, `rdc`) without removing downloaded tool binaries. |
+| `--clear-cache` | Clear cached decode and replay artifacts (`perfetto`, `nsys`, `utrace`, `pix`, `pix-timing`, `tracy`, `jfr`, `ngfx`, `etl`, `rdc`) without removing downloaded tool binaries. |
 
 ```sh
 insights doctor
@@ -228,6 +234,7 @@ All executable overrides require an **absolute path** to an existing executable 
 | `INSIGHTS_NGFX` | Nsight Graphics | Opens `.ngfx-capture`, `.ngfx-gputrace`, `.ngfx-bincap` |
 | `INSIGHTS_PIX` | PIX on Windows | Opens `.wpix`, `.pix3` (Windows only) |
 | `INSIGHTS_UNREAL` | Unreal Insights | Opens `.utrace` captures |
+| `INSIGHTS_JMC` | JDK Mission Control | Opens `.jfr` captures |
 
 ### Replay, exporters, and storage
 
@@ -237,6 +244,9 @@ All executable overrides require an **absolute path** to an existing executable 
 | `INSIGHTS_RDC_CACHE_DIR` | Override the `.rdc` replay cache directory (default: `$XDG_CACHE_HOME/echo-insights/rdc`, `%LOCALAPPDATA%\echo-insights\rdc`, or `$HOME/.cache/echo-insights/rdc`) |
 | `INSIGHTS_RDC_REPLAY_TIMEOUT_SECS` | Replay subprocess timeout in seconds (positive integer; default: `120`) |
 | `INSIGHTS_TRACY_EXPORT` | Path to `tracy-csvexport` (fallback for `.tracy` versions outside native support) |
+| `INSIGHTS_JFR` | Absolute path to the JDK `jfr` CLI for `.jfr` timeline export |
+| `JAVA_HOME` | Absolute JDK directory. Echo checks its `bin` directory for `jfr` after `PATH` |
+| `INSIGHTS_JFR_CACHE_DIR` | Override the cached JFR JSON export directory |
 | `INSIGHTS_TRACE_PROCESSOR` | Path to Google's official `trace_processor_shell` (Perfetto SQL decoder) |
 | `INSIGHTS_AUTO_DOWNLOAD_TRACE_PROCESSOR` | Set to `1` / `true` to auto-download SHA-256 verified `trace_processor_shell` in non-interactive CLI runs |
 | `INSIGHTS_PIXTOOL` | Path to `pixtool` (Windows PIX GPU Capture CSV export) |

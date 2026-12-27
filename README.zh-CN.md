@@ -20,6 +20,12 @@ insights gui fixtures/tutorial/base.json --compare fixtures/tutorial/head.json
 
 打开后，点击下方「回归分析」中的 **GBuffer** 行。两条时间线会自动按各自代表调用的起点对齐，右侧检查器会显示两次录制各调用 3 次，单次平均耗时从 **9 ms 降至 5 ms**。完整操作请参考[图文入门教程](docs/getting-started.zh-CN.md)，涵盖周期性卡顿分析、复制调试上下文、导出离线报告以及关联真实的 RenderDoc 抓包。
 
+排查**同一次运行**的慢帧时，先打开帧时间线，按 `Ctrl+Alt+O` 添加其他录制。可以先试试[免装 JDK 的示例](docs/getting-started.zh-CN.md#查看同一帧内的-jfr-事件)，点选第 **71** 帧，查看 6 ms 的 GC 暂停、采样堆栈和与本帧重叠 3 ms 的线程停驻。
+
+```sh
+insights gui fixtures/tutorial/base.json --add-source fixtures/tutorial/runtime.jfr.json --offset-ns 0
+```
+
 *Linux 上使用 Nix？* 可先进入仓库提供的可复现[开发环境](flake.nix)，再执行上述 Cargo 命令：
 
 ```sh
@@ -35,6 +41,8 @@ nix develop --no-write-lock-file
 | 手头的数据 | 推荐起步方式 |
 | --- | --- |
 | PresentMon、MangoHud 或引擎导出的帧日志 | 运行 `insights analyze PATH --fps 60 --lang zh-CN`，定位超预算帧并对照正常帧查看计数器变化。 |
+| 同一次运行的 Tracy 和 JFR | 运行 `insights gui engine.tracy --add-source profile.jfr`。若显示「未校准」，先[对齐两边的同一时刻](docs/getting-started.zh-CN.md#查看同一帧内的-jfr-事件)，再选中慢帧。 |
+| JVM 应用的 JFR 录制 | 确保 JDK `jfr` 命令可用后运行 `insights gui PATH`，在时间线上查看 GC、等待、锁、I/O、CPU 负载计数器和采样堆栈。 |
 | Perfetto、Chrome Trace、Tracy、RGP 或 SQLite 时间线 | 运行 `insights gui PATH`，用 `Ctrl+F` 搜索并点选时间片，按 `Ctrl+Shift+C` 复制调试上下文。 |
 | 时间线与原厂抓包（`.rdc`、`.rgp`、`.tracy` 等） | 在工作台中打开所在目录并点击「保存清单」，将抓包绑定到目标帧或 Pass；唯一匹配时按 `Ctrl+Enter` 直接拉起查看器。 |
 | 修改前后的两份录制 | 运行 `insights compare BASE HEAD --domain gpu --lang zh-CN`，或加 `--format html -o comparison.html` 导出离线报告。 |
@@ -52,7 +60,7 @@ nix develop --no-write-lock-file
   ```sh
   cargo build --locked -p insights-cli --no-default-features
   ```
-- **内置读取器：** 支持 Perfetto（官方 `trace_processor_shell` + SQLite 缓存）、Chrome Trace、CSV/JSON 帧日志与计时导出、Windows PresentMon `.etl`（`PresentMon` CLI 自动转换 + 缓存）、Tracy（0.11.0–0.15.1 原生读取 + `tracy-csvexport` 透明回退）、AMD RGP 队列计时、Nsight Systems（SQLite 及 `nsys` 自动转换 `.nsys-rep`）、可选 Nsight Graphics `.ngfx-gputrace`（子进程隔离 `ngfx-trace`）、Unreal `.utrace`（`UnrealInsights` 自动导出）、PIX Timing/GPU 抓包（子进程隔离的 `PixStorage.dll` / `pixtool`）以及 RenderDoc `.rdc`（支持本机重放与磁盘缓存，无重放环境时降级为文件头和缩略图）。编译原生读取器需要 C/C++20 工具链；已验证的 Linux / Windows 构建配置见 [CI 工作流](.github/workflows/ci.yml)。
+- **内置读取器：** 支持 Perfetto（官方 `trace_processor_shell` + SQLite 缓存）、Chrome Trace、CSV/JSON 帧日志与计时导出、JFR（JDK `jfr print --json` 导出 + 缓存）、Windows PresentMon `.etl`（`PresentMon` CLI 自动转换 + 缓存）、Tracy（0.11.0–0.15.1 原生读取 + `tracy-csvexport` 透明回退）、AMD RGP 队列计时、Nsight Systems（SQLite 及 `nsys` 自动转换 `.nsys-rep`）、可选 Nsight Graphics `.ngfx-gputrace`（子进程隔离 `ngfx-trace`）、Unreal `.utrace`（`UnrealInsights` 自动导出）、PIX Timing/GPU 抓包（子进程隔离的 `PixStorage.dll` / `pixtool`）以及 RenderDoc `.rdc`（支持本机重放与磁盘缓存，无重放环境时降级为文件头和缩略图）。JFR 执行采样和分配采样按点事件显示，GC、等待、锁和 I/O 事件按录制区间显示。编译原生读取器需要 C/C++20 工具链；已验证的 Linux / Windows 构建配置见 [CI 工作流](.github/workflows/ci.yml)。
 
 ## 文档导航
 

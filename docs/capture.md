@@ -47,6 +47,47 @@ Echo reads standard Chrome Trace Event JSON (plain `.json` or gzip-compressed `.
 
 Place your emitted trace in the same directory as any native captures (`.rdc`, `.rgp`, etc.) and run `insights bundle DIR --primary trace.json` to generate a workspace manifest.
 
+## Calibrating Tracy and JFR from the same run
+
+If your engine can timestamp a frame boundary in both clock domains, record the Unix time in nanoseconds close to the Tracy frame mark. Subtract the frame's **local start in Echo** from the Unix timestamp. The result estimates the Unix time of Tracy's local zero. Take several readings across the run and check how much the offsets vary, especially near the slow frame. Include clock resolution, the delay between the two readings and any drift when estimating uncertainty.
+
+Use one manifest per primary timeline. The following values come from [a local test run](validation.md#tracy-and-jfr-on-one-time-axis). Replace the run identifier, origin and uncertainties with your own measurements.
+
+`engine.manifest.json`
+
+```json
+{
+  "schema_version": 1,
+  "name": "Engine",
+  "metadata": {
+    "run_id": "live-jni",
+    "clock_id": "unix_realtime",
+    "clock_origin_ns": 1798381718940105908,
+    "clock_error_ns": 250000
+  },
+  "assets": [{"kind": "tracy", "path": "engine.tracy", "primary": true}]
+}
+```
+
+`runtime.manifest.json`
+
+```json
+{
+  "schema_version": 1,
+  "name": "JVM",
+  "metadata": {"run_id": "live-jni", "clock_error_ns": 250000},
+  "assets": [{"kind": "jfr", "path": "runtime.jfr", "primary": true}]
+}
+```
+
+The [JFR importer](tools.md#jdk-flight-recorder) takes `clock_id` and `clock_origin_ns` from the earliest imported timestamp on the Unix clock. The wall-clock time when the recording was started can differ from that timestamp. Conflicting manifest values cause an import error.
+
+```sh
+insights gui engine.manifest.json --add-source runtime.manifest.json
+```
+
+Check the **Clock ±…** badge before drawing conclusions. Echo applies a constant offset only when both run and clock identifiers agree and the combined uncertainty is at most 1 ms. If you cannot bound the uncertainty, leave the field unset and use [manual alignment](guide.md#check-the-clocks). A clock step during the run can invalidate a constant offset. Check another known instant near the frame of interest.
+
 ## Querying RenderDoc captures from the CLI
 
 Inspect the full action tree or query a single action ID in a trusted `.rdc` file without opening the GUI:

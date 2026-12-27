@@ -7,6 +7,7 @@ Start with the evidence you need, then choose the matching input format and view
 | Role | First question to answer | Shortest path |
 | --- | --- | --- |
 | Game developer | Where are the hitches, periodic spikes, or pacing drops? | PresentMon, MangoHud, or engine CSV → `insights analyze` → standalone HTML report |
+| JVM game developer | Which waits, GC pauses or stacks overlap the slow frame? | Open the frame trace and [add JFR on the same axis](guide.md#multiple-recordings-from-one-run) |
 | Rendering developer | Did a specific pass get slower, or did its call count grow? | Perfetto, Chrome Trace, Tracy, or `.rdc` replay → Compare → bind frame/pass → RenderDoc, PIX, Nsight, or RGP |
 | Engine developer | How do we disambiguate identically named passes across timelines and captures? | [Chrome Trace JSON extension](capture.md) → stable frame IDs, queues, pass IDs → bind call → share manifest |
 
@@ -26,6 +27,8 @@ The [external tools settings](guide.md#language-preferences-and-external-tool-pa
 | Nsight Graphics | — | — | NVIDIA downloads and optional `ngfx-trace` path |
 | PIX | — | — | Windows winget or Microsoft downloads for PIX and `pixtool` |
 | Unreal Insights | — | — | Unreal Engine installation or manual executable path |
+| JDK Flight Recorder CLI | — | — | Use the `jfr` executable from the JDK to import binary recordings. |
+| JDK Mission Control | — | — | Choose the separate `jmc` executable to open the original recording. |
 
 ## Opening native viewers
 
@@ -40,6 +43,7 @@ Bind a linked capture to a frame or pass in the Inspector, then select that item
 | `.ngfx-capture`, `.ngfx-gputrace`, `.ngfx-bincap` | Nsight Graphics | `INSIGHTS_NGFX` |
 | `.wpix`, `.pix3` | PIX (Windows only) | `INSIGHTS_PIX` |
 | `.utrace` | Unreal Insights | `INSIGHTS_UNREAL` |
+| `.jfr` | JDK Mission Control | `INSIGHTS_JMC` |
 
 Run `insights doctor` to inspect detection results. Override paths in **Settings → External tools** or via the environment variables above (environment variables take precedence). Detection only confirms that an executable exists at that path.
 
@@ -61,7 +65,37 @@ Run `insights doctor` to inspect detection results. Override paths in **Settings
 | **[PIX on Windows](https://devblogs.microsoft.com/pix/querying-the-pix-timing-capture-file-format/)** | Read-only Timing Capture SQLite reader, subprocess-isolated `PixStorage.dll` (`INSIGHTS_PIX_STORAGE`) with cache, transparent GPU Capture conversion via `pixtool` + cache, and PIX viewer bridge | Targets D3D12 on Windows. Native vendor DLLs run inside a child subprocess for crash isolation; GPU Captures fall back to viewer-only when `pixtool` is unavailable. |
 | **AMD RGP** | Vendored `libamdrdf` reader for validated PAL RDF chunks (`AsicInfo`, `ApiInfo`, `ClockCalibration`, `QueueInfo`, `QueueEvent`, `StringTable`, `UserMarkerHist`) and selected legacy RADV captures, plus RGP viewer bridge | Command-buffer-granularity timings enriched with PAL user debug markers when present. Events lacking exact timestamps remain hints; shader-level SQTT inspection stays in RGP. |
 | **Unreal Insights** | Imports Timing Events CSV (`TimerName`, `StartTime`, `Duration`, `ThreadName`); transparent `.utrace` export via headless `UnrealInsights` + cache | Falls back to viewer-only when `UnrealInsights` (`INSIGHTS_UNREAL`) is not installed. |
+| **[JDK Flight Recorder](#jdk-flight-recorder)** | Imports `.jfr` using the JDK `jfr` exporter and a local JSON cache. Reads `.jfr.json` and `.jfr.json.gz` directly. | Preserves Unix-realtime origin. Uses separate tracks for point samples. Frame boundaries come from a companion timeline. |
 | **Nsight Graphics** | Recognizes `.ngfx-bincap`, `.ngfx-gputrace`, and `.ngfx-capture`, launches the viewer, and copies debug context; optional subprocess-isolated `.ngfx-gputrace` timeline decoding via `ngfx-trace` (`INSIGHTS_NGFX_TRACE`) + cache | Falls back cleanly to viewer-only when `ngfx-trace` is not installed; automated GUI event selection is not verified on NVIDIA hardware. |
+
+## JDK Flight Recorder
+
+For a binary `.jfr`, Echo runs the JDK's `jfr print --json --stack-depth 8 --events …` command. Echo looks for `jfr` on `PATH`, then in `JAVA_HOME/bin` when `JAVA_HOME` is absolute. To choose a specific JDK, set `INSIGHTS_JFR` to the executable or select it in **Settings → External tools**. Run `insights doctor` to check which executable Echo found.
+
+Echo streams the export to disk and parses one event at a time. Successfully decoded exports are cached under `jfr` in the decode cache, configurable with `INSIGHTS_JFR_CACHE_DIR`. Allow space for the expanded JSON. See [CLI storage options](cli.md#replay-exporters-and-storage) for timeouts and cache paths.
+
+When the exporter is missing, click **Configure JFR import** in the Inspector to choose the JDK's `jfr` executable. Return to the timeline and click **Retry JFR import**. The separate viewer action opens the raw file in JDK Mission Control (`INSIGHTS_JMC`). For a machine without a JDK, export elsewhere and open the resulting `.jfr.json` file or its gzipped `.jfr.json.gz` equivalent.
+
+```sh
+jfr print --json --stack-depth 8 profile.jfr > profile.jfr.json
+insights gui engine.tracy --add-source profile.jfr.json
+```
+
+The reader accepts the official `recording.events` envelope and selects these events when present in the recording.
+
+| JFR events (all under `jdk.`) | Timeline representation |
+| --- | --- |
+| `GarbageCollection`, `GCPhasePause` | Collection cycles and individual pauses, with GC ID, cause, total and longest pause when available. A pause can lie inside a cycle. |
+| `ThreadPark`, `ThreadSleep`, `JavaMonitorEnter`, `JavaMonitorWait` | Intervals with available thread and class details. The Inspector shows the requested sleep or timeout separately from elapsed time. It includes the previous monitor owner or the notifying thread when recorded. |
+| `SocketRead`, `SocketWrite`, `FileRead`, `FileWrite` | I/O intervals with available byte counts and paths. |
+| `ExecutionSample`, `NativeMethodSample`, `ObjectAllocationSample` | CPU and allocation points with available stacks. Counts describe observed samples. The allocation weight stays in the event annotations. |
+| `CPULoad` | JVM user CPU, JVM system CPU and total machine CPU. The timeline displays percentages and the CLI reports the original fractions. |
+
+A recording with only CPU load data opens with the counters expanded. If the export contains none of the supported events, check the recording settings and any event filter used during export. The other sources in the workspace remain open.
+
+Thread labels use the Java name and ID when present, with OS values as a fallback. Use the separate **OS thread ID** field to check a thread against a native recording. `insights analyze` distinguishes parking, sleeping, monitor entry and monitor wait in `scheduling.waits_ns`. These totals can include waits on multiple threads at the same time.
+
+The local origin is the earliest retained timestamp. The import preserves that origin in `clock_origin_ns` and sets `clock_id` to `unix_realtime`. A raw JFR file alone supplies neither a shared run ID nor a measured clock error. Follow [the alignment guide](guide.md#check-the-clocks) before using event overlap as evidence. Use the original file in JDK Mission Control for events outside this set.
 
 ## Integrating other engines and tools
 

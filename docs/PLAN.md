@@ -7,7 +7,7 @@ Echo Insights is a local graphics debugging workbench for rendering and engine d
 ## Core debugging workflow
 
 1. **Detect:** Spot frame-pacing spikes or slow runs in a frame log or timeline and pick a worst frame in the Inspector.
-2. **Isolate:** Trace the call across timeline tracks, call tree, submission flows, and GPU queues. Echo presents objective evidence and leaves root-cause judgment to the developer.
+2. **Isolate** the frame across timeline tracks, the call tree, submission flows and GPU queues. [Add recordings from the same run](guide.md#multiple-recordings-from-one-run) to check JVM pauses, waits and sampled stacks within the frame. Echo shows the available evidence and leaves root-cause judgment to the developer.
 3. **Inspect:** Jump from the active selection into the linked native capture—navigating directly to a verified EID when available, or handing off the file along with frame, queue, and marker context.
 4. **Verify:** Compare Base and Head recordings side by side, keeping selection, viewport, linked files, and EIDs independent on each side.
 5. **Share:** Hand off findings as a local workspace manifest or a standalone offline HTML report.
@@ -18,7 +18,7 @@ Echo Insights is a local graphics debugging workbench for rendering and engine d
 | --- | --- |
 | **IR & Query** | Compact slice representation, on-demand aggregation, range selection, frame-pacing statistics, and domain/path regression diffs. |
 | **Ingest & Association** | Primary timeline ingestion, manifest attachment tracking, run-identity and clock validation, and ambiguous-candidate reporting. |
-| **Desktop & Tool Bridge** | Shared debug context across Timeline and Compare views; external tools organized by role (viewers, collectors, exporters). |
+| **Desktop & Tool Bridge** | Timeline and Compare share clock translation, navigation, search and debug context. Timeline clips the selection to each recording independently. Compare computes Base/Head differences over matching windows. External tools are grouped by role. |
 | **CLI** | Single-recording analysis, before/after comparison, manifest bundling/binding, RenderDoc event queries, and standalone HTML/Markdown/JSON output. |
 
 **Explicitly outside Echo Insights:**

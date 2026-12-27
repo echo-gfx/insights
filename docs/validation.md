@@ -20,6 +20,46 @@ cargo test --locked -p insights-gui --all-features
   cargo bench --locked -p insights-query --bench timeline
   ```
 
+## Tracy and JFR on one time axis
+
+The [tutorial](getting-started.md#inspect-the-same-frame-in-jfr) uses a synthetic JFR export and requires no JDK. These checks run from the repository root.
+
+```sh
+cargo test --locked -p insights-ingest tracy_and_jfr
+cargo test --locked -p insights-ingest jfr
+cargo test --locked -p insights-query --lib window::tests
+cargo test --locked -p insights-gui --all-features source_tests
+insights gui fixtures/tutorial/base.json --add-source fixtures/tutorial/runtime.jfr.json --offset-ns 0
+```
+
+Select **#71**. Its 18–38 ms window contains a 6 ms GC pause within a 9 ms collection, an execution sample at 19 ms and 3 ms of an 8 ms park. The tests check clipping, zero-duration samples, raw stack copying, clock metadata, signed offsets, reference lines, source removal, cancellation, retry and independent Compare state. A separate query test checks boundary warnings against every integer clock shift in small test windows. The manifest test writes a compressed Tracy file with the vendored Tracy writer and pairs it with a JSON export using known clock origins.
+
+### Live capture check on Linux
+
+A separate Java test loop emitted 50 Tracy frames and native zones through JNI while JDK 25 recorded the same process. A localhost Tracy v0.15.1 client and the vendored worker produced a binary `.tracy` file. The loop deliberately inserted sleeps in frames 5 and 42 and a timed park in frame 20. JDK `RecordingFile` independently supplied the exact wait times for comparison with the desktop import.
+
+For each frame, we subtracted its Tracy start from a nearby `CLOCK_REALTIME` reading. Taking the middle offset left a maximum residual of 567 ns across the 50 readings. Both [test manifests](capture.md#calibrating-tracy-and-jfr-from-the-same-run) declared 250 µs of uncertainty. The desktop displayed **+284.188699 ms** for the start of the JFR timeline with **±500 µs** combined uncertainty. Each wait fell within its intended Tracy frame.
+
+| Frame 20 observation | Result |
+| --- | --- |
+| Tracy frame duration | 76.730277 ms |
+| Tracy `WaitForWork` zone | 72.224207 ms |
+| JFR `ThreadPark` | 408.221944–480.320162 ms on the shared axis, lasting 72.098218 ms for a requested 72 ms |
+| JFR execution samples | 4 of 4 at `FrameBridge.buildDraws`. Filtering a `buildDraws` search reduced 188 hits across the recording to these 4 in frame 20. |
+| JFR caller search | Clicking `FrameBridge.draw` in the sampled stack found 5 events in the frame. The 4 samples and the timed park shared this caller. |
+
+**Boundary check.** JDK `RecordingFile` placed one sample 7.314 µs after the start of frame 20 and a second 152.071 µs after its end. At ±500 µs, the Inspector reported one sample that could leave and one that could enter. The 72.098218 ms park remained in the frame throughout that uncertainty range.
+
+Opening the two raw files and manually aligning the start of Tracy's enclosing `WaitForWork` zone with JFR's `ThreadPark` moved JFR to **+284.083035 ms**. The two starts were 105.664 µs apart on the measured clock. This approximate alignment gave **3** in-frame samples instead of **4**, as confirmed against the original JFR timestamps. Use a shared timestamped marker when precise boundary attribution matters.
+
+![Tracy frame 20 and the JFR park on the same clock, with the event's local time, shared time and stack](images/tracy-jfr-frame.png)
+
+This exercise verifies alignment on a controlled workload. Clock uncertainty depends on the recording setup. The live recordings and JNI test harness are local test artifacts. Production game captures, Windows and launching JDK Mission Control remain unverified.
+
+In a separate lock contention test, JDKs 17, 21 and 25 recorded a render thread entering a monitor and waiting for a notification. With each matching JDK, `insights analyze` reported the same totals for monitor entry, monitor wait and sleep as `RecordingFile`, to the nanosecond. The corresponding raw and JSON imports gave identical JSON analyses. The JDK 25 Inspector showed the previous owner `Worker/41` for the 40.265 ms entry and the notifier `Submit/42` for the 30.515 ms wait.
+
+In an isolated desktop configuration, importing without `jfr` left a viewer entry and a retry action. Setting the exporter path and retrying restored the tracks and removed the warning. A separate 73,400,695-byte export with 29,862 point samples and a trailing CPU counter verified that the importer reads past the 64 MiB subprocess capture limit. A second open reused the cached export.
+
 ## Public captures
 
 Build the headless CLI (or full binary), download and hash-verify the 6 public trace samples, and run the ignored public-trace test suite:
