@@ -57,6 +57,15 @@ fn mount(cx: &mut TestAppContext, compare: bool) -> (Entity<Workspace>, VisualTe
     )
 }
 
+fn choose_menu_item(cx: &mut VisualTestContext, id: &'static str, index: usize) {
+    use gpui_kit::test::TestWindowExt;
+    cx.update(|window, cx| window.click(id, cx));
+    cx.run_until_parked();
+    cx.update(|window, _| assert!(window.find("popup-menu").visible()));
+    cx.simulate_keystrokes(&format!("{}enter", "down ".repeat(index + 1)));
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
 fn title_bar_and_rail_stay_aligned_with_search_and_long_filenames(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
@@ -316,15 +325,10 @@ fn commands_and_settings_leave_slice_search_intact(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn session_menu_can_return_to_the_loaded_pair_without_reloading(cx: &mut TestAppContext) {
-    use gpui_kit::test::TestWindowExt;
     let (ws, mut cx) = mount(cx, true);
     let before = ws.read_with(&cx, |ws, _| (ws.pair.anchors, ws.load_generation));
     cx.simulate_keystrokes("ctrl-1");
-    cx.update(|window, cx| window.click("session-menu", cx));
-    cx.run_until_parked();
-    cx.update(|window, _| assert!(window.find("popup-menu").visible()));
-    cx.simulate_keystrokes("down enter");
-    cx.run_until_parked();
+    choose_menu_item(&mut cx, "session-menu", 0);
     ws.read_with(&cx, |ws, _| {
         assert_eq!(ws.page, AppPage::Compare);
         assert_eq!((ws.pair.anchors, ws.load_generation), before);
@@ -378,6 +382,46 @@ fn language_switch_keeps_recordings_and_english_command_search(cx: &mut TestAppC
         ws.read_with(&cx, |ws, _| ws.prefs.language),
         Language::English
     );
+}
+
+#[gpui_kit::test]
+fn duration_legend_fits_both_workspaces(cx: &mut TestAppContext) {
+    use crate::theme::TimelineColoring;
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, true);
+    choose_menu_item(&mut cx, "timeline-coloring", 1);
+    assert_eq!(
+        ws.read_with(&cx, |ws, _| ws.prefs.timeline_coloring),
+        TimelineColoring::Duration
+    );
+    for page in ["ctrl-2", "ctrl-1"] {
+        cx.simulate_keystrokes(page);
+        for width in [720., 879., 880., 1080., 1280., 1440., 1920.] {
+            cx.simulate_resize(size(px(width), px(600.)));
+            cx.run_until_parked();
+            cx.update(|window, _| {
+                let coloring = window.find("timeline-coloring").bounds();
+                assert!(coloring.left() > window.find("search-center").bounds().right());
+                assert!(coloring.right() <= window.find("toggle-bottom-drawer").bounds().left());
+            });
+        }
+    }
+    choose_menu_item(&mut cx, "timeline-coloring", 0);
+    assert_eq!(
+        ws.read_with(&cx, |ws, _| ws.prefs.timeline_coloring),
+        TimelineColoring::Name
+    );
+}
+
+#[gpui_kit::test]
+fn appearance_applies_each_color_scale(cx: &mut TestAppContext) {
+    use crate::theme::ColorScale;
+    let (ws, mut cx) = mount(cx, false);
+    cx.simulate_keystrokes("ctrl-,");
+    for (index, scale) in ColorScale::ALL.into_iter().enumerate().rev() {
+        choose_menu_item(&mut cx, "pref-color-scale", index);
+        assert_eq!(ws.read_with(&cx, |ws, _| ws.prefs.color_scale), scale);
+    }
 }
 
 #[gpui_kit::test]
@@ -1132,6 +1176,7 @@ fn toolbar_controls_stop_mouse_down_propagation_for_windows_titlebar(cx: &mut Te
         "toggle-sidebar",
         "session-menu",
         "commands",
+        "timeline-coloring",
         "toggle-bottom-drawer",
         "toggle-inspector",
     ] {
@@ -1146,7 +1191,7 @@ fn toolbar_controls_stop_mouse_down_propagation_for_windows_titlebar(cx: &mut Te
     // Empty drag space between search-center and right panel toggles remains draggable.
     let empty_pos = cx.update(|window, _| {
         let search = window.find("search-center").bounds();
-        let right = window.find("toggle-bottom-drawer").bounds();
+        let right = window.find("timeline-coloring").bounds();
         gpui_kit::point((search.right() + right.left()) / 2., search.center().y)
     });
     assert!(

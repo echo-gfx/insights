@@ -18,6 +18,7 @@ insights-i18n.workspace = true
 insights-ingest.workspace = true
 insights-model.workspace = true
 insights-query.workspace = true
+colorous = "1"
 rfd = "0.17"
 rustc-hash.workspace = true
 serde.workspace = true

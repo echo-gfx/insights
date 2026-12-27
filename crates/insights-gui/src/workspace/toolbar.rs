@@ -140,6 +140,7 @@ impl Workspace {
                     .items_center()
                     .gap_0p5()
                     .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .child(self.coloring_menu(layout.compact, cx))
                     .child(
                         panel_button(
                             "toggle-bottom-drawer",
@@ -207,6 +208,77 @@ impl Workspace {
                             .child(right),
                     ),
             )
+    }
+
+    fn coloring_menu(&self, compact: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+        use crate::theme::TimelineColoring;
+        use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+
+        let ws = cx.weak_entity();
+        let mode = self.prefs.timeline_coloring;
+        let scale = self.prefs.color_scale;
+        let label = t!("ui.timeline.coloring");
+        let button = style::button("timeline-coloring")
+            .ghost()
+            .h(TITLE_BUTTON)
+            .px_1p5()
+            .dropdown_caret(true);
+        let icon = Icon::new(IconName::Palette).size_4();
+        let (button, hint) = if mode == TimelineColoring::Duration {
+            let budget_ns = self.prefs.frame_budget_ns();
+            let limit_ns = budget_ns as f64 * 2.;
+            let limit = crate::session::format_duration(limit_ns, self.prefs.time_unit);
+            let hint = format!(
+                "{label} · {} · {} · 0 – {limit}",
+                t!("ui.timeline.by_duration"),
+                scale.label()
+            );
+            let button = if compact {
+                button.child(icon)
+            } else {
+                button.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(style::DETAIL)
+                        .child("0")
+                        .child(style::scale_preview(48, move |t| {
+                            scale.duration(t as f64 * limit_ns, budget_ns).fill
+                        }))
+                        .child(limit),
+                )
+            };
+            (button, hint)
+        } else {
+            (
+                button.child(icon),
+                format!("{label} · {}", t!("ui.timeline.by_name")),
+            )
+        };
+        button
+            .accessibility_label(hint.clone())
+            .tooltip(hint)
+            .dropdown_menu(move |mut menu, _, _| {
+                for (value, title) in [
+                    (TimelineColoring::Name, t!("ui.timeline.by_name")),
+                    (TimelineColoring::Duration, t!("ui.timeline.by_duration")),
+                ] {
+                    let ws = ws.clone();
+                    menu = menu.item(PopupMenuItem::new(title).checked(value == mode).on_click(
+                        move |_, window, cx| {
+                            let _ = ws.update(cx, |ws, cx| {
+                                ws.update_preferences(
+                                    |prefs| prefs.timeline_coloring = value,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        },
+                    ));
+                }
+                menu
+            })
     }
 
     fn search_center(

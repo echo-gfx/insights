@@ -37,12 +37,33 @@ impl TimeUnit {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ColorScale {
+    #[default]
+    Viridis,
+    Cividis,
+    Inferno,
+    Magma,
+    Plasma,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TimelineColoring {
+    #[default]
+    Name,
+    Duration,
+}
+
 /// Persisted UI preferences stored in `$XDG_CONFIG_HOME/echo-insights/settings.json`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct UserPreferences {
     pub theme: String,
     pub language: Language,
+    pub color_scale: ColorScale,
+    pub timeline_coloring: TimelineColoring,
     pub target_fps: u32,
     pub time_unit: TimeUnit,
     pub default_inspector_open: bool,
@@ -56,6 +77,8 @@ impl Default for UserPreferences {
         Self {
             theme: "dark".to_owned(),
             language: Language::System,
+            color_scale: ColorScale::default(),
+            timeline_coloring: TimelineColoring::default(),
             target_fps: 60,
             time_unit: TimeUnit::Auto,
             default_inspector_open: true,
@@ -161,6 +184,8 @@ mod tests {
         assert!(prefs.default_bottom_open);
         assert!(prefs.wheel_zoom);
         assert_eq!(prefs.frame_budget_ns(), 16_666_667);
+        assert_eq!(prefs.color_scale, ColorScale::Viridis);
+        assert_eq!(prefs.timeline_coloring, TimelineColoring::Name);
     }
 
     #[test]
@@ -202,6 +227,20 @@ mod tests {
         }
         .normalized();
         assert_eq!(prefs.target_fps, 60);
+    }
+
+    #[test]
+    fn color_preferences_round_trip() {
+        let prefs = UserPreferences {
+            color_scale: ColorScale::Cividis,
+            timeline_coloring: TimelineColoring::Duration,
+            ..UserPreferences::default()
+        };
+        let saved = serde_json::to_string(&prefs).unwrap();
+        assert_eq!(
+            serde_json::from_str::<UserPreferences>(&saved).unwrap(),
+            prefs
+        );
     }
 
     #[test]

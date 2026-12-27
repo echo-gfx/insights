@@ -501,12 +501,12 @@ impl Workspace {
             }
     }
 
-    pub(crate) fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let light = cx.theme().is_dark();
-        self.update_preferences(|prefs| prefs.set_light(light), cx);
+        self.update_preferences(|prefs| prefs.set_light(light), window, cx);
     }
 
-    pub(crate) fn refresh_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn refresh_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::apply_language(self.prefs.language);
         self.search_input.update(cx, |input, cx| {
             input.set_placeholder(t!("ui.workspace.search_slices"), window, cx)
@@ -519,13 +519,23 @@ impl Workspace {
         cx.refresh_windows();
     }
 
+    fn persist_preferences(&self) {
+        if !cfg!(test)
+            && let Err(error) = save_preferences(&self.prefs)
+        {
+            eprintln!("failed to save preferences: {error:#}");
+        }
+    }
+
     /// Updates persisted preferences, applies theme changes immediately, and repaints panels.
     pub(crate) fn update_preferences(
         &mut self,
         mutate: impl FnOnce(&mut UserPreferences),
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let was_light = self.prefs.is_light();
+        let old_language = self.prefs.language;
         let defaults = (
             self.prefs.default_inspector_open,
             self.prefs.default_bottom_open,
@@ -533,11 +543,7 @@ impl Workspace {
         mutate(&mut self.prefs);
         self.update_panel_defaults(defaults, cx);
         self.prefs = self.prefs.clone().normalized();
-        if !cfg!(test)
-            && let Err(error) = save_preferences(&self.prefs)
-        {
-            eprintln!("failed to save preferences: {error:#}");
-        }
+        self.persist_preferences();
         let now_light = self.prefs.is_light();
         if now_light != was_light || cx.theme().is_dark() == now_light {
             Theme::change(
@@ -546,9 +552,12 @@ impl Workspace {
                 } else {
                     ThemeMode::Dark
                 },
-                None,
+                Some(window),
                 cx,
             );
+        }
+        if self.prefs.language != old_language {
+            self.refresh_language(window, cx);
         }
         self.panels.notify_all(cx);
         self.notify_compare(cx);
@@ -742,7 +751,9 @@ impl Render for Workspace {
                 cx.listener(|this, _: &EscapeDismiss, window, cx| this.escape_dismiss(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
-            .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| this.toggle_theme(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleTheme, window, cx| this.toggle_theme(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &GoWorkspace, window, cx| {
                 this.navigate(AppPage::Workspace, window, cx)
             }))

@@ -23,7 +23,7 @@ use insights_query::{
 use crate::{
     palette::{domain_ink, status_ink},
     session::{format_count, format_duration},
-    theme::TimeUnit,
+    theme::{ColorScale, TimeUnit},
 };
 
 #[derive(Clone)]
@@ -131,6 +131,7 @@ pub(super) struct Markers {
     pub highlighted: Option<usize>,
     pub sort: Vec<(SharedString, ColumnSort)>,
     scale: f64,
+    pub color_scale: ColorScale,
 }
 
 impl Markers {
@@ -150,6 +151,7 @@ impl Markers {
             highlighted: None,
             widths: Default::default(),
             scale: 1.,
+            color_scale: ColorScale::default(),
         }
     }
 
@@ -488,12 +490,15 @@ impl TableDelegate for Markers {
                 )
             })
             .when(key == "share", |s| {
+                let sample = self.color_scale.sample(ratio as f32);
                 s.child(
                     div().w(px(44.)).h(px(5.)).bg(theme.muted).child(
                         div()
                             .w(px(44. * ratio as f32))
                             .h_full()
-                            .bg(domain_ink(theme, domain)),
+                            .bg(sample.fill)
+                            .border_b_1()
+                            .border_color(sample.stroke(theme.is_dark())),
                     ),
                 )
             });

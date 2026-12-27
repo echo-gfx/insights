@@ -110,6 +110,33 @@ pub(crate) fn button(id: impl Into<ElementId>) -> Button {
         .rounded(BUTTON_RADIUS)
 }
 
+pub(crate) fn scale_preview(width: usize, color_at: impl Fn(f32) -> Hsla + 'static) -> Div {
+    use gpui_kit::{bounds, canvas, fill, point, size};
+
+    div()
+        .w(px(width as f32))
+        .h(px(8.))
+        .flex_shrink_0()
+        .rounded(px(2.))
+        .overflow_hidden()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |area, _, window, _| {
+                    for x in 0..width {
+                        let color = color_at(x as f32 / (width - 1) as f32);
+                        let origin = point(area.origin.x + px(x as f32), area.origin.y);
+                        window.paint_quad(fill(
+                            bounds(origin, size(px(1.), area.size.height)),
+                            color,
+                        ));
+                    }
+                },
+            )
+            .size_full(),
+        )
+}
+
 pub(crate) fn floating<S: Styled>(surface: S, theme: &Theme) -> S {
     surface
         .bg(theme.popover)
