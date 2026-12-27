@@ -277,11 +277,10 @@ pub fn replay_with_options(
         return Err(RunError::Cancelled.into());
     }
     let fingerprint = fingerprint_path(path)?;
-    let cacheable = options.event.is_none() && options.include_timings;
+    let cacheable = options.use_cache && options.event.is_none() && options.include_timings;
     let key = cacheable.then(|| cache::cache_key(path, &fingerprint, options.include_counters));
 
-    if options.use_cache
-        && let Some(ref k) = key
+    if let Some(ref k) = key
         && let Some(cached) = cache::load(k)
     {
         return Ok((cached, fingerprint));

@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use insights_model::{StringId, TraceSession, Track, TrackDomain};
+use insights_model::{DepthLane, StringId, TraceSession, Track, TrackDomain};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -243,30 +243,36 @@ fn accumulate_track(
         })
         .collect();
 
+    // Both passes use the same parent relation. Keep the linear scan for timed lanes.
+    let parents_for = |depth: usize| {
+        let lane = &track.lanes[depth];
+        let mut cursor = 0;
+        ranges[depth].clone().map(move |index| {
+            let parent_depth = depth.checked_sub(1)?;
+            let range = &ranges[parent_depth];
+            if let Some(&parent) = lane.parent_indices.get(index) {
+                return range.contains(&parent).then(|| parent - range.start);
+            }
+            let parents = &track.lanes[parent_depth].slices[range.clone()];
+            let child = &lane.slices[index];
+            while cursor < parents.len()
+                && DepthLane::parent_precedes_child(&parents[cursor], child)
+            {
+                cursor += 1;
+            }
+            (cursor < parents.len() && DepthLane::contains_child(&parents[cursor], child))
+                .then_some(cursor)
+        })
+    };
+
     // Bottom-up pass: accumulate clipped child durations into enclosing parent slices.
     for depth in (1..lane_count).rev() {
-        let parent_range = &ranges[depth - 1];
-        let child_range = &ranges[depth];
-        if parent_range.is_empty() || child_range.is_empty() {
-            continue;
-        }
-        let parents = &track.lanes[depth - 1].slices[parent_range.clone()];
-        let children = &track.lanes[depth].slices[child_range.clone()];
-        let parent_child_times = &mut child_times[depth - 1];
-        let mut parent_idx = 0;
-        for child in children {
-            let child_end = child.end_ns();
-            while parent_idx < parents.len()
-                && insights_model::DepthLane::parent_precedes_child(&parents[parent_idx], child)
-            {
-                parent_idx += 1;
-            }
-            if parent_idx < parents.len()
-                && insights_model::DepthLane::contains_child(&parents[parent_idx], child)
-            {
-                let (cs, ce) = clipped_span(child.start_ns, child_end);
-                let dur = ce.saturating_sub(cs);
-                parent_child_times[parent_idx] = parent_child_times[parent_idx].saturating_add(dur);
+        let children = &track.lanes[depth].slices[ranges[depth].clone()];
+        for (child, parent) in children.iter().zip(parents_for(depth)) {
+            if let Some(index) = parent {
+                let (cs, ce) = clipped_span(child.start_ns, child.end_ns());
+                let total = &mut child_times[depth - 1][index];
+                *total = total.saturating_add(ce.saturating_sub(cs));
             }
         }
     }
@@ -284,42 +290,17 @@ fn accumulate_track(
         };
         let depth_child_times = &child_times[depth];
 
-        if depth == 0 {
-            for (index, slice) in slices.iter().enumerate() {
-                let node_id = trie.root_child(domain, slice.name_id);
-                let (s, e) = clipped_span(slice.start_ns, slice.end_ns());
-                let dur = e.saturating_sub(s);
-                let child_time = depth_child_times.get(index).copied().unwrap_or(0);
-                trie.record(node_id, dur, child_time);
-                if need_nodes {
-                    current_nodes.push(node_id);
-                }
-            }
-        } else {
-            let parent_range = &ranges[depth - 1];
-            let parents = &track.lanes[depth - 1].slices[parent_range.clone()];
-            let mut parent_idx = 0;
-            for (index, slice) in slices.iter().enumerate() {
-                let slice_end = slice.end_ns();
-                while parent_idx < parents.len()
-                    && insights_model::DepthLane::parent_precedes_child(&parents[parent_idx], slice)
-                {
-                    parent_idx += 1;
-                }
-                let node_id = if parent_idx < parents.len()
-                    && insights_model::DepthLane::contains_child(&parents[parent_idx], slice)
-                {
-                    trie.child(parent_nodes[parent_idx], domain, slice.name_id)
-                } else {
-                    trie.root_child(domain, slice.name_id)
-                };
-                let (s, e) = clipped_span(slice.start_ns, slice_end);
-                let dur = e.saturating_sub(s);
-                let child_time = depth_child_times.get(index).copied().unwrap_or(0);
-                trie.record(node_id, dur, child_time);
-                if need_nodes {
-                    current_nodes.push(node_id);
-                }
+        for (index, (slice, parent)) in slices.iter().zip(parents_for(depth)).enumerate() {
+            let node_id = match parent {
+                Some(p) => trie.child(parent_nodes[p], domain, slice.name_id),
+                None => trie.root_child(domain, slice.name_id),
+            };
+            let (s, e) = clipped_span(slice.start_ns, slice.end_ns());
+            let dur = e.saturating_sub(s);
+            let child_time = depth_child_times.get(index).copied().unwrap_or(0);
+            trie.record(node_id, dur, child_time);
+            if need_nodes {
+                current_nodes.push(node_id);
             }
         }
         parent_nodes = current_nodes;

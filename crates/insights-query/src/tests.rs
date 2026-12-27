@@ -516,6 +516,57 @@ fn queries_visible_and_slice_flows_and_summarizes_bottom_up() {
 }
 
 #[test]
+fn untimed_replay_keeps_identical_draws_under_their_own_pass() {
+    use insights_ingest::{binding::DebugContext, rdc};
+
+    let action = |event, parent, name: &str| rdc::ReplayAction {
+        event,
+        parent,
+        name: name.into(),
+        flags: String::new(),
+        category: String::new(),
+        draw_index_count: 0,
+        instances: 0,
+        dispatch: None,
+        gpu_ns: None,
+        counters: if parent.is_some() {
+            [("Primitives".into(), 2.0)].into()
+        } else {
+            Default::default()
+        },
+    };
+    let capture = rdc::ReplayCapture {
+        schema_version: rdc::REPLAY_SCHEMA_VERSION,
+        api: None,
+        gpu: None,
+        driver: None,
+        resolution: None,
+        timing_available: false,
+        counters: vec![],
+        actions: vec![
+            action(1, None, "Shadow"),
+            action(2, Some(1), "Draw"),
+            action(3, None, "Lighting"),
+            action(4, Some(3), "Draw"),
+        ],
+    };
+    let session = rdc::to_trace_session(&capture, &rdc::RdcMetadata::default());
+    assert_eq!(session.end_ns, 0);
+    assert_eq!(analysis::analyze(&session, 1, 0, 1).counters[0].count, 2);
+    let summaries = summarize_markers(&session);
+    for (index, pass) in ["Shadow", "Lighting"].into_iter().enumerate() {
+        let path = [pass.to_owned(), "Draw".to_owned()];
+        let draw = summaries.iter().find(|m| m.path == path).unwrap();
+        assert_eq!(draw.stats.call_count, 1);
+        let hit =
+            comparison::representative(&session, TrackDomain::Gpu, &path, None, None).unwrap();
+        assert_eq!(hit.slice_index, index);
+        let ctx = DebugContext::new(&session, Some((0, 1, index)), None);
+        assert_eq!(ctx.location.marker_path, path);
+    }
+}
+
+#[test]
 fn zero_duration_hierarchy_bubbles_recursive_bottom_up_and_finite_counters() {
     // 1. Untimed 0 ns hierarchy (e.g. RenderDoc without GPU timing):
     //    summarize_markers and representative must preserve Pass -> Draw ancestry.
