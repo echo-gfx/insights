@@ -1,4 +1,4 @@
-use super::{Instance, Package, PathState, archive, packages, platform, release::Release};
+use super::{Instance, Package, PathState, archive, packages, platform};
 use crate::{ToolKind, canonical_path, is_executable, process::CancelToken};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -127,19 +127,20 @@ impl Drop for InstallStage {
 }
 
 #[derive(Serialize, Deserialize)]
+struct FileRecord {
+    size: u64,
+    modified: SystemTime,
+    sha256: String,
+    executable: bool,
+}
+
+#[derive(Serialize, Deserialize)]
 struct Receipt {
     package: String,
     version: String,
-    source: String,
-    sha256: String,
-    files: BTreeMap<PathBuf, u64>,
-    #[serde(default)]
+    files: BTreeMap<PathBuf, FileRecord>,
     links: BTreeMap<PathBuf, PathBuf>,
-    #[serde(default)]
     directories: BTreeSet<PathBuf>,
-    #[serde(default)]
-    fingerprints: BTreeMap<PathBuf, (SystemTime, String)>,
-    executables: BTreeMap<PathBuf, (SystemTime, String)>,
 }
 
 fn inventory(
@@ -170,47 +171,48 @@ impl Receipt {
     fn write(
         package: Package,
         dir: &Path,
-        release: Release,
+        version: String,
         cancel: &CancelToken,
     ) -> io::Result<()> {
         let mut files = BTreeMap::new();
         let mut links = BTreeMap::new();
         let mut directories = BTreeSet::new();
         inventory(dir, dir, &mut files, &mut links, &mut directories)?;
-        let fingerprints = files
-            .keys()
-            .map(|path| {
-                let file = dir.join(path);
-                Ok((
-                    path.clone(),
-                    (file.metadata()?.modified()?, digest(&file, cancel)?),
-                ))
-            })
-            .collect::<io::Result<BTreeMap<_, _>>>()?;
-        let mut executables = BTreeMap::new();
-        for (_, name) in package.files() {
+        let executable_paths = package
+            .files()
+            .map(|(_, name)| PathBuf::from(name))
+            .collect::<BTreeSet<_>>();
+        for name in executable_paths.iter() {
             let path = dir.join(name);
             if !is_executable(&path) || path.is_symlink() || path.metadata()?.len() == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("Missing or invalid {name}"),
+                    format!("Missing or invalid {}", name.display()),
                 ));
             }
-            executables.insert(
-                PathBuf::from(name),
-                (path.metadata()?.modified()?, digest(&path, cancel)?),
-            );
         }
+        let files = files
+            .into_iter()
+            .map(|(path, size)| {
+                let full_path = dir.join(&path);
+                let metadata = full_path.metadata()?;
+                Ok((
+                    path.clone(),
+                    FileRecord {
+                        size,
+                        modified: metadata.modified()?,
+                        sha256: digest(&full_path, cancel)?,
+                        executable: executable_paths.contains(&path),
+                    },
+                ))
+            })
+            .collect::<io::Result<BTreeMap<_, _>>>()?;
         let receipt = Self {
             package: package.folder.into(),
-            version: release.version,
-            source: release.url,
-            sha256: release.sha256,
+            version,
             files,
             links,
             directories,
-            fingerprints,
-            executables,
         };
         serde_json::to_writer(File::create_new(dir.join(RECEIPT))?, &receipt)?;
         Ok(())
@@ -220,31 +222,9 @@ impl Receipt {
         if !dir.is_symlink()
             && !dir.join(RECEIPT).is_symlink()
             && let Ok(bytes) = fs::read(dir.join(RECEIPT))
-            && let Ok(mut receipt) = serde_json::from_slice::<Self>(&bytes)
+            && let Ok(receipt) = serde_json::from_slice::<Self>(&bytes)
             && receipt.package == package.folder
         {
-            // Receipts written before link metadata was added stored symlinks
-            // in `files`. Recover their ownership from the current directory
-            // so existing AMD installations remain manageable after upgrade.
-            let legacy_links = receipt
-                .files
-                .keys()
-                .filter_map(|path| {
-                    let full = dir.join(path);
-                    full.symlink_metadata()
-                        .is_ok_and(|meta| meta.file_type().is_symlink())
-                        .then(|| {
-                            fs::read_link(full)
-                                .ok()
-                                .map(|target| (path.clone(), target))
-                        })
-                        .flatten()
-                })
-                .collect::<Vec<_>>();
-            for (path, target) in legacy_links {
-                receipt.files.remove(&path);
-                receipt.links.insert(path, target);
-            }
             return Ok(receipt);
         }
         Err(io::Error::other(format!(
@@ -254,64 +234,34 @@ impl Receipt {
     }
 
     fn healthy(&self, package: Package, dir: &Path) -> bool {
-        if !self.files.iter().all(|(path, &len)| {
-            dir.join(path)
-                .symlink_metadata()
-                .is_ok_and(|meta| meta.file_type().is_file() && meta.len() == len)
-        }) {
-            return false;
-        }
-        if !self.links.iter().all(|(path, target)| {
+        self.files.iter().all(|(path, record)| {
+            let file = dir.join(path);
+            let Ok(metadata) = file.symlink_metadata() else {
+                return false;
+            };
+            metadata.file_type().is_file()
+                && metadata.len() == record.size
+                && (!record.executable || is_executable(&file))
+                && (metadata.modified().ok() == Some(record.modified)
+                    || digest(&file, &CancelToken::new())
+                        .is_ok_and(|actual| actual == record.sha256))
+        }) && self.links.iter().all(|(path, target)| {
             let path = dir.join(path);
             path.symlink_metadata()
                 .is_ok_and(|meta| meta.file_type().is_symlink())
                 && fs::read_link(path).is_ok_and(|actual| actual == *target)
-        }) {
-            return false;
-        }
-        if !self.directories.is_empty()
-            && !self.directories.iter().all(|path| {
-                dir.join(path)
-                    .symlink_metadata()
-                    .is_ok_and(|meta| meta.file_type().is_dir())
-            })
-        {
-            return false;
-        }
-        if !self
-            .fingerprints
-            .iter()
-            .all(|(path, (modified, expected))| {
-                let file = dir.join(path);
-                let Ok(meta) = file.metadata() else {
-                    return false;
-                };
-                meta.modified().ok() == Some(*modified)
-                    || digest(&file, &CancelToken::new()).is_ok_and(|actual| actual == *expected)
-            })
-        {
-            return false;
-        }
-        package.files().all(|(_, name)| {
-            let path = dir.join(name);
-            let Some((time, sha256)) = self.executables.get(Path::new(name)) else {
-                return false;
-            };
-            let Ok(meta) = path.symlink_metadata() else {
-                return false;
-            };
-            // Ordinary discovery is metadata-only. Recheck the digest if a
-            // binary has been modified since installation.
-            meta.is_file()
-                && is_executable(&path)
-                && self.files.contains_key(Path::new(name))
-                && (meta.modified().ok() == Some(*time)
-                    || digest(&path, &CancelToken::new()).is_ok_and(|hash| hash == *sha256))
+        }) && self.directories.iter().all(|path| {
+            dir.join(path)
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.file_type().is_dir())
+        }) && package.files().all(|(_, name)| {
+            self.files
+                .get(Path::new(name))
+                .is_some_and(|record| record.executable)
         })
     }
 
-    fn check_owned(package: Package, dir: &Path) -> io::Result<()> {
-        let receipt = Self::load(package, dir)?;
+    fn unmanaged_path(&self, dir: &Path) -> io::Result<Option<PathBuf>> {
         let mut files = BTreeMap::new();
         let mut links = BTreeMap::new();
         let mut directories = BTreeSet::new();
@@ -319,21 +269,25 @@ impl Receipt {
         if let Some(extra) = files
             .keys()
             .chain(links.keys())
-            .find(|p| !receipt.files.contains_key(*p) && !receipt.links.contains_key(*p))
+            .find(|path| !self.files.contains_key(*path) && !self.links.contains_key(*path))
         {
-            return Err(io::Error::other(format!(
-                "Unmanaged file: {}",
-                dir.join(extra).display()
-            )));
+            return Ok(Some(dir.join(extra)));
         }
-        if !receipt.directories.is_empty()
-            && let Some(extra) = directories
-                .iter()
-                .find(|path| !receipt.directories.contains(*path))
+        if let Some(extra) = directories
+            .iter()
+            .find(|path| !self.directories.contains(*path))
         {
+            return Ok(Some(dir.join(extra)));
+        }
+        Ok(None)
+    }
+
+    fn check_owned(package: Package, dir: &Path) -> io::Result<()> {
+        let receipt = Self::load(package, dir)?;
+        if let Some(path) = receipt.unmanaged_path(dir)? {
             return Err(io::Error::other(format!(
-                "Unmanaged directory: {}",
-                dir.join(extra).display()
+                "Unmanaged content: {}",
+                path.display()
             )));
         }
         Ok(())
@@ -465,10 +419,8 @@ impl Package {
     fn apply_local(self, scope: Scope, action: Action, cancel: &CancelToken) -> io::Result<()> {
         let root = scope.root()?;
         let _lock = lock(&root, self.folder)?;
-        cleanup_staging(&root, self)?;
         let dest = root.join(self.folder);
         let backup = root.join(format!(".{}.previous", self.folder));
-        recover(self, &dest, &backup)?;
         match action {
             Action::Terminal(enable) => {
                 if enable && !self.instance(scope).is_some_and(|i| i.healthy) {
@@ -476,8 +428,13 @@ impl Package {
                 }
                 platform::set_path(self, scope, enable)
             }
-            Action::Uninstall => uninstall(self, &root, || platform::set_path(self, scope, false)),
+            Action::Uninstall => {
+                recover(self, &dest, &backup)?;
+                uninstall(self, &root, || platform::set_path(self, scope, false))
+            }
             Action::Install => {
+                cleanup_staging(&root, self)?;
+                recover(self, &dest, &backup)?;
                 if dest.try_exists()? {
                     Receipt::check_owned(self, &dest)?;
                 }
@@ -487,7 +444,7 @@ impl Package {
                 release.download(&file, cancel)?;
                 let stage = stage_root.path().join("content");
                 archive::unpack(self, &release, &file, &stage, cancel)?;
-                Receipt::write(self, &stage, release, cancel)?;
+                Receipt::write(self, &stage, release.version, cancel)?;
                 check_cancel(cancel)?;
                 replace(self, &stage, &dest, &backup)
             }
@@ -537,19 +494,33 @@ fn recover(package: Package, dest: &Path, backup: &Path) -> io::Result<()> {
                 ))
             })?;
             if dest_receipt.healthy(package, dest) {
-                Receipt::check_owned(package, dest)?;
+                if let Some(path) = dest_receipt.unmanaged_path(dest)? {
+                    return Err(io::Error::other(format!(
+                        "Unmanaged content: {}",
+                        path.display()
+                    )));
+                }
                 fs::remove_dir_all(backup)?;
             } else {
+                let preserve_destination = dest_receipt.unmanaged_path(dest)?.is_some();
                 let quarantine = tempfile::Builder::new()
                     .prefix(&format!(".{}-recovery-", package.folder))
                     .tempdir_in(dest.parent().unwrap())?;
                 let quarantined = quarantine.path().join(package.folder);
                 fs::rename(dest, &quarantined)?;
                 if let Err(error) = fs::rename(backup, dest) {
-                    let _ = fs::rename(&quarantined, dest);
+                    if let Err(rollback) = fs::rename(&quarantined, dest) {
+                        let saved = quarantine.keep();
+                        return Err(io::Error::other(format!(
+                            "{error}. Preserve {}: {rollback}",
+                            saved.join(package.folder).display()
+                        )));
+                    }
                     return Err(error);
                 }
-                let _ = quarantine.keep();
+                if preserve_destination {
+                    let _ = quarantine.keep();
+                }
             }
         } else {
             fs::rename(backup, dest)?;
@@ -671,7 +642,10 @@ pub fn run_worker(args: impl Iterator<Item = OsString>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ToolKind::Tracy, downloads::package_for};
+    use crate::{
+        ToolKind::Tracy,
+        downloads::{package_for, release::Release},
+    };
 
     fn release() -> Release {
         Release {
@@ -758,7 +732,7 @@ mod tests {
         fs::write(dest.join("runtime"), "library")?;
         let mut info = release();
         info.version = version.into();
-        Receipt::write(package, dest, info, &CancelToken::new())
+        Receipt::write(package, dest, info.version, &CancelToken::new())
     }
 
     #[test]
@@ -810,25 +784,30 @@ mod tests {
         stage_suite(package, &dir, "v1")?;
         fs::remove_file(dir.join(RECEIPT))?;
         std::os::unix::fs::symlink("runtime", dir.join("runtime-link"))?;
-        Receipt::write(package, &dir, release(), &CancelToken::new())?;
+        Receipt::write(package, &dir, release().version, &CancelToken::new())?;
         let receipt = Receipt::load(package, &dir)?;
         assert!(receipt.healthy(package, &dir));
-        let receipt_path = dir.join(RECEIPT);
-        let mut legacy: serde_json::Value = serde_json::from_reader(File::open(&receipt_path)?)?;
-        legacy["files"]["runtime-link"] =
-            serde_json::json!(fs::metadata(dir.join("runtime"))?.len());
-        legacy["links"] = serde_json::json!({});
-        fs::write(&receipt_path, serde_json::to_vec(&legacy)?)?;
-        let migrated = Receipt::load(package, &dir)?;
-        assert!(migrated.healthy(package, &dir));
+        let executable = receipt
+            .files
+            .get(Path::new(package.file(Tracy).unwrap()))
+            .unwrap();
+        assert!(executable.executable);
+        assert_eq!(
+            executable.size,
+            fs::metadata(dir.join(package.file(Tracy).unwrap()))?.len()
+        );
+        assert_eq!(
+            receipt.links.get(Path::new("runtime-link")),
+            Some(&PathBuf::from("runtime"))
+        );
         fs::remove_file(dir.join("runtime-link"))?;
         std::os::unix::fs::symlink("other-runtime", dir.join("runtime-link"))?;
-        assert!(!migrated.healthy(package, &dir));
+        assert!(!receipt.healthy(package, &dir));
         Ok(())
     }
 
     #[test]
-    fn recovery_quarantines_an_unhealthy_destination() -> io::Result<()> {
+    fn recovery_discards_an_unhealthy_destination_without_user_content() -> io::Result<()> {
         let package = package_for(Tracy).unwrap();
         let temp = tempfile::tempdir()?;
         let root = temp.path();
@@ -839,12 +818,44 @@ mod tests {
         fs::remove_file(dest.join("runtime"))?;
         recover(package, &dest, &backup)?;
         assert_eq!(Receipt::load(package, &dest)?.version, "v1");
-        assert!(root.read_dir()?.flatten().any(|entry| {
+        assert!(!root.read_dir()?.flatten().any(|entry| {
             entry
                 .file_name()
                 .to_string_lossy()
                 .starts_with(".tracy-recovery-")
         }));
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_preserves_unmanaged_content_from_an_unhealthy_destination() -> io::Result<()> {
+        let package = package_for(Tracy).unwrap();
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let dest = root.join(package.folder);
+        let backup = root.join(format!(".{}.previous", package.folder));
+        stage_suite(package, &dest, "broken")?;
+        stage_suite(package, &backup, "v1")?;
+        fs::remove_file(dest.join("runtime"))?;
+        fs::write(dest.join("user-notes.txt"), "keep me")?;
+
+        recover(package, &dest, &backup)?;
+
+        assert_eq!(Receipt::load(package, &dest)?.version, "v1");
+        let recovery = root
+            .read_dir()?
+            .flatten()
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".tracy-recovery-")
+            })
+            .ok_or_else(|| io::Error::other("Missing preserved recovery directory"))?;
+        assert_eq!(
+            fs::read(recovery.path().join(package.folder).join("user-notes.txt"))?,
+            b"keep me"
+        );
         Ok(())
     }
 
@@ -863,7 +874,7 @@ mod tests {
         fs::create_dir(&stage)?;
         let first = package.file(Tracy).unwrap();
         fs::copy(dest.join(first), stage.join(first))?;
-        assert!(Receipt::write(package, &stage, release(), &cancel).is_err());
+        assert!(Receipt::write(package, &stage, release().version, &cancel).is_err());
         assert!(!stage.join(RECEIPT).exists());
 
         // Fail the second rename after the original directory was moved.
