@@ -211,6 +211,49 @@ fn chrome_trace_diagnostics_bindings_and_offline_report() {
             "linked.rdc",
             "--frame",
             "3",
+            "--domain",
+            "all",
+            "--marker",
+            "Frame",
+        ],
+        0,
+    );
+    assert_eq!(
+        json_cmd(d, &["links", "."], 0)[0]["binding"]["domain"],
+        "cpu"
+    );
+    let before = fs::read(d.join("insights.manifest.json")).unwrap();
+    for domain in ["gpu", "all"] {
+        let out = invoke(
+            d,
+            &[
+                "bind",
+                "insights.manifest.json",
+                "linked.rdc",
+                "--frame",
+                "3",
+                "--marker",
+                "CommandBuffer",
+                "--marker",
+                "Draw",
+                "--event",
+                "90",
+                "--domain",
+                domain,
+            ],
+            1,
+        );
+        assert!(String::from_utf8_lossy(&out.stderr).contains("exact marker path"));
+        assert_eq!(fs::read(d.join("insights.manifest.json")).unwrap(), before);
+    }
+    invoke(
+        d,
+        &[
+            "bind",
+            "insights.manifest.json",
+            "linked.rdc",
+            "--frame",
+            "3",
             "--marker",
             "Draw",
             "--event",

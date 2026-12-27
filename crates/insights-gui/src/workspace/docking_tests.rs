@@ -664,6 +664,7 @@ fn open_capture_reveals_unbound_and_ambiguous_files_without_guessing(cx: &mut Te
             ws.focus_debug_frame(None, (frame.start_ns, frame.end_ns), cx);
             ws.base.linked_assets = Arc::new(vec![LinkedAsset {
                 path: "first.rdc".into(),
+                columns: Default::default(),
                 kind: ManifestAssetKind::RenderDoc,
                 rdc_metadata: Some(Default::default()),
                 label: None,
@@ -729,6 +730,7 @@ fn debug_context_tracks_the_selected_side_and_does_not_move_viewports(cx: &mut T
                     std::sync::Arc::new(vec![Some(resolve(&slot.session, &binding))]);
                 slot.linked_assets = std::sync::Arc::new(vec![LinkedAsset {
                     path: format!("capture-{i}.rdc").into(),
+                    columns: Default::default(),
                     kind: ManifestAssetKind::RenderDoc,
                     rdc_metadata: Some(Default::default()),
                     label: None,
@@ -1129,6 +1131,7 @@ fn primary_rdc_slice_exposes_direct_eid_without_manual_binding(cx: &mut TestAppC
                 session: std::sync::Arc::new(session),
                 primary: Some(LinkedAsset {
                     path: "direct.rdc".into(),
+                    columns: Default::default(),
                     kind: ManifestAssetKind::RenderDoc,
                     rdc_metadata: Some(meta),
                     label: None,
@@ -1295,4 +1298,24 @@ fn active_load_cancel_button_cancels_token_and_preserves_session(cx: &mut TestAp
         assert_eq!(ws.base.session.frames.len(), initial_frames);
         assert_eq!(ws.status_message.as_deref(), Some(t!("ui.load.cancelled")));
     });
+}
+
+#[gpui_kit::test]
+fn saved_folder_keeps_the_open_primary(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::write(d.join("frames.csv"), "FrameId,FrameTimeMs\n77,13\n").unwrap();
+    let (ws, mut cx) = mount(cx, false);
+    cx.update(|_, cx| ws.update(cx, |ws, cx| ws.load_path(d.to_owned(), false, cx)));
+    cx.run_until_parked();
+    std::fs::write(
+        d.join("later.json"),
+        r#"[{"ph":"X","name":"Frame","ts":0,"dur":20}]"#,
+    )
+    .unwrap();
+    cx.update(|_, cx| ws.update(cx, |ws, cx| ws.save_capture_directory(None, cx)));
+    assert_eq!(
+        insights_ingest::open(d).unwrap().primary.path,
+        d.join("frames.csv")
+    );
 }

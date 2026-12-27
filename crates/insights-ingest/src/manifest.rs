@@ -187,6 +187,7 @@ impl ManifestAssetKind {
 pub struct LinkedAsset {
     pub kind: ManifestAssetKind,
     pub path: PathBuf,
+    pub columns: Columns,
     pub label: Option<String>,
     pub rdc_metadata: Option<RdcMetadata>,
     pub binding: Option<Binding>,
@@ -317,6 +318,7 @@ pub(crate) fn assemble_with(
     let original = LinkedAsset {
         kind: primary.kind,
         path: trace_path.clone(),
+        columns: primary.columns.clone(),
         label: primary.label.clone(),
         rdc_metadata: (primary.kind == ManifestAssetKind::RenderDoc)
             .then(|| scan_path(&trace_path))
@@ -345,6 +347,7 @@ pub(crate) fn assemble_with(
             LinkedAsset {
                 kind: asset.kind,
                 path: resolved,
+                columns: asset.columns.clone(),
                 label: asset.label.clone(),
                 binding: asset.binding.clone(),
                 rdc_metadata,
@@ -417,6 +420,7 @@ pub(crate) fn is_manifest_name(path: &Path) -> bool {
         return false;
     };
     let lower = file_name.to_ascii_lowercase();
+    let lower = lower.trim_end_matches(".gz");
     lower == MANIFEST_FILE_NAME
         || lower.ends_with(".manifest.json")
         || lower.ends_with(".insights.json")
@@ -486,13 +490,31 @@ pub fn save_binding(
     session: &TraceSession,
     binding: &Binding,
 ) -> anyhow::Result<Binding> {
+    save_binding_checked(file, asset, session, binding, None)
+}
+
+/// An editor can stay open while another window changes the same association.
+pub fn save_binding_checked(
+    file: &Path,
+    asset: &Path,
+    session: &TraceSession,
+    binding: &Binding,
+    loaded: Option<(&LinkedAsset, &LinkedAsset)>,
+) -> anyhow::Result<Binding> {
     anyhow::ensure!(
         !session.metadata.ambiguous_stream,
         "select one application stream before binding a frame or pass"
     );
     let original = fs::read(file)?;
-    let manifest: InsightsManifest = serde_json::from_slice(&original)?;
+    let gzip = original.starts_with(&[31, 139]);
+    let mut json: serde_json::Value = if gzip {
+        serde_json::from_reader(flate2::read::MultiGzDecoder::new(original.as_slice()))?
+    } else {
+        serde_json::from_slice(&original)?
+    };
+    let manifest = InsightsManifest::deserialize(&json)?;
     manifest.validate()?;
+    let primary = manifest.primary()?;
     let mut matching = manifest
         .assets
         .iter()
@@ -500,10 +522,21 @@ pub fn save_binding(
         .filter(|(_, a)| a.path == asset || manifest.resolve_asset_path(file, a) == asset);
     let (idx, linked) = matching.next().context("asset not found in manifest")?;
     anyhow::ensure!(
-        !std::ptr::eq(linked, manifest.primary()?),
+        !std::ptr::eq(linked, primary),
         "the primary trace cannot be bound to itself"
     );
     anyhow::ensure!(matching.next().is_none(), "ambiguous asset path");
+    if let Some((source, previous)) = loaded {
+        anyhow::ensure!(
+            manifest.resolve_asset_path(file, primary) == source.path
+                && primary.kind == source.kind
+                && primary.columns == source.columns
+                && linked.kind == previous.kind
+                && linked.columns == previous.columns
+                && linked.binding == previous.binding,
+            "recording or binding changed, reload the manifest before saving"
+        );
+    }
     if linked.kind == ManifestAssetKind::RenderDoc
         && let Some(eid) = binding.event_id
     {
@@ -512,23 +545,13 @@ pub fn save_binding(
             "RenderDoc event ID must be between 1 and 4294967295"
         );
     }
-    let mut json: serde_json::Value = serde_json::from_slice(&original)?;
     let mut updated = binding.clone();
     // Preserve the capture's provenance when re-binding. A new selection does not
     // make a diagnostic re-run part of the original recording.
     if let Some(run) = linked.binding.as_ref().and_then(|b| b.run_id.clone()) {
         updated.run_id = Some(run);
     }
-    let result = crate::binding::resolve(session, &updated);
-    anyhow::ensure!(
-        result.total == 1,
-        "binding must be unique: {}",
-        result.reason
-    );
-    anyhow::ensure!(
-        updated.event_id.is_none() || result.kind != crate::binding::MatchKind::Logical,
-        "cannot bind an event ID across recordings"
-    );
+    crate::binding::resolve(session, &updated).binding_target(&updated)?;
     let target = &mut json["assets"][idx]["binding"];
     let fields = serde_json::to_value(&updated)?;
     if let Some(object) = target.as_object_mut() {
@@ -541,7 +564,13 @@ pub fn save_binding(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut tmp = tempfile::NamedTempFile::new_in(folder)?;
-    serde_json::to_writer_pretty(&mut tmp, &json)?;
+    if gzip {
+        let mut encoder = flate2::write::GzEncoder::new(&mut tmp, flate2::Compression::default());
+        serde_json::to_writer_pretty(&mut encoder, &json)?;
+        encoder.finish()?;
+    } else {
+        serde_json::to_writer_pretty(&mut tmp, &json)?;
+    }
     anyhow::ensure!(
         fs::read(file)? == original,
         "manifest changed during update"
@@ -612,6 +641,59 @@ mod tests {
                 .len(),
             0
         );
+    }
+
+    #[test]
+    fn gzip_binding_preserves_edits_to_other_fields_and_rejects_stale_bindings() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("capture.manifest.json.gz");
+        fs::write(root.path().join("trace.csv"), "FrameTime\n10\n12\n").unwrap();
+        let write = |version| {
+            let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            serde_json::to_writer(
+                &mut out,
+                &serde_json::json!({
+                    "schema_version": 1, "name": "recording", "vendor": version,
+                    "assets": [{"kind":"csv","path":"trace.csv","primary":true},
+                               {"kind":"rdc","path":"sample.rdc"}]
+                }),
+            )
+            .unwrap();
+            fs::write(&file, out.finish().unwrap()).unwrap();
+        };
+        write(1);
+        let discovered = discover_directory(root.path(), None).unwrap();
+        assert_eq!(discovered.assets.len(), 1);
+        assert_eq!(discovered.assets[0].path, Path::new("trace.csv"));
+        let bundle = load_bundle(&file).unwrap();
+        let asset = &bundle.linked_assets[0];
+        let save = |id| {
+            save_binding_checked(
+                &file,
+                &asset.path,
+                &bundle.session,
+                &Binding {
+                    manual: true,
+                    frame_id: Some(id),
+                    ..Default::default()
+                },
+                Some((&bundle.primary, asset)),
+            )
+        };
+        let mut changed = load(&file).unwrap();
+        changed.assets[0].columns.process = Some("another process".into());
+        let edited = serde_json::to_vec(&changed).unwrap();
+        fs::write(&file, &edited).unwrap();
+        assert!(save(1).is_err());
+        assert_eq!(fs::read(&file).unwrap(), edited);
+        write(2);
+        save(1).unwrap();
+        assert!(save(0).is_err());
+        assert!(fs::read(&file).unwrap().starts_with(&[31, 139]));
+        let json: serde_json::Value =
+            serde_json::from_reader(crate::input(&file).unwrap()).unwrap();
+        assert_eq!(json["vendor"], 2);
+        assert_eq!(json["assets"][1]["binding"]["frame_id"], 1);
     }
 
     #[test]

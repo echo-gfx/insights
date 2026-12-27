@@ -379,7 +379,7 @@ fn run(command: Option<Command>) -> Result<()> {
             domain,
         } => {
             let bundle = manifest::load_bundle(&file)?;
-            let b = manifest::Binding {
+            let mut b = manifest::Binding {
                 manual: true,
                 run_id: bundle.session.metadata.run_id.clone(),
                 frame_id: Some(frame),
@@ -391,6 +391,9 @@ fn run(command: Option<Command>) -> Result<()> {
                 domain: domain.and_then(Domain::optional),
                 ..Default::default()
             };
+            if matches!(domain, Some(Domain::All)) {
+                b = insights_ingest::binding::bind_any_domain(&bundle.session, &b)?;
+            }
             manifest::save_binding(&file, &asset, &bundle.session, &b)?;
         }
         Command::Replay(args) => tools::replay(args)?,

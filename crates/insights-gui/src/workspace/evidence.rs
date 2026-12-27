@@ -9,7 +9,7 @@ use gpui_kit::{
 use insights_i18n::{t, tf, tr};
 use insights_ingest::{
     binding::{Candidate, DebugContext, Resolution, resolve},
-    manifest::{LinkedAsset, ManifestAssetKind, save_binding},
+    manifest::{LinkedAsset, ManifestAssetKind, save_binding_checked},
 };
 use insights_tools::{ToolAction, launch};
 
@@ -408,7 +408,17 @@ impl Workspace {
             ensure!(n > 0, t!("ui.evidence.expected_a_positive_renderdoc_event"));
             binding.event_id = Some(n as u64);
         }
-        let binding = save_binding(file, &asset.path, &slot.session, &binding)?;
+        let primary = slot
+            .primary
+            .as_ref()
+            .context(t!("ui.evidence.capture_changed"))?;
+        let binding = save_binding_checked(
+            file,
+            &asset.path,
+            &slot.session,
+            &binding,
+            Some((primary, asset)),
+        )?;
         let slot = if side == Some(1) {
             self.comparison.as_mut().unwrap()
         } else {
@@ -536,7 +546,7 @@ impl Workspace {
                 visible.extend(others);
             }
         }
-        if let Some(dir) = slot.session_path.clone().filter(|p| {
+        if slot.session_path.as_ref().is_some_and(|p| {
             p.is_dir()
                 && !p
                     .join(insights_ingest::manifest::MANIFEST_FILE_NAME)
@@ -548,7 +558,7 @@ impl Workspace {
                     .secondary()
                     .label(t!("ui.evidence.save_manifest"))
                     .on_click(move |_, _, cx| {
-                        let _ = save.update(cx, |ws, cx| ws.save_capture_directory(&dir, cx));
+                        let _ = save.update(cx, |ws, cx| ws.save_capture_directory(side, cx));
                     }),
             );
         }

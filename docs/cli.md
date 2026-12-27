@@ -174,12 +174,12 @@ insights bind <MANIFEST> <ASSET> --frame <N> [OPTIONS]
 | Option | Required | Description |
 | --- | --- | --- |
 | `--frame <N>` | Yes | Frame number in the primary recording. |
-| `--event <EID>` | No | Explicit RenderDoc event ID (1-based, scoped to that `.rdc`). |
+| `--event <EID>` | No | RenderDoc event ID (1-based, scoped to that `.rdc`). If you specify a marker, its path must match exactly. |
 | `--pass-id <ID>` | No | Engine pass identifier. |
 | `--queue <NAME>` | No | Queue or track name (e.g., `"Graphics Queue"`). |
 | `--marker <SEGMENT>` | No | Marker path segment. Repeat the flag for nested paths (`--marker Shadow --marker Cascade0`). |
 | `--occurrence <N>` | No | 0-based index when multiple identical markers occur in the same frame. |
-| `--domain <DOMAIN>` | No | `all`, `cpu`, `gpu`, or `other`. |
+| `--domain <DOMAIN>` | No | Marker searches default to `gpu`. Use `all` to search every domain, or select `cpu`, `gpu`, or `other`. |
 
 ```sh
 insights bind captures/insights.manifest.json frame.rdc \
