@@ -84,16 +84,17 @@ impl Events {
         if !value.is_finite() {
             return;
         }
-        self.record(timestamp_ns, timestamp_ns);
+        // A point at the end of the recording belongs in its half-open bounds.
+        self.record(timestamp_ns, timestamp_ns.saturating_add(1));
         let i = *self
             .counters
             .entry((name.to_owned(), unit.map(String::from)))
             .or_insert_with(|| {
-                self.session.counters.push(CounterTrack {
-                    name: name.to_owned(),
-                    unit: unit.map(String::from),
-                    samples: vec![],
-                });
+                self.session.counters.push(CounterTrack::new(
+                    name.to_owned(),
+                    unit.map(String::from),
+                    vec![],
+                ));
                 self.session.counters.len() - 1
             });
         self.session.counters[i].samples.push(CounterSample {
@@ -103,7 +104,7 @@ impl Events {
     }
 
     pub fn checkpoint(&mut self, ts: u64, name: String) {
-        self.record(ts, ts);
+        self.record(ts, ts.saturating_add(1));
         self.session.checkpoints.push(Checkpoint {
             timestamp_ns: ts,
             name,
@@ -170,7 +171,7 @@ impl Events {
             for p in &mut c.samples {
                 p.timestamp_ns -= self.first;
             }
-            c.samples.sort_by_key(|p| p.timestamp_ns);
+            c.normalize();
         }
         for p in &mut s.checkpoints {
             p.timestamp_ns -= self.first;

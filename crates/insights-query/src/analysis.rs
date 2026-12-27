@@ -1,6 +1,6 @@
 //! Headless frame pacing and evidence for excursions. All times are nanoseconds.
 use super::{MarkerSummary, gpu_coverage, percentile, summarize_markers_in_range};
-use insights_model::{FlowKind, FrameRecord, TraceSession, TrackDomain};
+use insights_model::{CounterTrack, FlowKind, FrameRecord, TraceSession, TrackDomain};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -81,35 +81,35 @@ pub struct CounterStats {
 pub fn counter_stats(s: &TraceSession, start: u64, end: u64) -> Vec<CounterStats> {
     s.counters
         .iter()
-        .filter_map(|c| {
-            let left = c.samples.partition_point(|p| p.timestamp_ns < start);
-            let right = c.samples.partition_point(|p| p.timestamp_ns < end);
-            let values = c.samples.get(left..right)?;
-            let mut count = 0usize;
-            let mut sum = 0.0_f64;
-            let mut min = f64::INFINITY;
-            let mut peak = f64::NEG_INFINITY;
-            for v in values {
-                if v.value.is_finite() {
-                    count += 1;
-                    sum += v.value;
-                    min = min.min(v.value);
-                    peak = peak.max(v.value);
-                }
-            }
-            if count == 0 {
-                return None;
-            }
-            Some(CounterStats {
-                name: c.name.clone(),
-                unit: c.unit.clone(),
-                count,
-                mean: sum / count as f64,
-                peak,
-                min,
-            })
-        })
+        .filter_map(|c| track_stats(c, start, end))
         .collect()
+}
+
+fn track_stats(c: &CounterTrack, start: u64, end: u64) -> Option<CounterStats> {
+    let values = c.samples_in(start, end);
+    let mut count = 0usize;
+    let mut sum = 0.0_f64;
+    let mut min = f64::INFINITY;
+    let mut peak = f64::NEG_INFINITY;
+    for v in values {
+        if v.value.is_finite() {
+            count += 1;
+            sum += v.value;
+            min = min.min(v.value);
+            peak = peak.max(v.value);
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    Some(CounterStats {
+        name: c.name.clone(),
+        unit: c.unit.clone(),
+        count,
+        mean: sum / count as f64,
+        peak,
+        min,
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -212,19 +212,15 @@ pub fn explain_frame(s: &TraceSession, frame: &FrameRecord, reference: &FrameRec
         .contributors
         .sort_by_key(|m| std::cmp::Reverse((m.self_delta_ns, m.calls_delta)));
     result.contributors.truncate(8);
-    let counters = |f: &FrameRecord| counter_stats(s, f.start_ns, f.end_ns);
-    let before: HashMap<_, _> = counters(reference)
-        .into_iter()
-        .map(|c| (c.name, c.mean))
-        .collect();
-    for c in counters(frame) {
-        if let Some(value) = before.get(&c.name)
-            && c.mean != *value
+    for track in &s.counters {
+        let stats = |f: &FrameRecord| track_stats(track, f.start_ns, f.end_ns);
+        if let (Some(before), Some(after)) = (stats(reference), stats(frame))
+            && after.mean != before.mean
         {
             result.counters.push(CounterChange {
-                name: c.name,
-                delta: c.mean - value,
-                unit: c.unit,
+                name: after.name,
+                delta: after.mean - before.mean,
+                unit: after.unit,
             });
         }
     }
@@ -577,6 +573,32 @@ pub(crate) fn analyze_with_markers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_evidence_compares_the_same_counter_and_unit() {
+        let session = insights_ingest::chrome::parse(
+            br#"[
+            {"ph":"C","name":"Clock","ts":0,"args":{"value":1.5,"unit":"GHz"}},
+            {"ph":"C","name":"Clock","ts":0,"args":{"value":1500,"unit":"MHz"}},
+            {"ph":"C","name":"Clock","ts":1,"args":{"value":1.5,"unit":"GHz"}},
+            {"ph":"C","name":"Clock","ts":1,"args":{"value":1500,"unit":"MHz"}}
+        ]"#
+            .as_slice(),
+        )
+        .unwrap();
+        assert_eq!(session.counters.len(), 2);
+        let frame = |n| FrameRecord {
+            frame_number: n,
+            start_ns: n * 1000,
+            end_ns: (n + 1) * 1000,
+        };
+        assert!(
+            explain_frame(&session, &frame(1), &frame(0))
+                .counters
+                .is_empty()
+        );
+    }
+
     #[test]
     fn fanout_counts_one_delay_for_a_submission() {
         let s = insights_ingest::chrome::parse(

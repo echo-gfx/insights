@@ -694,7 +694,10 @@ pub struct CounterSample {
 pub struct CounterTrack {
     pub name: String,
     pub unit: Option<String>,
+    /// Call `normalize` after changing values or adding samples.
     pub samples: Vec<CounterSample>,
+    #[serde(skip)]
+    value_range: Option<(f64, f64)>,
 }
 
 impl CounterTrack {
@@ -705,17 +708,38 @@ impl CounterTrack {
             name,
             unit,
             samples,
+            value_range: None,
         };
         track.normalize();
         track
     }
 
-    /// Drops non-finite samples and ensures `samples` is sorted by `timestamp_ns`.
+    /// Drop non-finite samples, cache the vertical scale, and sort by timestamp.
     pub fn normalize(&mut self) {
-        self.samples.retain(|sample| sample.value.is_finite());
+        let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
+        self.samples.retain(|sample| {
+            if !sample.value.is_finite() {
+                return false;
+            }
+            min = min.min(sample.value);
+            max = max.max(sample.value);
+            true
+        });
+        self.value_range = (!self.samples.is_empty()).then_some((min, max));
         if !self.samples.is_sorted_by_key(|sample| sample.timestamp_ns) {
             self.samples.sort_by_key(|sample| sample.timestamp_ns);
         }
+    }
+
+    pub fn value_range(&self) -> Option<(f64, f64)> {
+        self.value_range
+    }
+
+    /// Samples in the half-open interval [start_ns, end_ns).
+    pub fn samples_in(&self, start_ns: u64, end_ns: u64) -> &[CounterSample] {
+        let first = self.samples.partition_point(|s| s.timestamp_ns < start_ns);
+        let rest = &self.samples[first..];
+        &rest[..rest.partition_point(|s| s.timestamp_ns < end_ns)]
     }
 }
 
@@ -834,6 +858,9 @@ impl TraceSession {
     pub fn rebuild_indexes(&mut self) {
         for track in &mut self.tracks {
             track.rebuild_indexes();
+        }
+        for counter in &mut self.counters {
+            counter.normalize();
         }
     }
 
@@ -1110,6 +1137,10 @@ mod tests {
         assert_eq!(decoded.counters[0].samples.len(), 2);
         assert_eq!(decoded.counters[0].samples[0].timestamp_ns, 50);
         assert_eq!(decoded.counters[0].samples[1].timestamp_ns, 200);
+        assert_eq!(decoded.counters[0].value_range(), Some((64.0, 128.0)));
+        session.counters[0].samples[0].value = 256.0;
+        session.rebuild_indexes();
+        assert_eq!(session.counters[0].value_range(), Some((128.0, 256.0)));
     }
 
     #[test]
