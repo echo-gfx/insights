@@ -675,7 +675,7 @@ impl Workspace {
                         .text_color(theme.muted_foreground)
                         .child(action_label(action)),
                 );
-                if let ToolAction::MissingTool(_) = action {
+                if let ToolAction::MissingTool(kind) = action {
                     let settings = workspace.clone();
                     buttons = buttons.child(
                         style::button(format!("{id}-settings"))
@@ -683,7 +683,7 @@ impl Workspace {
                             .label(t!("ui.evidence.configure_viewer"))
                             .on_click(move |_, window, cx| {
                                 let _ = settings.update(cx, |ws, cx| {
-                                    ws.open_settings(SettingsSection::ExternalTools, window, cx)
+                                    ws.open_settings(SettingsSection::Tool(kind), window, cx)
                                 });
                             }),
                     );

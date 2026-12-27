@@ -10,6 +10,23 @@ Start with the evidence you need, then choose the matching input format and view
 | Rendering developer | Did a specific pass get slower, or did its call count grow? | Perfetto, Chrome Trace, Tracy, or `.rdc` replay → Compare → bind frame/pass → RenderDoc, PIX, Nsight, or RGP |
 | Engine developer | How do we disambiguate identically named passes across timelines and captures? | [Chrome Trace JSON extension](capture.md) → stable frame IDs, queues, pass IDs → bind call → share manifest |
 
+## Installing external tools
+
+The [external tools settings](guide.md#language-preferences-and-external-tool-paths) show one row per supported suite. Downloads use HTTPS and verify the archive size and SHA-256 before replacing the complete suite. Perfetto, Tracy and PresentMon use stable GitHub releases with published digests. RenderDoc and Radeon Developer Tool Suite use versions and digests bundled with Echo Insights.
+
+| Suite | Windows direct install | Linux direct install | Components and other sources |
+| --- | --- | --- | --- |
+| Perfetto | x64 | x64, ARM64 | Trace Processor and system tracing |
+| Tracy | x64, ARM64 | x64 | Profiler, capture and CSV export. The Linux viewer uses AppImage. |
+| RenderDoc | x64 | x64 | GUI and CLI. Choose a Python interpreter with RenderDoc bindings separately. |
+| Radeon Developer Tool Suite | x64 | x64 | Radeon GPU Profiler and Radeon Developer Panel |
+| PresentMon | x64 | — | Command-line capture |
+| MangoHud | — | — | Linux distribution packages or official releases |
+| Nsight Systems | — | — | NVIDIA downloads or a supported distribution package for the viewer and `nsys` |
+| Nsight Graphics | — | — | NVIDIA downloads and optional `ngfx-trace` path |
+| PIX | — | — | Windows winget or Microsoft downloads for PIX and `pixtool` |
+| Unreal Insights | — | — | Unreal Engine installation or manual executable path |
+
 ## Opening native viewers
 
 Bind a linked capture to a frame or pass in the Inspector, then select that item and press `Ctrl+Enter` to open a unique match. If no binding exists yet, the Inspector expands available captures; when several match, choose the one you want. In Compare view, `Ctrl+Enter` acts on the active side.

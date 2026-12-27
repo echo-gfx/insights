@@ -477,16 +477,47 @@ impl Workspace {
                                 })),
                         )
                     })
-                    .when(
-                        self.pending_tp_retry.is_some() && !self.downloading_tp,
-                        |this| {
+                    .when_some(
+                        self.pending_tp_retry.as_ref().and_then(|_| {
+                            self.downloads.iter().find(|row| {
+                                row.status.package.kind == insights_tools::ToolKind::TraceProcessor
+                            })
+                        }),
+                        |this, row| {
+                            use insights_tools::downloads::{Action, Scope};
+                            let package = row.status.package;
+                            let install = package.downloadable()
+                                && row.error.is_none()
+                                && row.saved_path(package.kind).is_none()
+                                && package.kind.environment_path().is_none()
+                                && row.status.instances.is_empty()
+                                && row.running.is_none();
                             this.child(
                                 Button::new("download-trace-processor-btn")
                                     .primary()
                                     .xsmall()
-                                    .label(t!("ui.load.download_trace_processor"))
-                                    .on_click(cx.listener(|ws, _, _, cx| {
-                                        ws.download_trace_processor(cx);
+                                    .label(if install {
+                                        t!("ui.load.download_trace_processor")
+                                    } else {
+                                        t!("ui.settings.external_tools")
+                                    })
+                                    .on_click(cx.listener(move |ws, _, window, cx| {
+                                        if install {
+                                            ws.manage_tool(
+                                                package,
+                                                super::ToolAction::Manage(
+                                                    Scope::User,
+                                                    Action::Install,
+                                                ),
+                                                cx,
+                                            );
+                                        } else {
+                                            ws.open_settings(
+                                                super::SettingsSection::Tool(package.kind),
+                                                window,
+                                                cx,
+                                            );
+                                        }
                                     })),
                             )
                         },

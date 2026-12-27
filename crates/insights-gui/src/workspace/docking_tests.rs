@@ -541,6 +541,55 @@ fn settings_fit_minimum_window_and_apply_preferences(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn settings_jump_to_component_and_manage_both_installations(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    use insights_tools::downloads::{Instance, PathState, Scope};
+    let (ws, mut cx) = mount(cx, false);
+    cx.simulate_resize(size(px(720.), px(460.)));
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.sidebar_expanded = true;
+            let row = &mut ws.downloads[0];
+            row.status.instances = Scope::ALL
+                .into_iter()
+                .map(|scope| Instance {
+                    scope,
+                    version: "v60.0".into(),
+                    directory: "/example/tools/perfetto".into(),
+                    healthy: false,
+                    path: if scope == Scope::User {
+                        PathState::On
+                    } else {
+                        PathState::Preexisting
+                    },
+                })
+                .collect();
+            row.overrides = vec![(
+                ToolKind::TraceProcessor,
+                "/custom/trace_processor_shell".into(),
+            )];
+            ws.open_settings(SettingsSection::Tool(ToolKind::Perfetto), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        assert_eq!(window.find(("tool-expand", 0usize)).focused(), Some(true));
+        let primary = window.find(("tool-primary", 0usize));
+        assert!(primary.visible() && primary.bounds().right() <= px(720.));
+        let undo = window.find("perfetto-User-terminal");
+        assert_eq!(undo.checked(), Some(true));
+        assert_ne!(undo.disabled(), Some(true));
+        let existing = window.find("perfetto-System-terminal");
+        assert_eq!(existing.checked(), Some(true));
+        assert_eq!(existing.disabled(), Some(true));
+        for id in ["choose-INSIGHTS_PERFETTO", "reset-INSIGHTS_TRACE_PROCESSOR"] {
+            let button = window.find(id);
+            assert!(button.visible() && button.bounds().right() <= px(720.));
+        }
+    });
+}
+
+#[gpui_kit::test]
 fn settings_tool_links_scroll_once_and_follow_keyboard_focus(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
     let (ws, mut cx) = mount(cx, true);
@@ -571,14 +620,20 @@ fn settings_tool_links_scroll_once_and_follow_keyboard_focus(cx: &mut TestAppCon
             .as_deref()
             .is_some_and(|message| message.starts_with("Tool scan complete"))
     }));
-    for _ in ToolKind::ALL {
-        cx.simulate_keystrokes("tab tab");
-    }
+    let last_idx = ws.read_with(&cx, |ws, _| ws.downloads.len() - 1);
+    cx.update(|window, cx| window.click(("tool-expand", 0usize), cx));
     cx.run_until_parked();
+    for _ in 0..(ToolKind::ALL.len() * 4) {
+        if cx.update(|window, _| window.find(("tool-expand", last_idx)).focused() == Some(true)) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+    }
     let bottom = scroll.offset().y;
     assert!(bottom < jump);
     cx.update(|window, _| {
-        let last = window.find(("tool-reset", ToolKind::ALL.len() - 1));
+        let last = window.find(("tool-expand", last_idx));
         assert!(last.visible() && last.bounds().right() <= scroll.bounds().right());
         assert_eq!(last.focused(), Some(true));
     });

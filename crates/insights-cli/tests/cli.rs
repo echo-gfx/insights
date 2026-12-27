@@ -475,6 +475,7 @@ fn html_report_noscript_and_links_do_not_double_escape() {
 fn doctor_reports_new_tools_and_clears_decode_cache() {
     let t = tempfile::tempdir().unwrap();
     let d = t.path();
+    invoke(d, &["doctor", "--all-users"], 1);
     let cache_root = d.join("xdg_cache");
     let app_cache = cache_root.join("echo-insights");
     fs::create_dir_all(app_cache.join("perfetto")).unwrap();
