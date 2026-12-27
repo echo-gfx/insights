@@ -33,6 +33,18 @@ pub struct Resolution {
     pub reason: &'static str,
 }
 impl Resolution {
+    pub(crate) fn binding_target(&self, binding: &Binding) -> anyhow::Result<&Candidate> {
+        anyhow::ensure!(self.total == 1, "binding must be unique: {}", self.reason);
+        if binding.event_id.is_some() {
+            match self.kind {
+                MatchKind::Logical => anyhow::bail!("cannot bind an event ID across recordings"),
+                MatchKind::Normalized => anyhow::bail!("an event ID requires an exact marker path"),
+                _ => {}
+            }
+        }
+        Ok(&self.candidates[0])
+    }
+
     fn empty(reason: &'static str) -> Self {
         Self {
             kind: MatchKind::Unresolved,
@@ -176,7 +188,7 @@ impl DebugContext {
             let time = self.interval?.0;
             let mut occurrence = 0;
             let mut found = false;
-            visit_markers(s, &b, time, |track, depth, index, _| {
+            visit_markers(s, &b, b.domain, time, |track, depth, index, _| {
                 let start = track.lanes[depth].slices[index].start_ns;
                 if (track.id, depth, index) == (id, d as usize, i) {
                     found = true;
@@ -241,6 +253,7 @@ impl DebugContext {
 fn visit_markers(
     s: &TraceSession,
     b: &Binding,
+    domain: Option<TrackDomain>,
     until: u64,
     mut visit: impl FnMut(&Track, usize, usize, Option<u64>),
 ) {
@@ -250,8 +263,7 @@ fn visit_markers(
         .and_then(|id| s.frames.iter().find(|f| f.frame_number == id));
     for t in &s.tracks {
         let queue = s.strings.get(t.name_id).unwrap_or_default();
-        if b.domain.unwrap_or(TrackDomain::Gpu) != t.domain()
-            || b.queue.as_deref().is_some_and(|q| q != queue)
+        if domain.is_some_and(|d| d != t.domain()) || b.queue.as_deref().is_some_and(|q| q != queue)
         {
             continue;
         }
@@ -290,6 +302,25 @@ fn visit_markers(
 }
 
 pub fn resolve(s: &TraceSession, b: &Binding) -> Resolution {
+    resolve_in(s, b, Some(b.domain.unwrap_or(TrackDomain::Gpu)))
+}
+
+/// Search across domains once, then store the concrete selection so a v1
+/// reader can resolve it without changing its default GPU domain.
+pub fn bind_any_domain(s: &TraceSession, b: &Binding) -> anyhow::Result<Binding> {
+    let result = resolve_in(s, b, None);
+    let hit = result.binding_target(b)?;
+    let (Some(id), Some(depth), Some(index)) = (hit.track_id, hit.depth, hit.index) else {
+        return Ok(b.clone());
+    };
+    let mut selected = DebugContext::new(s, Some((id, depth, index)), None)
+        .manual_binding(s)
+        .ok_or_else(|| anyhow::anyhow!("no matching marker"))?;
+    selected.event_id = b.event_id;
+    Ok(selected)
+}
+
+fn resolve_in(s: &TraceSession, b: &Binding, domain: Option<TrackDomain>) -> Resolution {
     let cross = !same_recording(b, s.metadata.run_id.as_deref());
     if cross && b.frame_id.is_none() && b.checkpoint.is_none() {
         return Resolution::empty("Different or unknown runs need a logical frame or checkpoint");
@@ -350,7 +381,7 @@ pub fn resolve(s: &TraceSession, b: &Binding) -> Resolution {
             }
         }
     } else {
-        visit_markers(s, b, u64::MAX, |t, depth, i, frame_id| {
+        visit_markers(s, b, domain, u64::MAX, |t, depth, i, frame_id| {
             let slice = &t.lanes[depth].slices[i];
             if !in_clock(slice.start_ns, slice.end_ns()) || !in_phase(slice.start_ns) {
                 return;
@@ -390,8 +421,6 @@ pub fn resolve(s: &TraceSession, b: &Binding) -> Resolution {
             MatchKind::Ambiguous,
             "Several candidates. Select an occurrence or queue",
         )
-    } else if b.manual && !cross {
-        (MatchKind::Manual, "Explicit user binding")
     } else if cross {
         (
             MatchKind::Logical,
@@ -399,6 +428,8 @@ pub fn resolve(s: &TraceSession, b: &Binding) -> Resolution {
         )
     } else if normalized {
         (MatchKind::Normalized, "Wrapper-stripped marker path")
+    } else if b.manual {
+        (MatchKind::Manual, "Explicit user binding")
     } else if clock.is_some() {
         (MatchKind::Clock, "Shared calibrated clock and run")
     } else {
@@ -509,6 +540,7 @@ mod tests {
         assert_eq!(ctx.event(&b, &resolve(&s, &b)), None);
         b.run_id = Some("a".into());
         b.marker_path.insert(0, "CommandBuffer".into());
+        assert_eq!(resolve(&s, &b).kind, MatchKind::Normalized);
         assert_eq!(ctx.event(&b, &resolve(&s, &b)), None);
         b.manual = false;
         assert_eq!(resolve(&s, &b).kind, MatchKind::Normalized);
@@ -533,7 +565,7 @@ mod tests {
 
     #[test]
     fn association_is_bounded_and_run_aware() {
-        let s=crate::chrome::parse(br#"{"insights":{"run_id":"a","clock_id":"q","clock_error_ns":10},"traceEvents":[{"name":"Frame","ts":0,"dur":40,"tid":1,"ph":"X","args":{"frame_id":11}},{"name":"Draw","ts":2,"dur":10,"tid":2,"ph":"X","cat":"gpu","args":{"pass_id":3}},{"name":"Draw","ts":14,"dur":10,"tid":2,"ph":"X","cat":"gpu"}]}"#.as_slice()).unwrap();
+        let mut s=crate::chrome::parse(br#"{"insights":{"run_id":"a","clock_id":"q","clock_error_ns":10},"traceEvents":[{"name":"Frame","ts":0,"dur":40,"tid":1,"ph":"X","args":{"frame_id":11}},{"name":"Draw","ts":2,"dur":10,"tid":2,"ph":"X","cat":"gpu","args":{"pass_id":3}},{"name":"Draw","ts":14,"dur":10,"tid":2,"ph":"X","cat":"gpu"}]}"#.as_slice()).unwrap();
         let mut b = Binding {
             run_id: Some("a".into()),
             frame_id: Some(11),
@@ -548,6 +580,8 @@ mod tests {
         b.clock_id = Some("q".into());
         b.timestamp_ns = Some(3000);
         b.clock_error_ns = Some(5);
+        assert_eq!(resolve(&s, &b).kind, MatchKind::Unresolved);
+        s.metadata.clock_origin_ns = Some(0);
         assert_eq!(resolve(&s, &b).kind, MatchKind::Clock);
         b.clock_error_ns = Some(2_000_000);
         assert_eq!(resolve(&s, &b).kind, MatchKind::Unresolved);

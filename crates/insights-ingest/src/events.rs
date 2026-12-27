@@ -1,5 +1,5 @@
 //! Assemble already-timed events while preserving track identity and sparse data.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use insights_model::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -149,13 +149,10 @@ impl Events {
         let s = &mut self.session;
         ensure!(self.first != u64::MAX, "no supported timestamps in input");
         s.end_ns -= self.first;
-        if s.metadata.clock_id.is_some() {
-            s.metadata.clock_origin_ns = Some(
-                s.metadata
-                    .clock_origin_ns
-                    .unwrap_or_default()
-                    .saturating_add(self.first),
-            );
+        if let Some(origin) = &mut s.metadata.clock_origin_ns {
+            *origin = origin
+                .checked_add(self.first)
+                .context("clock origin overflow")?;
         }
         for f in &mut s.frames {
             f.start_ns -= self.first;

@@ -421,11 +421,20 @@ impl Workspace {
 }
 
 impl Workspace {
-    pub(crate) fn save_capture_directory(&mut self, dir: &std::path::Path, cx: &mut Context<Self>) {
-        self.status_message = Some(match insights_ingest::manifest::save_directory(dir, None) {
-            Ok(file) => tf!("ui.load.saved", v = file.display()),
-            Err(e) => tf!("ui.load.could_not_save_manifest", e = e),
-        });
+    pub(crate) fn save_capture_directory(&mut self, side: Option<usize>, cx: &mut Context<Self>) {
+        let slot = self.slot(side);
+        let Some(dir) = slot.session_path.as_deref() else {
+            return;
+        };
+        let Some(name) = slot.primary.as_ref().and_then(|a| a.path.file_name()) else {
+            return;
+        };
+        self.status_message = Some(
+            match insights_ingest::manifest::save_directory(dir, Some(name.as_ref())) {
+                Ok(file) => tf!("ui.load.saved", v = file.display()),
+                Err(e) => tf!("ui.load.could_not_save_manifest", e = e),
+            },
+        );
         self.panels.notify_all(cx);
         self.notify_compare(cx);
         cx.notify();

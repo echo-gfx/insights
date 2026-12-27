@@ -121,6 +121,38 @@ fn analyze_compare_and_error_exit_codes() {
 }
 
 #[test]
+fn reports_never_replace_inputs_or_linked_captures() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    let log = "FrameTimeMs\n10\n";
+    fs::write(d.join("base.csv"), log).unwrap();
+    fs::write(d.join("other.csv"), log).unwrap();
+    invoke(d, &["bundle", ".", "--primary", "base.csv"], 0);
+    fs::hard_link(d.join("base.csv"), d.join("alias")).unwrap();
+    let manifest = "insights.manifest.json";
+    for args in [
+        &["analyze", ".", "-o", manifest][..],
+        &["analyze", manifest, "-o", "other.csv"],
+        &["links", ".", "-o", "base.csv"],
+        &["compare", "base.csv", "other.csv", "-o", "alias"],
+        &["compare", "base.csv", "other.csv", "-o", "other.csv"],
+        &["replay", "base.csv", "-o", "base.csv"],
+    ] {
+        let out = invoke(d, args, 1);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("overwrite input"));
+    }
+    assert_eq!(fs::read_to_string(d.join("base.csv")).unwrap(), log);
+    fs::write(d.join("report.json"), "old").unwrap();
+    invoke(
+        d,
+        &["analyze", manifest, "--format", "json", "-o", "report.json"],
+        0,
+    );
+    let report: Value = serde_json::from_slice(&fs::read(d.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report["frames"]["count"], 1);
+}
+
+#[test]
 fn chrome_trace_diagnostics_bindings_and_offline_report() {
     let t = tempfile::tempdir().unwrap();
     let d = t.path();
@@ -171,6 +203,49 @@ fn chrome_trace_diagnostics_bindings_and_offline_report() {
     fs::write(d.join("linked.rdc"), "corrupt").unwrap();
     invoke(d, &["bundle", ".", "--primary", "trace.json"], 0);
     invoke(d, &["bundle", "."], 1);
+    invoke(
+        d,
+        &[
+            "bind",
+            "insights.manifest.json",
+            "linked.rdc",
+            "--frame",
+            "3",
+            "--domain",
+            "all",
+            "--marker",
+            "Frame",
+        ],
+        0,
+    );
+    assert_eq!(
+        json_cmd(d, &["links", "."], 0)[0]["binding"]["domain"],
+        "cpu"
+    );
+    let before = fs::read(d.join("insights.manifest.json")).unwrap();
+    for domain in ["gpu", "all"] {
+        let out = invoke(
+            d,
+            &[
+                "bind",
+                "insights.manifest.json",
+                "linked.rdc",
+                "--frame",
+                "3",
+                "--marker",
+                "CommandBuffer",
+                "--marker",
+                "Draw",
+                "--event",
+                "90",
+                "--domain",
+                domain,
+            ],
+            1,
+        );
+        assert!(String::from_utf8_lossy(&out.stderr).contains("exact marker path"));
+        assert_eq!(fs::read(d.join("insights.manifest.json")).unwrap(), before);
+    }
     invoke(
         d,
         &[

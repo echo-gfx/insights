@@ -70,6 +70,7 @@ fn open_with(path: &Path, reader: Reader<'_>) -> anyhow::Result<SessionBundle> {
     let primary = manifest::LinkedAsset {
         kind,
         path: path.to_owned(),
+        columns: Columns::default(),
         label: None,
         binding: None,
         rdc_metadata: (kind == Kind::RenderDoc)
