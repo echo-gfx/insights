@@ -296,6 +296,23 @@ mod tests {
     }
 
     #[test]
+    fn nested_present_calls_only_count_once_per_frame() {
+        let session = parse(
+            br#"[
+            {"ph":"X","name":"Present","tid":1,"ts":0,"dur":1000},
+            {"ph":"X","name":"vkQueuePresentKHR","tid":1,"ts":10,"dur":980},
+            {"ph":"X","name":"Present","tid":1,"ts":16000,"dur":1000},
+            {"ph":"X","name":"vkQueuePresentKHR","tid":1,"ts":16010,"dur":980}
+        ]"#
+            .as_slice(),
+        )
+        .unwrap();
+        assert_eq!(session.metadata.warmup_frames, 1);
+        assert_eq!(session.frames.len(), 2);
+        assert_eq!(session.frames[1].duration_ns(), 16_000_000);
+    }
+
+    #[test]
     fn chrome_complete_begin_end_counters_and_frames() {
         let s=parse(br#"{"traceEvents":[{"ph":"B","name":"Frame","ts":10,"tid":1,"args":{"frame_id":77}},{"ph":"X","name":"Draw","ts":11.2,"dur":1,"cat":"gpu","tid":2},{"ph":"C","ts":12,"name":"VRAM","args":{"value":22}},{"ph":"E","ts":14,"tid":1}]}"#.as_slice()).unwrap();
         assert_eq!(s.frames[0].frame_number, 77);

@@ -157,7 +157,9 @@ pub fn read_asset_with_options(
     match (kind, extension.as_str()) {
         (Kind::Unreal, "utrace") => return vendor_cli::open_utrace(path, use_cache),
         (Kind::NsightSystems, "nsys-rep") => return vendor_cli::open_nsys_rep(path, use_cache),
-        (Kind::PresentMon, "etl") => return vendor_cli::open_presentmon_etl(path, use_cache),
+        (Kind::PresentMon, "etl") => {
+            return vendor_cli::open_presentmon_etl(path, use_cache, columns);
+        }
         (Kind::NsightGraphics, "ngfx-gputrace") => {
             return vendor_cli::open_ngfx_gputrace(path, use_cache);
         }

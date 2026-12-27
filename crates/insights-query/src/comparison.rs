@@ -9,7 +9,7 @@ use serde::Serialize;
 
 /// Select the same population for the table, representative events and reports.
 pub fn measured_range(s: &TraceSession, warmup: usize) -> Option<(u64, u64)> {
-    let skip = warmup.max(s.metadata.warmup_frames);
+    let skip = warmup.max(s.metadata.warmup_frames).min(s.frames.len());
     (skip > 0).then(|| {
         (
             s.frames.get(skip).map_or(s.end_ns, |f| f.start_ns),

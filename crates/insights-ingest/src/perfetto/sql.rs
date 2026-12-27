@@ -311,7 +311,8 @@ pub(super) fn read_exported_sqlite(db_path: &Path) -> Result<TraceSession> {
                 .unwrap_or_else(|| "slice".to_owned());
             let category = r.get::<_, Option<String>>(6)?.unwrap_or_default();
             let arg_set_id: Option<i64> = r.get(7)?;
-            let end_ts = ts.saturating_add(dur);
+            // A final instant still belongs to the recording's half-open range.
+            let end_ts = ts.saturating_add(dur.max(1));
             min_ts = Some(min_ts.map_or(ts, |m| m.min(ts)));
             max_ts = Some(max_ts.map_or(end_ts, |m| m.max(end_ts)));
             let idx = raw_slices.len();
@@ -530,7 +531,7 @@ pub(super) fn read_exported_sqlite(db_path: &Path) -> Result<TraceSession> {
         }
     }
 
-    let mut session = TraceSession {
+    Ok(TraceSession {
         source_format: SourceFormat::Perfetto,
         metadata: Default::default(),
         checkpoints: Vec::new(),
@@ -544,9 +545,7 @@ pub(super) fn read_exported_sqlite(db_path: &Path) -> Result<TraceSession> {
         tracks,
         counters,
         flows,
-    };
-    super::detect_frames(&mut session);
-    Ok(session)
+    })
 }
 
 #[derive(Clone)]

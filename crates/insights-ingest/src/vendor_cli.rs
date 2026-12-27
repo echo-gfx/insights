@@ -875,7 +875,11 @@ pub(crate) fn parse_pix_event_list_csv(path: &Path) -> Result<TraceSession> {
 
 /// Open a Windows `.etl` recording transparently via Intel PresentMon CLI (`--etl_file`) + disk cache.
 /// Falls back to `viewer_only` when PresentMon is not installed.
-pub fn open_presentmon_etl(path: &Path, use_cache: bool) -> Result<TraceSession> {
+pub fn open_presentmon_etl(
+    path: &Path,
+    use_cache: bool,
+    columns: &Columns,
+) -> Result<TraceSession> {
     ensure_non_empty_file(path)?;
     let Some(tool) = discover(ToolKind::PresentMon) else {
         return crate::viewer_only(
@@ -903,7 +907,7 @@ pub fn open_presentmon_etl(path: &Path, use_cache: bool) -> Result<TraceSession>
         },
     )?;
 
-    crate::tabular::csv(crate::input(artifact.path())?, &Columns::default())
+    crate::tabular::csv(crate::input(artifact.path())?, columns)
 }
 
 #[cfg(test)]
@@ -1361,6 +1365,15 @@ pub(crate) mod tests {
         // Second open hits disk cache.
         let second = crate::open(&capture).unwrap().session;
         assert_eq!(second.frames.len(), 2);
+        assert_eq!(fs::read_to_string(&calls_log).unwrap().lines().count(), 1);
+
+        // A cached export still respects the selected stream.
+        let filter = Columns {
+            process: Some("999".into()),
+            ..Default::default()
+        };
+        let err = crate::read_asset(&capture, ManifestAssetKind::PresentMon, &filter).unwrap_err();
+        assert!(err.to_string().contains("no rows for selected process"));
         assert_eq!(fs::read_to_string(&calls_log).unwrap().lines().count(), 1);
 
         // `--no-cache` forces a fresh PresentMon invocation.
