@@ -10,7 +10,7 @@ Echo Insights 是面向渲染与引擎开发者的本地图形调试工作台。
 
 使用仓库自带的模拟数据即可构建并体验双录制对比，无需安装任何显卡厂商工具。
 
-> **环境要求：** 构建桌面端需要 **Rust nightly**、**C/C++20 编译器**（用于内置 Tracy / RGP 原生读取器），Linux 还需图形界面开发库（依赖清单见 [`.github/actions/setup-linux-deps`](.github/actions/setup-linux-deps/action.yml)）。若只需无头命令行工具（支持 Linux 与 Windows 稳定版 Rust 1.88+），请参阅下方[构建选项](#构建选项)。
+> **环境要求：** 构建桌面端需要 **Rust nightly**、**C/C++20 编译器**（用于内置 Tracy / RGP 原生读取器），Linux 还需图形界面开发库（依赖清单见 [`.github/actions/setup-linux-deps`](.github/actions/setup-linux-deps/action.yml)）。若只需无头命令行工具（支持 Linux 与 Windows 稳定版 Rust 1.89+），请参阅下方[构建选项](#构建选项)。
 
 ```sh
 cargo build --locked -p insights-cli
@@ -48,7 +48,7 @@ nix develop --no-write-lock-file
   .\scripts\build-windows-installer.ps1
   ```
   脚本会构建桌面版并生成 `target\release\setup.exe`。安装程序需要管理员权限，默认安装到 `%ProgramFiles%\Echo Insights`，供所有用户使用。安装后可从开始菜单启动，在 Windows 设置中卸载。
-- **无头命令行构建（Linux / Windows，稳定版 Rust 1.88+）：**
+- **无头命令行构建（Linux / Windows，稳定版 Rust 1.89+）：**
   ```sh
   cargo build --locked -p insights-cli --no-default-features
   ```

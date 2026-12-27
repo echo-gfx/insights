@@ -21,7 +21,7 @@ insights gui fixtures/pacing.manifest.json
 
 *Using Nix on Linux?* Enter `nix develop --no-write-lock-file` before running Cargo.
 
-> **Headless machine?** Build the CLI only with `cargo build --locked -p insights-cli --no-default-features` (works on stable Rust 1.88+), keep the same `PATH`, and follow the CLI commands in each step below. If `insights gui` reports an unrecognized subcommand later, rerun the default build above.
+> **Headless machine?** Build the CLI only with `cargo build --locked -p insights-cli --no-default-features` (works on stable Rust 1.89+), keep the same `PATH`, and follow the CLI commands in each step below. If `insights gui` reports an unrecognized subcommand later, rerun the default build above.
 
 Press `Ctrl+,` to open **Settings**. Set **Language** to **English** and **Target FPS** to **60**. Both changes take effect immediately and persist across restarts. Press `Ctrl+1` to return to the timeline.
 
