@@ -374,7 +374,7 @@ fn heavy_stderr_output_does_not_deadlock_replay() {
 }
 
 #[test]
-fn no_cache_re_replay_refreshes_stale_disk_cache() {
+fn no_cache_replay_leaves_the_existing_disk_cache_untouched() {
     let _lock = ENV_LOCK.lock().unwrap();
     let Some(python) = find_python() else {
         return;
@@ -407,8 +407,7 @@ fn no_cache_re_replay_refreshes_stale_disk_cache() {
         assert_eq!(fs::read_to_string(&log_path).unwrap().lines().count(), 1);
     }
 
-    // 2. Normal cached open still sees the stale untimed entry; `use_cache: false`
-    //    forces a fresh replay AND writes the refreshed result back to disk.
+    // 2. A no-cache replay gets fresh timings without replacing the untimed entry.
     {
         let _env = EnvGuard::set(&[
             ("PYTHONPATH", Some(dir.path().to_str().unwrap())),
@@ -431,10 +430,9 @@ fn no_cache_re_replay_refreshes_stale_disk_cache() {
         assert_eq!(refreshed.frames[0].duration_ns(), 3_500_000);
         assert_eq!(fs::read_to_string(&log_path).unwrap().lines().count(), 2);
 
-        // 3. Subsequent cached open returns the updated entry without re-running Python.
+        // 3. Subsequent cached open still returns the original entry.
         let reloaded = open_session(&rdc_path, &opts).unwrap();
-        assert_eq!(reloaded.frames.len(), 1);
-        assert_eq!(reloaded.frames[0].duration_ns(), 3_500_000);
+        assert!(reloaded.frames.is_empty());
         assert_eq!(fs::read_to_string(&log_path).unwrap().lines().count(), 2);
     }
 }

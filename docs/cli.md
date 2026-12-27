@@ -201,7 +201,7 @@ insights replay <PATH> [OPTIONS]
 | --- | --- | --- |
 | `--python <ABS_PATH>` | auto | Absolute path to a Python executable that can `import renderdoc` (bypasses cache when specified). |
 | `--event <EID>` | all actions | Query a single RenderDoc action ID instead of listing the entire action tree. |
-| `--no-cache` | `false` | Bypass the local disk cache and force a fresh replay. |
+| `--no-cache` | `false` | Replay without reading or updating the local disk cache. |
 | `-o`, `--output <FILE>` | stdout | Write JSON output to `<FILE>`. |
 
 Without `--python`, Echo selects the first working backend in order: `INSIGHTS_RENDERDOC_PYTHON` (env var or Settings override) → a Python interpreter on `PATH` that can `import renderdoc` → installed `qrenderdoc`. See [Engine Integration and RenderDoc Event Queries](capture.md#querying-renderdoc-captures-from-the-cli) for details.
