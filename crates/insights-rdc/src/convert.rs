@@ -17,7 +17,7 @@ pub const NO_TIMING_WARNING: &str = "RenderDoc replay succeeded without GPU timi
 /// Convert a [`ReplayCapture`] into an honest [`TraceSession`].
 pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> TraceSession {
     let mut strings = StringInterner::default();
-    let mut lane_slices: Vec<Vec<Slice>> = Vec::new();
+    let mut lanes: Vec<DepthLane> = Vec::new();
     let mut correlations: Vec<SliceCorrelation> = Vec::with_capacity(capture.actions.len());
     let mut annotations: Vec<SliceAnnotation> = Vec::with_capacity(capture.actions.len() * 3);
 
@@ -50,6 +50,7 @@ pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> Trace
         Enter {
             idx: usize,
             depth: u16,
+            parent: Option<usize>,
         },
         Exit {
             idx: usize,
@@ -67,10 +68,11 @@ pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> Trace
         stack.push(WalkStep::Enter {
             idx: start_idx,
             depth: 0,
+            parent: None,
         });
         while let Some(step) = stack.pop() {
             match step {
-                WalkStep::Enter { idx, depth } => {
+                WalkStep::Enter { idx, depth, parent } => {
                     if !visited.insert(idx) {
                         continue;
                     }
@@ -78,10 +80,15 @@ pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> Trace
                     let start_ns = cursor_ns;
 
                     let depth_usize = depth as usize;
-                    if depth_usize >= lane_slices.len() {
-                        lane_slices.resize_with(depth_usize + 1, Vec::new);
+                    if depth_usize >= lanes.len() {
+                        lanes.resize_with(depth_usize + 1, DepthLane::default);
                     }
-                    let slice_slot = lane_slices[depth_usize].len();
+                    let lane = &mut lanes[depth_usize];
+                    let slice_slot = lane.slices.len();
+                    // Untimed siblings share the same timestamp, so containment is ambiguous.
+                    if let Some(parent) = parent {
+                        lane.parent_indices.push(parent);
+                    }
 
                     let name_id = strings.intern(&action.name);
                     let category = if action.category.is_empty() {
@@ -93,7 +100,7 @@ pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> Trace
 
                     // Push directly onto the exact tree depth lane so 0 ns siblings never spill
                     // under a following positive-duration sibling.
-                    lane_slices[depth_usize].push(Slice {
+                    lane.slices.push(Slice {
                         start_ns,
                         dur_ns: 0,
                         name_id,
@@ -128,6 +135,7 @@ pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> Trace
                             stack.push(WalkStep::Enter {
                                 idx: child_idx,
                                 depth: next_depth,
+                                parent: Some(slice_slot),
                             });
                         }
                     }
@@ -146,7 +154,7 @@ pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> Trace
                     };
                     let children_span = cursor_ns.saturating_sub(start_ns);
                     let dur_ns = children_span.max(own_gpu_ns);
-                    lane_slices[depth_usize][slice_slot].dur_ns = dur_ns;
+                    lanes[depth_usize].slices[slice_slot].dur_ns = dur_ns;
                     cursor_ns = start_ns.saturating_add(dur_ns);
 
                     for (cname, &val) in &action.counters {
@@ -182,15 +190,16 @@ pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> Trace
         _ => "GPU".to_owned(),
     };
     let track_name_id = strings.intern(&queue_name);
-    let track = Track {
+    let mut track = Track {
         id: 0,
         name_id: track_name_id,
         kind: TrackKind::GpuQueue { queue_name },
         parent_id: None,
-        lanes: lane_slices.into_iter().map(DepthLane::new).collect(),
+        lanes,
         correlations,
         annotations,
     };
+    track.rebuild_indexes();
 
     let unit_map: HashMap<&str, Option<&str>> = capture
         .counters

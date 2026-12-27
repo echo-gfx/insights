@@ -30,7 +30,7 @@ use gpui_kit::{
     App, Context, Entity, ExternalPaths, FocusHandle, Focusable, IntoElement, Render, Subscription,
     Window, div, prelude::*, px,
 };
-use insights_model::{StringId, TraceSession, Track, TrackDomain, TrackId};
+use insights_model::{StringId, TraceSession, TrackDomain, TrackId};
 use insights_query::{
     MarkerSummary,
     comparison::{Instance, representative},
@@ -124,14 +124,7 @@ impl SelectedSlice {
                 .to_owned(),
             depth: hit.depth,
             slice_index: hit.slice_index,
-            marker_path: resolve_marker_path(
-                session,
-                track,
-                hit.depth,
-                slice.start_ns,
-                slice.end_ns(),
-                &name,
-            ),
+            marker_path: session.marker_path(track, hit.depth as usize, hit.slice_index),
             name,
             start_ns: slice.start_ns,
             dur_ns: slice.dur_ns,
@@ -653,41 +646,6 @@ impl Workspace {
         App::notify(cx, self.settings.entity_id());
         cx.notify();
     }
-}
-
-/// Builds the enclosing marker path for a slice inside `track` at `(depth, start_ns, end_ns)`.
-pub(crate) fn resolve_marker_path(
-    session: &TraceSession,
-    track: &Track,
-    depth: u16,
-    start_ns: u64,
-    end_ns: u64,
-    leaf_name: &str,
-) -> Vec<String> {
-    let mut path = Vec::with_capacity(depth as usize + 1);
-    let mut cur_start = start_ns;
-    let mut cur_end = end_ns;
-    for d in (0..depth as usize).rev() {
-        let Some(parent_lane) = track.lanes.get(d) else {
-            break;
-        };
-        let range = parent_lane.interval_range(cur_start, cur_end.max(cur_start.saturating_add(1)));
-        let found = parent_lane.slices[range]
-            .iter()
-            .find(|s| s.start_ns <= cur_start && s.end_ns() >= cur_end);
-        if let Some(parent) = found
-            && let Some(name) = session.strings.get(parent.name_id)
-        {
-            path.push(name.to_owned());
-            cur_start = parent.start_ns;
-            cur_end = parent.end_ns();
-        } else {
-            break;
-        }
-    }
-    path.reverse();
-    path.push(leaf_name.to_owned());
-    path
 }
 
 impl Focusable for Workspace {

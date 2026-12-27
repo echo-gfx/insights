@@ -58,30 +58,6 @@ fn normalized(path: &[String]) -> Vec<&str> {
         })
         .collect()
 }
-/// Walk the path leaf first. Comparing an occurrence need not allocate a
-/// string for every hit in an unframed trace.
-fn marker_names<'a>(
-    s: &'a TraceSession,
-    t: &'a Track,
-    d: usize,
-    i: usize,
-) -> impl Iterator<Item = &'a str> {
-    let leaf = &t.lanes[d].slices[i];
-    std::iter::successors(Some((d, leaf)), move |&(depth, slice)| {
-        let parent_depth = depth.checked_sub(1)?;
-        let lane = &t.lanes[parent_depth];
-        let parent = &lane.slices[lane.find_slice_at(slice.start_ns, 0)?];
-        (parent.end_ns() >= slice.end_ns()).then_some((parent_depth, parent))
-    })
-    .map(|(_, slice)| s.strings.get(slice.name_id).unwrap_or_default())
-}
-
-fn marker_path(s: &TraceSession, t: &Track, d: usize, i: usize) -> Vec<String> {
-    let mut path: Vec<_> = marker_names(s, t, d, i).map(str::to_owned).collect();
-    path.reverse();
-    path
-}
-
 /// Selection in the primary trace. An external event ID belongs to one asset,
 /// never to a whole trace, a marker name, or the other side of a comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,7 +110,7 @@ impl DebugContext {
             location.pass_id = attribute(s, t, depth, i, "pass_id");
             location.domain = Some(t.domain());
             location.queue = s.strings.get(t.name_id).map(str::to_owned);
-            location.marker_path = marker_path(s, t, depth as usize, i);
+            location.marker_path = s.marker_path(t, depth as usize, i);
             return Self {
                 location,
                 interval: Some((v.start_ns, v.end_ns())),
@@ -205,7 +181,7 @@ impl DebugContext {
                 if (track.id, depth, index) == (id, d as usize, i) {
                     found = true;
                 } else if (start, track.id, depth, index) < (time, id, d as usize, i)
-                    && marker_names(s, track, depth, index).eq(b
+                    && s.marker_names(track, depth, index).eq(b
                         .marker_path
                         .iter()
                         .rev()
@@ -388,12 +364,13 @@ pub fn resolve(s: &TraceSession, b: &Binding) -> Resolution {
                 queue: Some(s.strings.get(t.name_id).unwrap_or_default().into()),
             };
             if b.marker_path.is_empty()
-                || marker_names(s, t, depth, i).eq(b.marker_path.iter().rev().map(String::as_str))
+                || s.marker_names(t, depth, i)
+                    .eq(b.marker_path.iter().rev().map(String::as_str))
             {
                 exact.push(candidate());
             } else if exact.is_empty()
                 && !requested.is_empty()
-                && normalized(&marker_path(s, t, depth, i)) == requested
+                && normalized(&s.marker_path(t, depth, i)) == requested
             {
                 fallback.push(candidate());
             }

@@ -3,7 +3,7 @@ use insights_i18n::{t, tf};
 use insights_model::{StringId, TraceSession, TrackDomain};
 use insights_query::comparison::Instance;
 
-use crate::workspace::{GpuGaps, MarkerKey, SelectedSlice, resolve_marker_path};
+use crate::workspace::{GpuGaps, MarkerKey, SelectedSlice};
 
 use super::super::{HoverInfo, TimelinePanel};
 use super::{HitTarget, ROW_PITCH};
@@ -157,10 +157,20 @@ impl TimelinePanel {
                 let name = common_name
                     .and_then(|id| session.strings.get(id))
                     .map(str::to_owned);
-                let marker_path = name.as_deref().map(|leaf| MarkerKey {
-                    domain: track.domain(),
-                    path: resolve_marker_path(session, track, depth, min_start, max_end, leaf),
-                });
+                let marker_path = name
+                    .as_deref()
+                    .filter(|_| {
+                        // An aggregate spanning different parents has no single marker path.
+                        let d = depth as usize;
+                        d == 0
+                            || track.parent_index(d, range.start).is_some_and(|first| {
+                                Some(first) == track.parent_index(d, range.end - 1)
+                            })
+                    })
+                    .map(|_| MarkerKey {
+                        domain: track.domain(),
+                        path: session.marker_path(track, depth as usize, range.start),
+                    });
                 let title = match &name {
                     Some(n) => format!("{n} (×{})", range.len()),
                     None => tf!("ui.timeline.aggregated_x", v = range.len()),

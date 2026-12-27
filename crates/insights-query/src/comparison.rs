@@ -191,26 +191,10 @@ pub fn matches_path(
     index: usize,
     path: &[String],
 ) -> bool {
-    let Some(mut slice) = track.slice(depth, index) else {
-        return false;
-    };
-    let mut segments = path.iter().rev();
-    for d in (0..=depth as usize).rev() {
-        if !segments
-            .next()
-            .is_some_and(|name| session.strings.get(slice.name_id) == Some(name.as_str()))
-        {
-            return false;
-        }
-        if d == 0 {
-            break;
-        }
-        let Some(parent_idx) = track.lanes[d - 1].find_parent_of(slice) else {
-            break;
-        };
-        slice = &track.lanes[d - 1].slices[parent_idx];
-    }
-    segments.next().is_none()
+    !path.is_empty()
+        && session
+            .marker_names(track, depth as usize, index)
+            .eq(path.iter().rev().map(String::as_str))
 }
 
 /// None chooses the longest matching occurrence. A target selects the closest

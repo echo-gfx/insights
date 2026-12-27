@@ -259,6 +259,10 @@ pub struct LodBlock {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct DepthLane {
     pub slices: Vec<Slice>,
+    /// Indices into the preceding lane when the source supplies an action tree.
+    /// Empty for traces where nesting is inferred from time intervals.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parent_indices: Vec<usize>,
     #[serde(skip)]
     lod_levels: Vec<Vec<LodBlock>>,
 }
@@ -271,11 +275,14 @@ impl<'de> Deserialize<'de> for DepthLane {
         #[derive(Deserialize)]
         struct LaneData {
             slices: Vec<Slice>,
+            #[serde(default)]
+            parent_indices: Vec<usize>,
         }
 
         let data = LaneData::deserialize(deserializer)?;
         let mut lane = Self {
             slices: data.slices,
+            parent_indices: data.parent_indices,
             lod_levels: Vec::new(),
         };
         lane.rebuild_lod();
@@ -287,7 +294,7 @@ impl DepthLane {
     pub fn new(slices: Vec<Slice>) -> Self {
         let mut lane = Self {
             slices,
-            lod_levels: Vec::new(),
+            ..Self::default()
         };
         lane.rebuild_lod();
         lane
@@ -675,6 +682,15 @@ impl Track {
             .and_then(|lane| lane.slices.get(slice_index))
     }
 
+    pub fn parent_index(&self, depth: usize, index: usize) -> Option<usize> {
+        let parents = self.lanes.get(depth.checked_sub(1)?)?;
+        let lane = self.lanes.get(depth)?;
+        if let Some(&parent) = lane.parent_indices.get(index) {
+            return Some(parent);
+        }
+        parents.find_parent_of(lane.slices.get(index)?)
+    }
+
     pub fn correlation_key(&self, depth: u16, slice_index: usize) -> Option<u64> {
         let index = u32::try_from(slice_index).ok()?;
         self.correlations
@@ -839,6 +855,31 @@ impl TraceSession {
 
     pub fn total_slice_count(&self) -> usize {
         self.tracks.iter().map(Track::slice_count).sum()
+    }
+
+    /// Walk a marker path leaf first, without allocating for each candidate.
+    pub fn marker_names<'a>(
+        &'a self,
+        track: &'a Track,
+        depth: usize,
+        index: usize,
+    ) -> impl Iterator<Item = &'a str> {
+        std::iter::successors(Some((depth, index)), move |&(d, i)| {
+            Some((d.checked_sub(1)?, track.parent_index(d, i)?))
+        })
+        .map_while(|(d, i)| {
+            let slice = track.lanes.get(d)?.slices.get(i)?;
+            self.strings.get(slice.name_id)
+        })
+    }
+
+    pub fn marker_path(&self, track: &Track, depth: usize, index: usize) -> Vec<String> {
+        let mut path: Vec<_> = self
+            .marker_names(track, depth, index)
+            .map(str::to_owned)
+            .collect();
+        path.reverse();
+        path
     }
 }
 
@@ -1147,6 +1188,11 @@ mod tests {
         assert_eq!(parents.find_slice_at(100, 0), Some(1));
         assert_eq!(parents.find_parent_of(&child_at_zero), Some(0));
         assert_eq!(parents.find_parent_of(&child_at_100), Some(1));
+        let mut children = DepthLane::new(vec![child_at_zero, child_at_100]);
+        children.parent_indices = vec![0, 1];
+        let json = serde_json::to_string(&children).unwrap();
+        let decoded: DepthLane = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.parent_indices, [0, 1]);
     }
 
     #[test]
