@@ -3918,6 +3918,7 @@ dependencies = [
  "insights-query",
  "insights-rdc",
  "insights-tools",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",

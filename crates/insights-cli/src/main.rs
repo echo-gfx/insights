@@ -298,6 +298,7 @@ fn run(command: Option<Command>) -> Result<()> {
                     ..OpenOptions::default()
                 },
             )?;
+            output.check_bundle(&bundle)?;
             let a = analyze(
                 &bundle.session,
                 options.budget()?,
@@ -323,6 +324,8 @@ fn run(command: Option<Command>) -> Result<()> {
             };
             let base = open_with_trace_processor_prompt(&base, open_opts.clone())?;
             let head = open_with_trace_processor_prompt(&head, open_opts)?;
+            output.check_bundle(&base)?;
+            output.check_bundle(&head)?;
             let budget = options.budget()?;
             let c = compare(
                 &base.session,
@@ -360,10 +363,9 @@ fn run(command: Option<Command>) -> Result<()> {
             println!("{}", file.display());
         }
         Command::Links { path, output } => {
-            report::links(
-                &open_with_trace_processor_prompt(&path, OpenOptions::default())?,
-                &output,
-            )?;
+            let bundle = open_with_trace_processor_prompt(&path, OpenOptions::default())?;
+            output.check_bundle(&bundle)?;
+            report::links(&bundle, &output)?;
         }
         Command::Bind {
             manifest: file,

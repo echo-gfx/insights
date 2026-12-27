@@ -1,4 +1,4 @@
-use crate::output::Output;
+use crate::output::{Format, Output};
 use anyhow::Result;
 use insights_i18n::{t, tf, tr};
 use insights_rdc::ReplayBackend;
@@ -145,6 +145,11 @@ pub struct Replay {
 }
 
 pub fn replay(args: Replay) -> Result<()> {
+    let output = Output {
+        format: Format::Json,
+        output: args.output,
+    };
+    output.check_input(&args.path)?;
     let use_cache = !args.no_cache && args.python.is_none();
     let options = insights_rdc::ReplayOptions {
         python: args.python,
@@ -153,10 +158,5 @@ pub fn replay(args: Replay) -> Result<()> {
         ..insights_rdc::ReplayOptions::default()
     };
     let (capture, _) = insights_rdc::replay_with_options(&args.path, &options)?;
-    if let Some(file) = args.output {
-        fs::write(file, serde_json::to_vec_pretty(&capture)?)?;
-    } else {
-        println!("{}", serde_json::to_string_pretty(&capture)?);
-    }
-    Ok(())
+    output.emit(&serde_json::to_string_pretty(&capture)?)
 }
