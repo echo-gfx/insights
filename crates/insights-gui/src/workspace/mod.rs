@@ -9,6 +9,7 @@ mod pair;
 mod search;
 mod session_menu;
 mod toolbar;
+mod tools;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -42,6 +43,7 @@ use crate::views::CompareInspector;
 use docking::Layouts;
 pub(crate) use load::{ActiveLoad, GpuGaps, SessionSlot};
 use pair::PairState;
+pub(crate) use tools::{ToolAction, ToolRow};
 
 /// Loads the initial sessions (or empty Welcome state when `source` is `None`)
 /// and creates the workspace entity with its panels and views.
@@ -197,7 +199,7 @@ pub(crate) struct Workspace {
     _subscriptions: Vec<Subscription>,
     pub(crate) status_message: Option<String>,
     pub(crate) pending_tp_retry: Option<(load::LoadTarget, PathBuf, bool)>,
-    pub(crate) downloading_tp: bool,
+    pub(crate) downloads: Vec<ToolRow>,
     pub(crate) cache_stats: insights_tools::cache::CacheStats,
     compare: Entity<ComparePage>,
     settings: Entity<SettingsPage>,
@@ -290,7 +292,7 @@ impl Workspace {
             _subscriptions: vec![search_sub],
             status_message: None,
             pending_tp_retry: None,
-            downloading_tp: false,
+            downloads: ToolRow::scan(),
             cache_stats: insights_tools::cache::decode_cache_stats(),
             compare: cx.new(|cx| ComparePage::new(workspace.clone(), window, cx)),
             settings: cx.new(|cx| SettingsPage::new(workspace, cx)),
@@ -616,22 +618,6 @@ impl Workspace {
                 cx.notify();
             }
         }
-    }
-
-    /// Re-scans `PATH` and environment overrides for external vendor analysis tools.
-    pub(crate) fn rescan_bridge_tools(&mut self, cx: &mut Context<Self>) {
-        let tools = discover_all();
-        let count = tools.len();
-        self.bridge_tools = std::rc::Rc::new(tools);
-        self.cache_stats = insights_tools::cache::decode_cache_stats();
-        self.status_message = Some(tf!(
-            "ui.workspace.tool_scan_complete_detected",
-            count = count
-        ));
-        self.panels.notify_all(cx);
-        self.notify_compare(cx);
-        App::notify(cx, self.settings.entity_id());
-        cx.notify();
     }
 
     pub(crate) fn clear_decode_cache(&mut self, cx: &mut Context<Self>) {

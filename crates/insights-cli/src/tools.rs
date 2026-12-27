@@ -2,11 +2,24 @@ use crate::output::Output;
 use anyhow::Result;
 use insights_i18n::{t, tf, tr};
 use insights_rdc::ReplayBackend;
-use insights_tools::{ToolKind, discover};
+use insights_tools::{ToolKind, discover, downloads::Scope};
 use serde_json::json;
 use std::{fs, path::PathBuf};
 
-pub fn doctor(output: &Output, download_trace_processor: bool, clear_cache: bool) -> Result<()> {
+pub fn install_trace_processor(scope: Scope) -> Result<()> {
+    let (installed, version) = insights_tools::trace_processor::install(scope)?;
+    eprintln!(
+        "{}",
+        tf!(
+            "cli.tools.installed_trace_processor",
+            version = version,
+            path = installed.display()
+        )
+    );
+    Ok(())
+}
+
+pub fn doctor(output: &Output, download: Option<Scope>, clear_cache: bool) -> Result<()> {
     if clear_cache {
         let cleared = insights_tools::cache::clear_decode_caches()?;
         let mb = format!("{:.2}", cleared.bytes as f64 / (1024.0 * 1024.0));
@@ -19,16 +32,8 @@ pub fn doctor(output: &Output, download_trace_processor: bool, clear_cache: bool
             )
         );
     }
-    if download_trace_processor {
-        let installed = insights_tools::trace_processor::download_prebuilt()?;
-        eprintln!(
-            "{}",
-            tf!(
-                "cli.tools.installed_trace_processor",
-                version = insights_tools::trace_processor::TRACE_PROCESSOR_VERSION,
-                path = installed.display()
-            )
-        );
+    if let Some(scope) = download {
+        install_trace_processor(scope)?;
     }
     let mut lines = vec![
         format!(

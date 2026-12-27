@@ -111,13 +111,16 @@ insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --forma
 
 Inspect built-in readers, desktop build status, detected external tools, RenderDoc replay backend availability, decode cache size, environment variables, and platform diagnostics (`perf_event_paranoid` on Linux, ETW reminder on Windows).
 
+When a trace needs Trace Processor, interactive commands offer to download Perfetto and retry. For unattended runs set `INSIGHTS_AUTO_DOWNLOAD_TRACE_PROCESSOR=1`. See [installation scopes and discovery order](guide.md#language-preferences-and-external-tool-paths).
+
 ```sh
-insights doctor [--download-trace-processor] [--clear-cache] [--format <markdown|json|html>] [-o <FILE>]
+insights doctor [--download-trace-processor [--all-users]] [--clear-cache] [--format <markdown|json|html>] [-o <FILE>]
 ```
 
 | Option | Description |
 | --- | --- |
-| `--download-trace-processor` | Download and SHA-256 verify Google's official `trace_processor_shell` (Apache-2.0) into Echo Insights' managed cache. |
+| `--download-trace-processor` | Install or repair the current user's Perfetto suite, including `trace_processor_shell` (Apache-2.0). The CLI and desktop share the same verified installation. |
+| `--all-users` | Use with `--download-trace-processor` to install for everyone on this computer. Windows requests administrator approval. Linux uses `pkexec` or accepts the command from a root shell. |
 | `--clear-cache` | Clear cached decode and replay artifacts (`perfetto`, `nsys`, `utrace`, `pix`, `pix-timing`, `tracy`, `ngfx`, `etl`, `rdc`) without removing downloaded tool binaries. |
 
 ```sh
