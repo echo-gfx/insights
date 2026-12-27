@@ -133,17 +133,27 @@ impl Terminal {
     }
 
     fn state(&self, package: Package) -> PathState {
-        let mut state = PathState::Off;
+        let mut owned = 0;
+        let mut preexisting = 0;
+        let mut total = 0;
         for (kind, file) in package.files() {
+            total += 1;
             let name = kind.executable_names()[0];
             if self.owns(name, &self.dir.join(file)) {
-                return PathState::On;
-            }
-            if self.bin.join(name).symlink_metadata().is_ok() {
-                state = PathState::Preexisting;
+                owned += 1;
+            } else if self.bin.join(name).symlink_metadata().is_ok() {
+                preexisting += 1;
             }
         }
-        state
+        if owned == total && total > 0 {
+            PathState::On
+        } else if owned > 0 {
+            PathState::Partial
+        } else if preexisting > 0 {
+            PathState::Preexisting
+        } else {
+            PathState::Off
+        }
     }
 
     fn disable(&self, package: Package) -> io::Result<()> {
@@ -160,17 +170,43 @@ impl Terminal {
     }
 
     fn enable(&mut self, package: Package) -> io::Result<()> {
-        match self.state(package) {
+        let state = self.state(package);
+        match state {
             PathState::On => return Ok(()),
             PathState::Preexisting => return Err(io::ErrorKind::AlreadyExists.into()),
-            _ => {}
+            PathState::Off | PathState::Partial | PathState::Unavailable => {}
+        }
+        for (kind, file) in package.files() {
+            let name = kind.executable_names()[0];
+            if !self.owns(name, &self.dir.join(file))
+                && self.bin.join(name).symlink_metadata().is_ok()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "Terminal command already exists: {}",
+                        self.bin.join(name).display()
+                    ),
+                ));
+            }
         }
         fs::create_dir_all(&self.bin)?;
-        self.owned.clear();
+        if state == PathState::Off {
+            self.owned.clear();
+        }
         let mut create = || -> io::Result<()> {
             for (kind, file) in package.files() {
                 let name = kind.executable_names()[0];
                 let path = self.bin.join(name);
+                if self.owns(name, &self.dir.join(file)) {
+                    continue;
+                }
+                if path.symlink_metadata().is_ok() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        format!("Terminal command already exists: {}", path.display()),
+                    ));
+                }
                 symlink(self.dir.join(file), &path)?;
                 let meta = path.symlink_metadata()?;
                 self.owned.insert(name.into(), (meta.dev(), meta.ino()));
@@ -238,10 +274,30 @@ mod tests {
         fs::remove_file(&other)?;
         symlink("/elsewhere", &other)?;
         let terminal = Terminal::load(package, root, bin)?;
-        assert_eq!(terminal.state(package), PathState::On);
+        assert_eq!(terminal.state(package), PathState::Partial);
         terminal.disable(package)?;
         assert_eq!(other.read_link()?, Path::new("/elsewhere"));
         assert!(!shell.is_symlink());
+        Ok(())
+    }
+
+    #[test]
+    fn repairs_partial_terminal_integration_without_replacing_owned_links() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let bin = root.join("bin");
+        let package = package_for(TraceProcessor).unwrap();
+        let mut terminal = Terminal::load(package, root, bin.clone())?;
+        fs::create_dir(&bin)?;
+        terminal.enable(package)?;
+        let first = bin.join("trace_processor_shell");
+        let first_identity = first.symlink_metadata()?.ino();
+        fs::remove_file(bin.join("perfetto"))?;
+        let mut partial = Terminal::load(package, root, bin.clone())?;
+        assert_eq!(partial.state(package), PathState::Partial);
+        partial.enable(package)?;
+        assert_eq!(partial.state(package), PathState::On);
+        assert_eq!(first.symlink_metadata()?.ino(), first_identity);
         Ok(())
     }
 }

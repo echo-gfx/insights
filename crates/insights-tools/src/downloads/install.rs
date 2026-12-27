@@ -3,7 +3,7 @@ use crate::{ToolKind, canonical_path, is_executable, process::CancelToken};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs::{self, File},
     io::{self, Read},
@@ -73,6 +73,58 @@ pub(crate) fn digest(path: &Path, cancel: &CancelToken) -> io::Result<String> {
 }
 
 const RECEIPT: &str = ".insights-install.json";
+const STAGING_RECEIPT: &str = ".insights-staging";
+
+struct InstallStage(PathBuf);
+
+fn is_owned_stage(path: &Path, package: Package) -> bool {
+    let Ok(meta) = path.symlink_metadata() else {
+        return false;
+    };
+    if !meta.file_type().is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let invalid_permissions = meta.permissions().mode() & 0o777 != 0o711;
+        if invalid_permissions {
+            return false;
+        }
+    }
+    let marker = path.join(STAGING_RECEIPT);
+    if !marker
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_file())
+    {
+        return false;
+    }
+    let Ok(contents) = fs::read_to_string(marker) else {
+        return false;
+    };
+    let mut lines = contents.lines();
+    lines.next() == Some("echo-insights-staging-v1")
+        && lines.next() == Some(package.folder)
+        && lines.next().is_some_and(|size| size.parse::<u64>().is_ok())
+        && lines.next().is_none()
+}
+
+impl InstallStage {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for InstallStage {
+    fn drop(&mut self) {
+        if let Some(folder) = self.0.file_name().and_then(|name| name.to_str())
+            && let Some(package) = packages().find(|package| package.folder == folder)
+            && is_owned_stage(&self.0, package)
+        {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
@@ -81,16 +133,32 @@ struct Receipt {
     source: String,
     sha256: String,
     files: BTreeMap<PathBuf, u64>,
+    #[serde(default)]
+    links: BTreeMap<PathBuf, PathBuf>,
+    #[serde(default)]
+    directories: BTreeSet<PathBuf>,
+    #[serde(default)]
+    fingerprints: BTreeMap<PathBuf, (SystemTime, String)>,
     executables: BTreeMap<PathBuf, (SystemTime, String)>,
 }
 
-fn inventory(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, u64>) -> io::Result<()> {
+fn inventory(
+    root: &Path,
+    dir: &Path,
+    files: &mut BTreeMap<PathBuf, u64>,
+    links: &mut BTreeMap<PathBuf, PathBuf>,
+    directories: &mut BTreeSet<PathBuf>,
+) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
         let relative = path.strip_prefix(root).unwrap();
-        if entry.file_type()?.is_dir() {
-            inventory(root, &path, files)?;
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            directories.insert(relative.to_path_buf());
+            inventory(root, &path, files, links, directories)?;
+        } else if file_type.is_symlink() {
+            links.insert(relative.to_path_buf(), fs::read_link(path)?);
         } else if relative != Path::new(RECEIPT) {
             files.insert(relative.to_path_buf(), entry.metadata()?.len());
         }
@@ -106,7 +174,19 @@ impl Receipt {
         cancel: &CancelToken,
     ) -> io::Result<()> {
         let mut files = BTreeMap::new();
-        inventory(dir, dir, &mut files)?;
+        let mut links = BTreeMap::new();
+        let mut directories = BTreeSet::new();
+        inventory(dir, dir, &mut files, &mut links, &mut directories)?;
+        let fingerprints = files
+            .keys()
+            .map(|path| {
+                let file = dir.join(path);
+                Ok((
+                    path.clone(),
+                    (file.metadata()?.modified()?, digest(&file, cancel)?),
+                ))
+            })
+            .collect::<io::Result<BTreeMap<_, _>>>()?;
         let mut executables = BTreeMap::new();
         for (_, name) in package.files() {
             let path = dir.join(name);
@@ -127,6 +207,9 @@ impl Receipt {
             source: release.url,
             sha256: release.sha256,
             files,
+            links,
+            directories,
+            fingerprints,
             executables,
         };
         serde_json::to_writer(File::create_new(dir.join(RECEIPT))?, &receipt)?;
@@ -137,9 +220,31 @@ impl Receipt {
         if !dir.is_symlink()
             && !dir.join(RECEIPT).is_symlink()
             && let Ok(bytes) = fs::read(dir.join(RECEIPT))
-            && let Ok(receipt) = serde_json::from_slice::<Self>(&bytes)
+            && let Ok(mut receipt) = serde_json::from_slice::<Self>(&bytes)
             && receipt.package == package.folder
         {
+            // Receipts written before link metadata was added stored symlinks
+            // in `files`. Recover their ownership from the current directory
+            // so existing AMD installations remain manageable after upgrade.
+            let legacy_links = receipt
+                .files
+                .keys()
+                .filter_map(|path| {
+                    let full = dir.join(path);
+                    full.symlink_metadata()
+                        .is_ok_and(|meta| meta.file_type().is_symlink())
+                        .then(|| {
+                            fs::read_link(full)
+                                .ok()
+                                .map(|target| (path.clone(), target))
+                        })
+                        .flatten()
+                })
+                .collect::<Vec<_>>();
+            for (path, target) in legacy_links {
+                receipt.files.remove(&path);
+                receipt.links.insert(path, target);
+            }
             return Ok(receipt);
         }
         Err(io::Error::other(format!(
@@ -149,12 +254,42 @@ impl Receipt {
     }
 
     fn healthy(&self, package: Package, dir: &Path) -> bool {
-        // A missing runtime invalidates the suite for both discovery and settings.
         if !self.files.iter().all(|(path, &len)| {
             dir.join(path)
                 .symlink_metadata()
-                .is_ok_and(|meta| meta.len() == len)
+                .is_ok_and(|meta| meta.file_type().is_file() && meta.len() == len)
         }) {
+            return false;
+        }
+        if !self.links.iter().all(|(path, target)| {
+            let path = dir.join(path);
+            path.symlink_metadata()
+                .is_ok_and(|meta| meta.file_type().is_symlink())
+                && fs::read_link(path).is_ok_and(|actual| actual == *target)
+        }) {
+            return false;
+        }
+        if !self.directories.is_empty()
+            && !self.directories.iter().all(|path| {
+                dir.join(path)
+                    .symlink_metadata()
+                    .is_ok_and(|meta| meta.file_type().is_dir())
+            })
+        {
+            return false;
+        }
+        if !self
+            .fingerprints
+            .iter()
+            .all(|(path, (modified, expected))| {
+                let file = dir.join(path);
+                let Ok(meta) = file.metadata() else {
+                    return false;
+                };
+                meta.modified().ok() == Some(*modified)
+                    || digest(&file, &CancelToken::new()).is_ok_and(|actual| actual == *expected)
+            })
+        {
             return false;
         }
         package.files().all(|(_, name)| {
@@ -178,10 +313,26 @@ impl Receipt {
     fn check_owned(package: Package, dir: &Path) -> io::Result<()> {
         let receipt = Self::load(package, dir)?;
         let mut files = BTreeMap::new();
-        inventory(dir, dir, &mut files)?;
-        if let Some(extra) = files.keys().find(|p| !receipt.files.contains_key(*p)) {
+        let mut links = BTreeMap::new();
+        let mut directories = BTreeSet::new();
+        inventory(dir, dir, &mut files, &mut links, &mut directories)?;
+        if let Some(extra) = files
+            .keys()
+            .chain(links.keys())
+            .find(|p| !receipt.files.contains_key(*p) && !receipt.links.contains_key(*p))
+        {
             return Err(io::Error::other(format!(
                 "Unmanaged file: {}",
+                dir.join(extra).display()
+            )));
+        }
+        if !receipt.directories.is_empty()
+            && let Some(extra) = directories
+                .iter()
+                .find(|path| !receipt.directories.contains(*path))
+        {
+            return Err(io::Error::other(format!(
+                "Unmanaged directory: {}",
                 dir.join(extra).display()
             )));
         }
@@ -207,14 +358,47 @@ pub(crate) fn fallback_executable(kind: ToolKind, path: &Path) -> bool {
 }
 
 impl Package {
-    // Both local and elevated installers stage in the destination filesystem.
-    // Include the expected byte count in the temporary directory name so the
-    // UI can observe curl's output without passing writable paths to a worker.
-    fn staging_dir(self, root: &Path, size: u64) -> io::Result<tempfile::TempDir> {
-        tempfile::Builder::new()
-            .prefix(&format!(".{}-install-", self.folder))
-            .suffix(&format!(".{size}"))
-            .tempdir_in(root)
+    // Stage inside the destination filesystem. The fixed suite directory is
+    // protected by the install lock and exposes archive length for UI progress.
+    fn staging_dir(self, root: &Path, size: u64) -> io::Result<InstallStage> {
+        let stage_root = root.join(".insights-staging");
+        match fs::create_dir(&stage_root) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let meta = fs::symlink_metadata(&stage_root)?;
+        if !meta.file_type().is_dir() {
+            return Err(io::Error::other("Invalid staging directory"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o022 != 0 {
+                return Err(io::Error::other(
+                    "Staging directory is writable by other users",
+                ));
+            }
+            fs::set_permissions(&stage_root, fs::Permissions::from_mode(0o711))?;
+        }
+
+        let stage = InstallStage(stage_root.join(self.folder));
+        fs::create_dir(stage.path())?;
+        let marker = format!("echo-insights-staging-v1\n{}\n{size}\n", self.folder);
+        if let Err(error) = fs::write(stage.path().join(STAGING_RECEIPT), marker) {
+            let _ = fs::remove_dir_all(stage.path());
+            return Err(error);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(error) = fs::set_permissions(stage.path(), fs::Permissions::from_mode(0o711))
+            {
+                let _ = fs::remove_dir_all(stage.path());
+                return Err(error);
+            }
+        }
+        Ok(stage)
     }
 
     pub fn progress(self, scope: Scope) -> Option<InstallProgress> {
@@ -222,18 +406,22 @@ impl Package {
     }
 
     fn progress_in(self, root: &Path) -> Option<InstallProgress> {
-        let prefix = format!(".{}-install-", self.folder);
-        let dir = fs::read_dir(root)
-            .ok()?
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
-            .filter(|e| e.file_type().is_ok_and(|ty| ty.is_dir()))
-            .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())?
-            .path();
+        let dir = root.join(".insights-staging").join(self.folder);
+        if !dir
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_dir())
+        {
+            return None;
+        }
+        let marker = fs::read_to_string(dir.join(STAGING_RECEIPT)).ok()?;
+        let mut lines = marker.lines();
+        if lines.next()? != "echo-insights-staging-v1" || lines.next()? != self.folder {
+            return None;
+        }
+        let total = lines.next()?.parse::<u64>().ok()?;
         if dir.join("content").is_dir() {
             return Some(InstallProgress::Installing);
         }
-        let total = dir.extension()?.to_str()?.parse::<u64>().ok()?;
         let bytes = dir.join("download").metadata().ok()?.len();
         Some(if bytes >= total {
             InstallProgress::Verifying
@@ -277,6 +465,7 @@ impl Package {
     fn apply_local(self, scope: Scope, action: Action, cancel: &CancelToken) -> io::Result<()> {
         let root = scope.root()?;
         let _lock = lock(&root, self.folder)?;
+        cleanup_staging(&root, self)?;
         let dest = root.join(self.folder);
         let backup = root.join(format!(".{}.previous", self.folder));
         recover(self, &dest, &backup)?;
@@ -293,10 +482,10 @@ impl Package {
                     Receipt::check_owned(self, &dest)?;
                 }
                 let release = self.release(cancel)?;
-                let temp = self.staging_dir(&root, release.size)?;
-                let file = temp.path().join("download");
+                let stage_root = self.staging_dir(&root, release.size)?;
+                let file = stage_root.path().join("download");
                 release.download(&file, cancel)?;
-                let stage = temp.path().join("content");
+                let stage = stage_root.path().join("content");
                 archive::unpack(self, &release, &file, &stage, cancel)?;
                 Receipt::write(self, &stage, release, cancel)?;
                 check_cancel(cancel)?;
@@ -328,14 +517,40 @@ pub(super) fn lock(root: &Path, id: &str) -> io::Result<InstallLock> {
     Ok(InstallLock(file))
 }
 
-// Recover an interrupted swap before starting a new operation. Never delete
-// a backup unless the current directory also belongs to this suite.
+// Recover an interrupted swap before starting a new operation. Keep an
+// unhealthy destination aside instead of discarding a healthy backup.
 fn recover(package: Package, dest: &Path, backup: &Path) -> io::Result<()> {
     if backup.try_exists()? {
         Receipt::check_owned(package, backup)?;
+        let backup_receipt = Receipt::load(package, backup)?;
+        if !backup_receipt.healthy(package, backup) {
+            return Err(io::Error::other(format!(
+                "Unhealthy recovery backup: {}",
+                backup.display()
+            )));
+        }
         if dest.try_exists()? {
-            Receipt::load(package, dest)?;
-            fs::remove_dir_all(backup)?;
+            let dest_receipt = Receipt::load(package, dest).map_err(|_| {
+                io::Error::other(format!(
+                    "Refusing to replace unmanaged tool directory: {}",
+                    dest.display()
+                ))
+            })?;
+            if dest_receipt.healthy(package, dest) {
+                Receipt::check_owned(package, dest)?;
+                fs::remove_dir_all(backup)?;
+            } else {
+                let quarantine = tempfile::Builder::new()
+                    .prefix(&format!(".{}-recovery-", package.folder))
+                    .tempdir_in(dest.parent().unwrap())?;
+                let quarantined = quarantine.path().join(package.folder);
+                fs::rename(dest, &quarantined)?;
+                if let Err(error) = fs::rename(backup, dest) {
+                    let _ = fs::rename(&quarantined, dest);
+                    return Err(error);
+                }
+                let _ = quarantine.keep();
+            }
         } else {
             fs::rename(backup, dest)?;
         }
@@ -354,6 +569,45 @@ fn replace(package: Package, stage: &Path, dest: &Path, backup: &Path) -> io::Re
         return Err(err);
     }
     fs::remove_dir_all(backup)
+}
+
+fn cleanup_staging(root: &Path, package: Package) -> io::Result<()> {
+    let stage_root = root.join(".insights-staging");
+    let meta = match fs::symlink_metadata(&stage_root) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if !meta.file_type().is_dir() {
+        return Err(io::Error::other("Invalid staging directory"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let writable_by_others = meta.permissions().mode() & 0o022 != 0;
+        if writable_by_others {
+            return Err(io::Error::other(
+                "Staging directory is writable by other users",
+            ));
+        }
+    }
+    let stage = stage_root.join(package.folder);
+    match stage.symlink_metadata() {
+        Ok(meta) if meta.file_type().is_dir() => {
+            if is_owned_stage(&stage, package) {
+                fs::remove_dir_all(stage)?;
+            } else {
+                return Err(io::Error::other(format!(
+                    "Unmanaged staging directory: {}",
+                    stage.display()
+                )));
+            }
+        }
+        Ok(_) => return Err(io::Error::other("Invalid staging directory")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    Ok(())
 }
 
 fn uninstall(
@@ -443,8 +697,27 @@ mod tests {
         fs::create_dir(stage.path().join("content"))?;
         assert_eq!(progress(), Some(InstallProgress::Installing));
         drop(file);
-        stage.close()?;
+        drop(stage);
         assert_eq!(progress(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_only_removes_receipted_staging_directories() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let package = package_for(Tracy).unwrap();
+        let managed = package.staging_dir(root.path(), 100)?;
+        let managed_path = managed.path().to_owned();
+        std::mem::forget(managed);
+        let user = root
+            .path()
+            .join(".insights-staging/.tracy-install-local-notes.100");
+        fs::create_dir(&user)?;
+        fs::write(user.join("notes.txt"), "Keep this file")?;
+        cleanup_staging(root.path(), package)?;
+        assert!(!managed_path.exists());
+        assert_eq!(fs::read(user.join("notes.txt"))?, b"Keep this file");
+        assert!(user.exists());
         Ok(())
     }
 
@@ -472,6 +745,7 @@ mod tests {
 
     fn stage_suite(package: Package, dest: &Path, version: &str) -> io::Result<()> {
         fs::create_dir_all(dest)?;
+        fs::create_dir(dest.join("managed"))?;
         for (_, name) in package.files() {
             let path = dest.join(name);
             fs::write(&path, version)?;
@@ -527,6 +801,53 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn receipts_preserve_and_validate_archive_symlinks() -> io::Result<()> {
+        let package = package_for(Tracy).unwrap();
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join(package.folder);
+        stage_suite(package, &dir, "v1")?;
+        fs::remove_file(dir.join(RECEIPT))?;
+        std::os::unix::fs::symlink("runtime", dir.join("runtime-link"))?;
+        Receipt::write(package, &dir, release(), &CancelToken::new())?;
+        let receipt = Receipt::load(package, &dir)?;
+        assert!(receipt.healthy(package, &dir));
+        let receipt_path = dir.join(RECEIPT);
+        let mut legacy: serde_json::Value = serde_json::from_reader(File::open(&receipt_path)?)?;
+        legacy["files"]["runtime-link"] =
+            serde_json::json!(fs::metadata(dir.join("runtime"))?.len());
+        legacy["links"] = serde_json::json!({});
+        fs::write(&receipt_path, serde_json::to_vec(&legacy)?)?;
+        let migrated = Receipt::load(package, &dir)?;
+        assert!(migrated.healthy(package, &dir));
+        fs::remove_file(dir.join("runtime-link"))?;
+        std::os::unix::fs::symlink("other-runtime", dir.join("runtime-link"))?;
+        assert!(!migrated.healthy(package, &dir));
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_quarantines_an_unhealthy_destination() -> io::Result<()> {
+        let package = package_for(Tracy).unwrap();
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let dest = root.join(package.folder);
+        let backup = root.join(format!(".{}.previous", package.folder));
+        stage_suite(package, &dest, "broken")?;
+        stage_suite(package, &backup, "v1")?;
+        fs::remove_file(dest.join("runtime"))?;
+        recover(package, &dest, &backup)?;
+        assert_eq!(Receipt::load(package, &dest)?.version, "v1");
+        assert!(root.read_dir()?.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".tracy-recovery-")
+        }));
+        Ok(())
+    }
+
     #[test]
     fn incomplete_suite_and_failed_swap_preserve_the_previous_installation() -> io::Result<()> {
         let package = package_for(Tracy).unwrap();
@@ -554,6 +875,10 @@ mod tests {
         for (_, name) in package.files() {
             assert_eq!(fs::read(dest.join(name))?, b"old");
         }
+        fs::write(dest.join("runtime"), "changed")?;
+        assert!(!Receipt::load(package, &dest)?.healthy(package, &dest));
+        fs::write(dest.join("runtime"), "library")?;
+        assert!(Receipt::load(package, &dest)?.healthy(package, &dest));
         fs::remove_file(dest.join("runtime"))?;
         assert!(!Receipt::load(package, &dest)?.healthy(package, &dest));
         assert!(!fallback_executable(Tracy, &dest.join(first)));
@@ -567,6 +892,8 @@ mod tests {
         assert!(fallback_executable(Tracy, &dest.join(first)));
         fs::write(dest.join(first), "truncated")?;
         assert!(!Receipt::load(package, &dest)?.healthy(package, &dest));
+        fs::create_dir(dest.join("user-empty"))?;
+        assert!(Receipt::check_owned(package, &dest).is_err());
         fs::write(dest.join("mine"), "custom")?;
         assert!(Receipt::check_owned(package, &dest).is_err());
         Ok(())

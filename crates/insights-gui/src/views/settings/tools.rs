@@ -93,7 +93,7 @@ fn suite_menu(
         })
     };
     if package.downloadable() {
-        if !status.instances.is_empty() {
+        if package.update_checkable() && !status.instances.is_empty() {
             let ws = workspace.clone();
             menu = menu.item(
                 PopupMenuItem::new(t!("ui.settings.check_updates")).on_click(
@@ -239,7 +239,10 @@ impl SettingsPage {
         let status = &row.status;
         let p = status.package;
         let open = self.expanded == Some(p.kind);
-        let executable = ws.bridge_tools.iter().find(|tool| tool.kind == p.kind);
+        let executable = p
+            .components
+            .iter()
+            .find_map(|kind| ws.bridge_tools.iter().find(|tool| tool.kind == *kind));
         let external_dir = executable
             .filter(|_| status.instances.is_empty())
             .and_then(|tool| tool.executable.parent());
@@ -258,6 +261,14 @@ impl SettingsPage {
             (row.saved_path(kind).is_some() || kind.environment_path().is_some())
                 && !ws.bridge_tools.iter().any(|tool| tool.kind == kind)
         });
+        let environment_configured = p
+            .components
+            .iter()
+            .any(|kind| kind.environment_path().is_some());
+        let saved_configured = p
+            .components
+            .iter()
+            .any(|kind| row.saved_path(*kind).is_some());
         let (caption, color) = if let Some((action, _)) = &row.running {
             let label = match (action, row.progress) {
                 (_, Some(InstallProgress::Downloading(percent))) => format!("{percent}%"),
@@ -270,9 +281,9 @@ impl SettingsPage {
             (label, theme.muted_foreground)
         } else if invalid_path {
             (t!("ui.settings.invalid_path").into(), theme.warning)
-        } else if p.kind.environment_path().is_some() {
+        } else if environment_configured {
             (t!("ui.settings.environment").to_owned(), theme.success)
-        } else if row.saved_path(p.kind).is_some() {
+        } else if saved_configured {
             (t!("ui.settings.custom_path").to_owned(), theme.success)
         } else if let Some(instance) = primary {
             let scope = scope_name(instance.scope);
@@ -519,12 +530,15 @@ impl SettingsPage {
             .flex()
             .flex_col()
             .children(row.status.instances.iter().map(|instance| {
-                let active = ws.bridge_tools.iter().any(|tool| {
-                    tool.kind == p.kind && tool.executable.starts_with(&instance.directory)
+                let active = p.components.iter().any(|kind| {
+                    ws.bridge_tools.iter().any(|tool| {
+                        tool.kind == *kind && tool.executable.starts_with(&instance.directory)
+                    })
                 });
                 let ws = self.workspace.clone();
                 let scope = instance.scope;
                 let label = match instance.path {
+                    PathState::Partial => t!("ui.settings.path_partial"),
                     PathState::Preexisting => t!("ui.settings.path_existing"),
                     PathState::Unavailable => t!("ui.settings.path_unavailable"),
                     _ => t!("ui.settings.terminal"),
@@ -554,11 +568,12 @@ impl SettingsPage {
                             .xsmall()
                             .checked(matches!(
                                 instance.path,
-                                PathState::On | PathState::Preexisting
+                                PathState::On | PathState::Partial | PathState::Preexisting
                             ))
                             .disabled(
                                 row.running.is_some()
                                     || !(instance.path == PathState::On
+                                        || instance.path == PathState::Partial
                                         || (instance.path == PathState::Off && instance.healthy)),
                             )
                             .label(label)
@@ -604,7 +619,14 @@ impl SettingsPage {
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| key.to_owned());
         let hint = if invalid {
-            format!("{} · {key}\n{path}", t!("ui.settings.invalid_path"))
+            let precedence = environment
+                .as_ref()
+                .map(|_| format!("\n{}", t!("ui.settings.environment_precedence")))
+                .unwrap_or_default();
+            format!(
+                "{} · {key}\n{path}{precedence}",
+                t!("ui.settings.invalid_path")
+            )
         } else if tool.is_some() {
             format!("{path}\n{key}")
         } else {
@@ -642,7 +664,7 @@ impl SettingsPage {
                             .build(window, cx)
                     }),
             )
-            .when(tool.is_some(), |el| {
+            .when(tool.is_some() || configured.is_some(), |el| {
                 el.child(
                     style::button(format!("copy-{key}"))
                         .ghost()

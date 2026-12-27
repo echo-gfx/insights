@@ -24,6 +24,7 @@ use std::{fs, io, path::PathBuf};
 pub enum PathState {
     Off,
     On,
+    Partial,
     Preexisting,
     Unavailable,
 }
@@ -195,6 +196,10 @@ pub(crate) fn installed(kind: ToolKind) -> Option<PathBuf> {
 }
 
 impl Package {
+    pub fn update_checkable(self) -> bool {
+        matches!(self.kind, TraceProcessor | Tracy | PresentMon)
+    }
+
     pub fn downloadable(self) -> bool {
         match self.kind {
             TraceProcessor => trace_processor::current_prebuilt().is_some(),

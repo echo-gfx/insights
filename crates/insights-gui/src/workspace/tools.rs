@@ -97,7 +97,7 @@ impl Workspace {
     }
 
     pub(crate) fn check_updates(&mut self, cx: &mut Context<Self>) {
-        for package in downloads::packages().filter(|p| p.downloadable()) {
+        for package in downloads::packages().filter(|p| p.downloadable() && p.update_checkable()) {
             self.manage_tool(package, ToolAction::Check, cx);
         }
     }

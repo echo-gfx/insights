@@ -89,7 +89,7 @@ impl Package {
             _ => return Err(io::ErrorKind::Unsupported.into()),
         };
         let url = format!("https://api.github.com/repos/{repository}/releases/latest");
-        let bytes = fetch(&url, None, 4 << 20, cancel)?;
+        let bytes = fetch(&url, None, 4 << 20, false, cancel)?;
         self.github_release(repository, serde_json::from_slice(&bytes)?)
     }
 
@@ -150,13 +150,39 @@ impl Release {
         // Resume interrupted large vendor archives. Always verify the entire
         // resulting file, including the prefix from the previous attempt.
         for attempt in 0..3 {
-            match fetch(&self.url, Some(file), self.size, cancel) {
-                Ok(_) => break,
+            if file.metadata().is_ok_and(|meta| meta.len() == self.size)
+                && self.verify(file, cancel).is_ok()
+            {
+                return Ok(());
+            }
+            let resume = file
+                .metadata()
+                .is_ok_and(|meta| meta.len() > 0 && meta.len() < self.size);
+            match fetch(&self.url, Some(file), self.size, resume, cancel) {
+                Ok(_) => match self.verify(file, cancel) {
+                    Ok(()) => return Ok(()),
+                    Err(error)
+                        if error.kind() == io::ErrorKind::Interrupted
+                            || cancel.is_cancelled()
+                            || attempt == 2 =>
+                    {
+                        return Err(error);
+                    }
+                    Err(_) => {
+                        let _ = fs::remove_file(file);
+                    }
+                },
                 Err(e) if cancel.is_cancelled() || attempt == 2 || !file.exists() => return Err(e),
-                Err(_) => continue,
+                Err(_) => {
+                    // Some mirrors reject HTTP range requests. Drop the
+                    // partial file before the next attempt and retry cleanly.
+                    if resume {
+                        let _ = fs::remove_file(file);
+                    }
+                }
             }
         }
-        self.verify(file, cancel)
+        Err(io::Error::other("Download failed after retries"))
     }
 
     pub fn verify(&self, file: &Path, cancel: &CancelToken) -> io::Result<()> {
@@ -173,7 +199,13 @@ impl Release {
     }
 }
 
-fn fetch(url: &str, dest: Option<&Path>, limit: u64, cancel: &CancelToken) -> io::Result<Vec<u8>> {
+fn fetch(
+    url: &str,
+    dest: Option<&Path>,
+    limit: u64,
+    resume: bool,
+    cancel: &CancelToken,
+) -> io::Result<Vec<u8>> {
     #[cfg(windows)]
     let mut command = Command::new(super::windows::system_curl()?);
     #[cfg(not(windows))]
@@ -190,11 +222,19 @@ fn fetch(url: &str, dest: Option<&Path>, limit: u64, cancel: &CancelToken) -> io
             "5",
             "--connect-timeout",
             "20",
+            "--retry",
+            "2",
+            "--retry-delay",
+            "1",
             "--max-filesize",
         ])
         .arg(limit.to_string());
     if let Some(dest) = dest {
-        command.args(["-C", "-", "-o"]).arg(dest);
+        if resume {
+            command.args(["-C", "-", "-o"]).arg(dest);
+        } else {
+            command.arg("-o").arg(dest);
+        }
     }
     let timeout = Duration::from_secs(if dest.is_some() { 1800 } else { 60 });
     let result = run_with_timeout_and_cancel(command.arg(url), timeout, Some(cancel))
