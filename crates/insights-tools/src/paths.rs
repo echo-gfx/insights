@@ -12,7 +12,7 @@ pub(crate) fn non_empty_env(var: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn absolute_env_dir(var: &str) -> Option<PathBuf> {
+pub(crate) fn absolute_env_dir(var: &str) -> Option<PathBuf> {
     non_empty_env(var).filter(|path| path.is_absolute())
 }
 

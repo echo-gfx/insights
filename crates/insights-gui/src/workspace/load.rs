@@ -244,7 +244,7 @@ impl Workspace {
     /// matching what the status bar reports.
     pub(super) fn is_busy(&self) -> bool {
         self.active_load().is_some()
-            || self.downloading_tp
+            || self.downloads.iter().any(|row| row.running.is_some())
             || (self.page == AppPage::Compare && (self.pair.loading || self.pair.locating))
     }
 
@@ -256,7 +256,7 @@ impl Workspace {
         }
     }
 
-    fn start_load(
+    pub(super) fn start_load(
         &mut self,
         target: LoadTarget,
         path: Option<PathBuf>,
@@ -330,10 +330,8 @@ impl Workspace {
                     Err(err) => {
                         if insights_ingest::perfetto::is_missing_trace_processor(&err) {
                             ws.pending_tp_retry = retry_path.clone().map(|p| (target, p, no_cache));
-                            ws.status_message = Some(tf!(
-                                "ui.load.trace_processor_not_installed",
-                                version = insights_tools::trace_processor::TRACE_PROCESSOR_VERSION
-                            ));
+                            ws.status_message =
+                                Some(t!("ui.load.trace_processor_not_installed").into());
                         } else {
                             ws.status_message = Some(tf!(
                                 "ui.load.could_not_load_trace",
@@ -419,50 +417,6 @@ impl Workspace {
         self.reset_primary(cx);
         self.swap_pair(cx);
         self.status_message = Some(t!("ui.load.swapped_base_and_head").into());
-    }
-    pub(crate) fn download_trace_processor(&mut self, cx: &mut Context<Self>) {
-        if self.downloading_tp {
-            return;
-        }
-        self.downloading_tp = true;
-        self.status_message = Some(tf!(
-            "ui.load.downloading_trace_processor",
-            version = insights_tools::trace_processor::TRACE_PROCESSOR_VERSION
-        ));
-        App::notify(cx, self.settings.entity_id());
-        cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { insights_tools::trace_processor::download_prebuilt() });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |ws, cx| {
-                ws.downloading_tp = false;
-                match result {
-                    Ok(installed) => {
-                        ws.rescan_bridge_tools(cx);
-                        // Re-check live pending_tp_retry so opening another trace mid-download is never clobbered.
-                        if let Some((target, path, no_cache)) = ws.pending_tp_retry.take() {
-                            ws.start_load(target, Some(path), no_cache, cx);
-                        } else {
-                            ws.status_message = Some(tf!(
-                                "ui.load.downloaded_trace_processor",
-                                path = installed.display()
-                            ));
-                            App::notify(cx, ws.settings.entity_id());
-                            cx.notify();
-                        }
-                    }
-                    Err(err) => {
-                        ws.status_message =
-                            Some(tf!("ui.load.failed_download_trace_processor", err = err));
-                        App::notify(cx, ws.settings.entity_id());
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
     }
 }
 

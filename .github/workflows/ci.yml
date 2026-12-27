@@ -87,6 +87,9 @@ jobs:
           key: ${{ matrix.toolchain }}
           cache-bin: false
       - run: cargo check --locked ${{ matrix.args }}
+      - name: Test tool management and PATH ownership on Windows
+        if: matrix.toolchain == 'stable'
+        run: cargo test --locked -p insights-tools
 
   deps:
     runs-on: ubuntu-latest
