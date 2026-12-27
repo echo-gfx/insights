@@ -207,11 +207,29 @@ fn summarize_and_diff_isolate_domains_and_clip_time_ranges() {
 }
 
 #[test]
+fn a_single_counter_point_is_inside_the_recording() {
+    let session = insights_ingest::chrome::parse(
+        br#"[{"ph":"C","name":"Load","ts":50,"args":{"value":42}}]"#.as_slice(),
+    )
+    .unwrap();
+    assert_eq!(session.end_ns, 1);
+    let range = (session.start_ns, session.end_ns);
+    assert_eq!(
+        analysis::counter_stats(&session, range.0, range.1)[0].count,
+        1
+    );
+    assert_eq!(
+        query_counter_lod(&session.counters[0], range.0, range.1, 10).visible_max,
+        42.0
+    );
+}
+
+#[test]
 fn counter_lod_preserves_peaks_and_boundaries() {
-    let track = CounterTrack {
-        name: "GPU Util".to_owned(),
-        unit: Some("ratio".to_owned()),
-        samples: vec![
+    let track = CounterTrack::new(
+        "GPU Util".to_owned(),
+        Some("ratio".to_owned()),
+        vec![
             CounterSample {
                 timestamp_ns: 0,
                 value: 0.2,
@@ -233,8 +251,8 @@ fn counter_lod_preserves_peaks_and_boundaries() {
                 value: 0.3,
             },
         ],
-    };
-    let result = query_counter_lod(&track, 0, 100, 10);
+    );
+    let result = query_counter_lod(&track, 0, 101, 10);
     assert_eq!(result.buckets.len(), 3);
     assert_eq!(result.buckets[0].min_value, 0.2);
     assert_eq!(result.buckets[0].max_value, 0.9);
@@ -242,6 +260,15 @@ fn counter_lod_preserves_peaks_and_boundaries() {
     assert_eq!(result.buckets[0].sample_count, 3);
     assert_eq!(result.visible_max, 0.9);
     assert_eq!(result.track_min, 0.2);
+
+    let zoom = query_counter_lod(&track, 50, 100, 10);
+    assert_eq!(zoom.buckets.len(), 1);
+    assert_eq!(zoom.buckets[0].sample_count, 1);
+    assert_eq!((zoom.visible_min, zoom.visible_max), (0.6, 0.6));
+    assert_eq!((zoom.track_min, zoom.track_max), (0.2, 0.9));
+    for (lo, hi) in [(3, 50), (101, 200)] {
+        assert!(query_counter_lod(&track, lo, hi, 10).buckets.is_empty());
+    }
 }
 
 #[test]
@@ -341,6 +368,40 @@ fn overlaps_are_counted_once() {
         6
     );
     assert_eq!(detect_gpu_bubbles(&s, Some((3, 6)), 1).total_active_ns, 3);
+}
+
+#[test]
+fn visible_flows_preserve_priority_stride_and_reverse_edges() {
+    let mut session = TraceSession::empty();
+    session.flows = (0..12)
+        .rev()
+        .map(|i| FlowEdge {
+            flow_id: i,
+            kind: if i % 3 == 0 {
+                FlowKind::CpuToGpu
+            } else {
+                FlowKind::CrossTrack
+            },
+            src_track_id: 0,
+            src_depth: 0,
+            src_slice_index: i as u32,
+            src_ts_ns: i * 10 + 5,
+            dst_track_id: 1,
+            dst_depth: 0,
+            dst_slice_index: i as u32,
+            dst_ts_ns: i * 10,
+        })
+        .collect();
+    let ids = |start, end, limit| {
+        query_visible_flows(&session, start, end, limit)
+            .into_iter()
+            .map(|e| e.flow_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(12, 33, 3), [3, 2, 1]);
+    assert_eq!(ids(0, 120, 2), [9, 3]);
+    assert_eq!(ids(0, 120, 4), [9, 6, 3, 0]);
+    assert_eq!(ids(0, 120, 6), [0, 3, 5, 6, 9, 11]);
 }
 
 #[test]
@@ -568,18 +629,18 @@ fn zero_duration_hierarchy_bubbles_recursive_bottom_up_and_finite_counters() {
 
     // 4. counter_stats must ignore non-finite values and drop all-NaN tracks.
     let mut c_session = TraceSession::empty();
-    c_session.counters.push(insights_model::CounterTrack {
-        name: "BadOnly".into(),
-        unit: None,
-        samples: vec![insights_model::CounterSample {
+    c_session.counters.push(CounterTrack::new(
+        "BadOnly".into(),
+        None,
+        vec![CounterSample {
             timestamp_ns: 10,
             value: f64::NAN,
         }],
-    });
-    c_session.counters.push(insights_model::CounterTrack {
-        name: "Mixed".into(),
-        unit: None,
-        samples: vec![
+    ));
+    c_session.counters.push(CounterTrack::new(
+        "Mixed".into(),
+        None,
+        vec![
             insights_model::CounterSample {
                 timestamp_ns: 10,
                 value: f64::INFINITY,
@@ -593,7 +654,7 @@ fn zero_duration_hierarchy_bubbles_recursive_bottom_up_and_finite_counters() {
                 value: 30.0,
             },
         ],
-    });
+    ));
     let stats = analysis::counter_stats(&c_session, 0, 100);
     assert_eq!(stats.len(), 1);
     assert_eq!(stats[0].name, "Mixed");

@@ -134,7 +134,7 @@ impl Parser {
                             .as_bool()
                             .context("missing resource operation")?,
                     };
-                    self.out.record(start, start);
+                    self.out.record(start, start.saturating_add(1));
                     self.out.session.resources.push(resource);
                 } else if matches!(
                     e.cat.as_str(),

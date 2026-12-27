@@ -164,6 +164,7 @@ impl Layout {
                 continue;
             }
             let unit = match k.as_str() {
+                _ if c.counters.contains_key(&headers[i]) => &c.counters[&headers[i]],
                 "gpuload" | "cpuload" | "gpuutilization" | "gpuutil" => "%",
                 "gpupower" | "cpupower" => "W",
                 "gputemp" | "cputemp" => "°C",
@@ -195,7 +196,6 @@ impl Layout {
                 | "cpums"
                 | "frametime" => "ms",
                 "drawcalls" | "dispatches" | "triangles" | "dropped" => "count",
-                _ if c.counters.contains_key(&headers[i]) => &c.counters[&headers[i]],
                 _ => continue,
             };
             counters.push((
@@ -494,6 +494,18 @@ mod tests {
         .unwrap();
         assert_eq!(b.end_ns, 50_000_000);
     }
+    #[test]
+    fn configured_counter_unit_overrides_the_column_default() {
+        let columns = Columns {
+            counters: BTreeMap::from([("GPUClock".into(), "GHz".into())]),
+            ..Default::default()
+        };
+        let s = csv(b"FrameTimeMs,GPUClock\n10,1.5\n".as_slice(), &columns).unwrap();
+        let clock = s.counters.iter().find(|c| c.name == "GPUClock").unwrap();
+        assert_eq!(clock.unit.as_deref(), Some("GHz"));
+        assert_eq!(clock.samples[0].value, 1.5);
+    }
+
     #[test]
     fn mango_preamble_and_json_units() {
         let m=csv(b"os,cpu,gpu\nlinux,x,y\nfps,frametime,gpu_load,elapsed\n100,10,88,20000000\n100,10,99,30000000".as_slice(),&Columns::default()).unwrap();

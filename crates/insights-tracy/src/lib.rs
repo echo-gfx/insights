@@ -628,15 +628,15 @@ unsafe extern "C" fn on_plot_begin(ctx: *mut c_void, name: *const c_char, unit: 
     let collector = unsafe { &mut *(ctx as *mut Collector) };
     let name_str = unsafe { cstr_to_str(name) };
     let unit_str = unsafe { cstr_to_str(unit) };
-    collector.current_counter = Some(CounterTrack {
-        name: if name_str.is_empty() {
+    collector.current_counter = Some(CounterTrack::new(
+        if name_str.is_empty() {
             "Plot".to_owned()
         } else {
             name_str.to_owned()
         },
-        unit: (!unit_str.is_empty()).then(|| unit_str.to_owned()),
-        samples: Vec::new(),
-    });
+        (!unit_str.is_empty()).then(|| unit_str.to_owned()),
+        Vec::new(),
+    ));
 }
 
 unsafe extern "C" fn on_plot_sample(ctx: *mut c_void, time_ns: i64, value: f64) {
@@ -645,7 +645,7 @@ unsafe extern "C" fn on_plot_sample(ctx: *mut c_void, time_ns: i64, value: f64) 
     }
     let collector = unsafe { &mut *(ctx as *mut Collector) };
     let ts = time_ns as u64;
-    collector.note_range(ts, ts);
+    collector.note_range(ts, ts.saturating_add(1));
     if let Some(counter) = collector.current_counter.as_mut() {
         counter.samples.push(CounterSample {
             timestamp_ns: ts,
@@ -768,7 +768,8 @@ mod tests {
         assert_eq!(session.source_format, SourceFormat::Tracy);
         assert_eq!(session.device.name.as_deref(), Some("EchoEngine"));
         assert_eq!(session.start_ns, 0);
-        assert_eq!(session.end_ns, 4_500_000);
+        // The final plot point belongs to the capture's half-open time range.
+        assert_eq!(session.end_ns, 4_500_001);
         // The upstream import helper provides only its two initial sentinels.
         assert!(session.frames.is_empty());
         assert_eq!(session.tracks.len(), 2);
@@ -822,6 +823,9 @@ mod tests {
             .expect("VRAM Usage plot");
         assert_eq!(vram.unit.as_deref(), Some("bytes"));
         assert_eq!(vram.samples.len(), 2);
+        let last_plot_ns = vram.samples.last().unwrap().timestamp_ns;
+        assert_eq!(last_plot_ns, 4_500_000);
+        assert!(last_plot_ns < session.end_ns);
     }
 
     fn frame_zstd_tracy(raw: &[u8]) -> Vec<u8> {

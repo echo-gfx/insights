@@ -388,7 +388,8 @@ pub(super) fn read_exported_sqlite(db_path: &Path) -> Result<TraceSession> {
                 continue;
             }
             min_ts = Some(min_ts.map_or(ts, |m| m.min(ts)));
-            max_ts = Some(max_ts.map_or(ts, |m| m.max(ts)));
+            let end = ts.saturating_add(1);
+            max_ts = Some(max_ts.map_or(end, |m| m.max(end)));
             counters_by_track
                 .entry(track_id)
                 .or_default()

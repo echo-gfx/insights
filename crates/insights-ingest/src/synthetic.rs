@@ -296,10 +296,10 @@ pub fn generate(config: &SyntheticConfig) -> Result<TraceSession, SyntheticError
         }
     }
 
-    let counters = vec![CounterTrack {
-        name: "GPU Utilization".to_owned(),
-        unit: Some("ratio".to_owned()),
-        samples: frames
+    let counters = vec![CounterTrack::new(
+        "GPU Utilization".to_owned(),
+        Some("ratio".to_owned()),
+        frames
             .iter()
             .enumerate()
             .map(|(index, frame)| CounterSample {
@@ -307,7 +307,7 @@ pub fn generate(config: &SyntheticConfig) -> Result<TraceSession, SyntheticError
                 value: 0.55 + ((index * 37 % 40) as f64 / 100.0),
             })
             .collect(),
-    }];
+    )];
 
     Ok(TraceSession {
         source_format: SourceFormat::Synthetic,

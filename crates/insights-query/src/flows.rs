@@ -10,50 +10,56 @@ pub fn query_visible_flows(
     if t_start >= t_end || limit == 0 || session.flows.is_empty() {
         return Vec::new();
     }
-    let visible: Vec<FlowEdge> = session
-        .flows
-        .iter()
-        .copied()
-        .filter(|edge| {
-            let lo = edge.src_ts_ns.min(edge.dst_ts_ns);
-            let hi = edge.src_ts_ns.max(edge.dst_ts_ns);
-            hi >= t_start && lo <= t_end
-        })
-        .collect();
+    let visible = session.flows.iter().filter(|edge| {
+        let lo = edge.src_ts_ns.min(edge.dst_ts_ns);
+        let hi = edge.src_ts_ns.max(edge.dst_ts_ns);
+        hi >= t_start && lo <= t_end
+    });
 
-    if visible.len() <= limit {
-        return visible;
+    // Keep the original order for small windows. For large windows only
+    // count the extra edges, so temporary storage stays bounded by limit.
+    let mut out = Vec::new();
+    let (mut total, mut gpu) = (0, 0);
+    for edge in visible.clone() {
+        if total < limit {
+            out.push(*edge);
+        }
+        total += 1;
+        gpu += usize::from(edge.kind == FlowKind::CpuToGpu);
+    }
+    if total <= limit {
+        return out;
     }
 
-    // Prioritize CpuToGpu edges, then stride evenly across the remaining edges to keep 60fps.
-    let mut cpu_to_gpu = Vec::new();
-    let mut other = Vec::new();
-    for edge in visible {
-        if edge.kind == FlowKind::CpuToGpu {
-            cpu_to_gpu.push(edge);
-        } else {
-            other.push(edge);
-        }
-    }
-    let stride = |source: &[FlowEdge], take: usize| -> Vec<FlowEdge> {
-        if take == 0 || source.is_empty() {
-            return Vec::new();
-        }
-        if source.len() <= take {
-            return source.to_vec();
-        }
-        let step = (source.len() as f64 / take as f64).max(1.0);
-        (0..take)
-            .map(|i| source[((i as f64 * step) as usize).min(source.len() - 1)])
-            .collect()
+    // Keep every CPU-to-GPU edge that fits and stride across the other group.
+    // When those edges alone fill the budget, stride across them instead.
+    out.clear();
+    let sample_gpu = gpu >= limit;
+    let (count, take) = if sample_gpu {
+        (gpu, limit)
+    } else {
+        (total - gpu, limit - gpu)
     };
-    if cpu_to_gpu.len() >= limit {
-        return stride(&cpu_to_gpu, limit);
+    let step = count as f64 / take as f64;
+    let mut picks = (0..take).map(|i| (i as f64 * step) as usize).peekable();
+    let mut index = 0;
+    for edge in visible {
+        let is_gpu = edge.kind == FlowKind::CpuToGpu;
+        if is_gpu == sample_gpu {
+            if picks.next_if_eq(&index).is_some() {
+                out.push(*edge);
+            }
+            index += 1;
+        } else if is_gpu {
+            out.push(*edge);
+        }
+        if out.len() == limit {
+            break;
+        }
     }
-    let mut out = cpu_to_gpu;
-    let remaining = limit - out.len();
-    out.extend(stride(&other, remaining));
-    out.sort_unstable_by_key(|e| (e.src_ts_ns, e.dst_ts_ns, e.flow_id));
+    if !sample_gpu {
+        out.sort_unstable_by_key(|e| (e.src_ts_ns, e.dst_ts_ns, e.flow_id));
+    }
     out
 }
 
