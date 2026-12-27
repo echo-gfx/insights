@@ -6,14 +6,16 @@ mod sql;
 
 use std::path::Path;
 
-use insights_model::{SourceFormat, TraceSession};
+use insights_model::TraceSession;
 use rustc_hash::FxHashSet;
 
 pub(crate) use frames::detect_frames;
 
 /// Open a Perfetto capture using official `trace_processor_shell` (cached when `use_cache` is true).
 pub fn read_with_options(path: &Path, use_cache: bool) -> anyhow::Result<TraceSession> {
-    sql::read_via_trace_processor(path, use_cache)
+    let mut s = sql::read_via_trace_processor(path, use_cache)?;
+    detect_frames(&mut s);
+    Ok(s)
 }
 
 /// Restrict a system capture to the named producer's tracks. Preserve the
@@ -52,13 +54,8 @@ fn apply_track_prefix_filter(s: &mut TraceSession, prefix: &str) -> anyhow::Resu
         s.warnings
             .push("Excluded counters without producer IDs from the filtered trace.".into());
     }
-    s.metadata.ambiguous_stream = false;
-    s.warnings
-        .retain(|w| !w.starts_with("Multiple GPU frame tracks with different boundaries"));
     s.metadata.track_prefix = Some(prefix.to_owned());
-    if s.source_format == SourceFormat::Perfetto {
-        detect_frames(s);
-    }
+    detect_frames(s);
     Ok(())
 }
 
@@ -72,7 +69,7 @@ pub fn is_missing_trace_processor(err: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use insights_model::{AnnotationValue, TrackDomain};
+    use insights_model::{AnnotationValue, SourceFormat, TrackDomain};
     use rusqlite::Connection;
     use std::fs;
 
@@ -112,12 +109,58 @@ mod tests {
     }
 
     #[test]
+    fn present_points_include_the_origin_and_last_observation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("points.sqlite");
+        build_sample_exported_sqlite(&path);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "DELETE FROM counter;
+             DELETE FROM slice WHERE track_id != 2;
+             UPDATE slice SET name='Present', dur=0;",
+            )
+            .unwrap();
+        let mut session = sql::read_exported_sqlite(&path).unwrap();
+        detect_frames(&mut session);
+        assert_eq!(session.end_ns, 10_001);
+        assert_eq!(session.metadata.warmup_frames, 1);
+        assert_eq!(session.frames[1].start_ns, 0);
+        assert_eq!(session.frames[1].duration_ns(), 10_000);
+        assert_eq!(session.tracks[0].slice(0, 1).unwrap().dur_ns, 0);
+    }
+
+    #[test]
+    fn filtered_frames_ignore_present_intervals_from_other_producers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("filtered.sqlite");
+        build_sample_exported_sqlite(&path);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "UPDATE slice SET name='vkQueuePresentKHR' WHERE track_id=2;
+             DELETE FROM slice WHERE id=5;",
+            )
+            .unwrap();
+        let mut session = sql::read_exported_sqlite(&path).unwrap();
+        apply_track_prefix_filter(&mut session, "app-B-").unwrap();
+        assert_eq!(
+            session.metadata.frame_source.as_deref(),
+            Some("explicit_slice")
+        );
+        assert_eq!(session.metadata.warmup_frames, 0);
+        assert_eq!(session.frames.len(), 1);
+        assert_eq!(session.frames[0].duration_ns(), 7_000);
+    }
+
+    #[test]
     fn maps_exported_sqlite_tracks_annotations_flows_counters_and_filter() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("exported.sqlite");
         build_sample_exported_sqlite(&db_path);
 
         let mut session = sql::read_exported_sqlite(&db_path).unwrap();
+        detect_frames(&mut session);
         assert_eq!(session.source_format, SourceFormat::Perfetto);
         assert_eq!(session.tracks.len(), 3);
         assert_eq!(session.total_slice_count(), 5);
@@ -143,6 +186,7 @@ mod tests {
         }));
 
         // Track-prefix filter isolates a single GPU producer and drops untagged counters.
+        let mut session = sql::read_exported_sqlite(&db_path).unwrap();
         apply_track_prefix_filter(&mut session, "app-B-").unwrap();
         assert_eq!(session.tracks.len(), 1);
         assert_eq!(session.frames.len(), 2);

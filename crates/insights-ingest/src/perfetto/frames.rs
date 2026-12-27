@@ -5,7 +5,7 @@ use insights_model::{FrameRecord, SourceFormat, StringInterner, TraceSession, Tr
 /// 2. Fallback to Present / SwapBuffers intervals when explicit frame markers are absent.
 pub(crate) fn detect_frames(s: &mut TraceSession) {
     let mut candidates = Vec::new();
-    let (frames, source) = frame_ranges(&s.tracks, &s.strings, s.end_ns, &mut candidates);
+    let (frames, source) = frame_ranges(&s.tracks, &s.strings, &mut candidates);
     s.frames = frames;
     if s.source_format == SourceFormat::Perfetto && candidates.len() > 1 {
         s.metadata.ambiguous_stream = true;
@@ -31,7 +31,6 @@ pub(crate) fn detect_frames(s: &mut TraceSession) {
 fn frame_ranges(
     tracks: &[Track],
     strings: &StringInterner,
-    session_end_ns: u64,
     candidates: &mut Vec<String>,
 ) -> (Vec<FrameRecord>, Option<&'static str>) {
     type ExplicitFrameCandidate = ((u8, usize), Vec<(u64, u64)>);
@@ -46,7 +45,10 @@ fn frame_ranges(
             let name = strings.get(slice.name_id).unwrap_or("");
             let category = strings.get(slice.category_id).unwrap_or("");
             if is_explicit_frame_slice(name, category) {
-                ranges.push((slice.start_ns, slice.end_ns()));
+                ranges.push((
+                    slice.start_ns,
+                    slice.start_ns.saturating_add(slice.dur_ns.max(1)),
+                ));
             }
         }
         if ranges.is_empty() {
@@ -78,26 +80,30 @@ fn frame_ranges(
         }
     }
 
-    if best_explicit.as_ref().is_some_and(|(_, r)| r.len() >= 2)
-        && let Some((_, mut ranges)) = best_explicit
-    {
-        ranges.sort_unstable_by_key(|(start_ns, _)| *start_ns);
-        return (
-            ranges
-                .into_iter()
-                .enumerate()
-                .map(|(idx, (start_ns, end_ns))| FrameRecord {
-                    frame_number: idx as u64,
-                    start_ns,
-                    end_ns: end_ns.max(start_ns.saturating_add(1)),
-                })
-                .collect(),
-            Some("explicit_slice"),
-        );
+    let mut ranges = best_explicit.map(|(_, ranges)| ranges).unwrap_or_default();
+    let mut source = (!ranges.is_empty()).then_some("explicit_slice");
+    if ranges.len() < 2 {
+        let presents = present_intervals(tracks, strings);
+        if presents.len() > ranges.len() {
+            ranges = presents;
+            source = Some("present_interval");
+        }
     }
+    let frames = ranges
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (start_ns, end_ns))| FrameRecord {
+            frame_number: idx as u64,
+            start_ns,
+            end_ns,
+        })
+        .collect();
+    (frames, source)
+}
 
-    // Tier 2: Present / SwapBuffers events across all tracks & depths.
-    let mut best_presents: Option<(usize, Vec<(u64, u64)>)> = None;
+/// Choose one track after removing nested Present / SwapBuffers wrappers.
+fn present_intervals(tracks: &[Track], strings: &StringInterner) -> Vec<(u64, u64)> {
+    let mut best = Vec::new();
     for track in tracks {
         let mut presents = Vec::new();
         for lane in &track.lanes {
@@ -108,57 +114,20 @@ fn frame_ranges(
                 }
             }
         }
-        if presents.is_empty() {
-            continue;
-        }
-        let count = presents.len();
-        if best_presents.as_ref().is_none_or(|(best, _)| count > *best) {
-            best_presents = Some((count, presents));
+        // Earlier starts and longer wrappers come first. Keep only increasing
+        // end times, including a point at zero as the first boundary.
+        presents.sort_unstable_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
+        presents.dedup_by(|next, previous| next.1 <= previous.1);
+        if presents.len() > best.len() {
+            best = presents;
         }
     }
-
-    if let Some((_, mut presents)) =
-        best_presents.filter(|(count, _)| *count >= 2 || best_explicit.is_none())
-    {
-        presents.sort_unstable_by_key(|(_, end_ns)| *end_ns);
-        let mut frames = Vec::with_capacity(presents.len());
-        let mut prev_end = 0_u64;
-        for (idx, (start_ns, end_ns)) in presents.into_iter().enumerate() {
-            let frame_start = if idx == 0 {
-                prev_end.min(start_ns)
-            } else {
-                prev_end
-            };
-            let frame_end = end_ns
-                .max(frame_start.saturating_add(1))
-                .min(session_end_ns.max(frame_start.saturating_add(1)));
-            frames.push(FrameRecord {
-                frame_number: idx as u64,
-                start_ns: frame_start,
-                end_ns: frame_end,
-            });
-            prev_end = frame_end;
-        }
-        return (frames, Some("present_interval"));
+    let mut previous_end = 0;
+    for (start, end) in &mut best {
+        *start = previous_end;
+        previous_end = *end;
     }
-
-    if let Some((_, mut ranges)) = best_explicit {
-        ranges.sort_unstable_by_key(|(start_ns, _)| *start_ns);
-        return (
-            ranges
-                .into_iter()
-                .enumerate()
-                .map(|(idx, (start_ns, end_ns))| FrameRecord {
-                    frame_number: idx as u64,
-                    start_ns,
-                    end_ns: end_ns.max(start_ns.saturating_add(1)),
-                })
-                .collect(),
-            Some("explicit_slice"),
-        );
-    }
-
-    (Vec::new(), None)
+    best
 }
 
 #[inline]

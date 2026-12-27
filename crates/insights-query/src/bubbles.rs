@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
-use insights_model::{StringId, StringInterner, TraceSession, Track, TrackDomain, TrackId};
+use insights_model::{Slice, StringId, TraceSession, TrackDomain, TrackId};
 use serde::Serialize;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -84,30 +84,6 @@ fn queue_class(track_name: &str) -> Option<usize> {
     }
 }
 
-/// Returns the lane depth holding GPU render passes for bubble detection and visualization.
-///
-/// Explicit frame wrappers describe the measurement window. Use their
-/// children, or omit a wrapper-only track from observed GPU work.
-pub(crate) fn gpu_pass_lane_depth(track: &Track, strings: &StringInterner) -> Option<u16> {
-    if track.domain() != TrackDomain::Gpu || track.lanes.is_empty() {
-        return None;
-    }
-    let root_slices = &track.lanes[0].slices;
-    if !root_slices.is_empty()
-        && root_slices
-            .iter()
-            .all(|slice| is_frame_container_name(strings.get(slice.name_id).unwrap_or("")))
-    {
-        track
-            .lanes
-            .get(1)
-            .filter(|l| !l.slices.is_empty())
-            .map(|_| 1)
-    } else {
-        Some(0)
-    }
-}
-
 /// Detects idle gaps (`>= min_gap_ns`) between consecutive GPU render passes across GPU tracks.
 pub fn detect_gpu_bubbles(
     session: &TraceSession,
@@ -139,97 +115,50 @@ pub(crate) fn gpu_coverage(
 
     let mut bubbles = Vec::new();
     let mut track_gap_count = 0;
-    let mut classes = Vec::new();
-    // Each lane is sorted. Merge their endpoints with a bounded heap rather
-    // than copying/sorting millions of start/end events.
-    let mut lanes = Vec::new();
-
-    for track in &session.tracks {
-        let Some(depth) = gpu_pass_lane_depth(track, &session.strings) else {
-            continue;
-        };
-        let Some(lane) = track.lanes.get(depth as usize) else {
-            continue;
-        };
-        let range = match time_range {
-            Some((t0, t1)) => lane.interval_range(t0, t1),
-            None => 0..lane.slices.len(),
-        };
-        if range.is_empty() {
-            continue;
-        }
-        let track_name = session.strings.get(track.name_id).unwrap_or("GPU Queue");
-        classes.push(queue_class(track_name));
-
-        let mut prev_end: Option<u64> = None;
-        let mut prev_name_id: Option<StringId> = None;
-        lanes.push(&lane.slices[range.clone()]);
-
-        if !include_details {
-            continue;
-        }
-        for slice in &lane.slices[range] {
-            let (s_start, s_end) = match time_range {
-                Some((t0, t1)) => (slice.start_ns.max(t0), slice.end_ns().min(t1)),
-                None => (slice.start_ns, slice.end_ns()),
-            };
-            if s_end <= s_start {
-                continue;
-            }
-
-            if let (Some(p_end), Some(p_name_id)) = (prev_end, prev_name_id) {
-                if s_start > p_end {
-                    let gap = s_start - p_end;
-                    if gap >= min_gap_ns {
-                        bubbles.push(GpuBubble {
-                            track_id: track.id,
-                            track_name: track_name.to_owned(),
-                            depth,
-                            start_ns: p_end,
-                            end_ns: s_start,
-                            duration_ns: gap,
-                            prev_slice_name: session
-                                .strings
-                                .get(p_name_id)
-                                .unwrap_or("Unknown")
-                                .to_owned(),
-                            next_slice_name: session
-                                .strings
-                                .get(slice.name_id)
-                                .unwrap_or("Unknown")
-                                .to_owned(),
-                        });
-                    }
-                }
-                if s_end >= p_end {
-                    prev_end = Some(s_end);
-                    prev_name_id = Some(slice.name_id);
-                }
-            } else {
-                prev_end = Some(s_end);
-                prev_name_id = Some(slice.name_id);
-            }
-        }
-    }
-
-    bubbles.sort_unstable_by_key(|b| (b.start_ns, b.track_id));
-    // A queue gap is only a gap in observed work if no other queue covers it.
-    let mut endpoints = BinaryHeap::with_capacity(lanes.len());
+    // Each depth is sorted and non-overlapping. Merge the next endpoint
+    // from each lane, counting a queue once even when several depths are busy.
     let (lo, hi) = time_range.unwrap_or((0, u64::MAX));
-    let next_nonzero = |slices: &[insights_model::Slice], mut idx: usize| {
-        while let Some(slice) = slices.get(idx) {
-            let s = slice.start_ns.max(lo);
-            let e = slice.end_ns().min(hi);
-            if e > s {
-                return Some((idx, s, e));
-            }
-            idx += 1;
-        }
-        None
+    let next_work = |slices: &[Slice], from: usize| {
+        (from..slices.len()).find(|&i| {
+            let slice = &slices[i];
+            slice.end_ns().min(hi) > slice.start_ns.max(lo)
+                && !is_frame_container_name(session.strings.get(slice.name_id).unwrap_or_default())
+                && session.strings.get(slice.category_id) != Some("insights.frame")
+        })
     };
-    for (idx, lane) in lanes.iter().enumerate() {
-        if let Some((slice_idx, s, _)) = next_nonzero(lane, 0) {
-            endpoints.push(Reverse((s, idx, slice_idx, false)));
+    struct Queue<'a> {
+        id: TrackId,
+        name: &'a str,
+        class: Option<usize>,
+        busy_lanes: usize,
+        previous: Option<(u64, StringId)>,
+    }
+    let mut endpoints = BinaryHeap::new();
+    let mut lanes = Vec::new();
+    let mut queues = Vec::new();
+    for track in session
+        .tracks
+        .iter()
+        .filter(|t| t.domain() == TrackDomain::Gpu)
+    {
+        let name = session.strings.get(track.name_id).unwrap_or("GPU Queue");
+        let queue = queues.len();
+        queues.push(Queue {
+            id: track.id,
+            name,
+            class: queue_class(name),
+            busy_lanes: 0,
+            previous: None,
+        });
+        for (depth, lane) in track.lanes.iter().enumerate() {
+            let slices = match time_range {
+                Some((t0, t1)) => &lane.slices[lane.interval_range(t0, t1)],
+                None => &lane.slices[..],
+            };
+            if let Some(i) = next_work(slices, 0) {
+                endpoints.push(Reverse((slices[i].start_ns.max(lo), lanes.len(), i, false)));
+                lanes.push((queue, depth as u16, slices));
+            }
         }
     }
     let first = endpoints.peek().map_or(0, |e| e.0.0);
@@ -247,14 +176,6 @@ pub(crate) fn gpu_coverage(
                 }
             }
         }
-        if let Some(class) = classes[lane] {
-            if end {
-                active_class[class] -= 1;
-                observed[class] |= ts > lanes[lane][i].start_ns.max(lo);
-            } else {
-                active_class[class] += 1;
-            }
-        }
         if active > 0 {
             total_active_ns += dt;
         } else if dt >= min_gap_ns {
@@ -264,24 +185,60 @@ pub(crate) fn gpu_coverage(
             overlap_ns += dt;
         }
         last = ts;
+        let (queue, depth, slices) = lanes[lane];
+        let queue = &mut queues[queue];
+        let slice = &slices[i];
         if end {
-            active -= 1;
-            if let Some((next_idx, next_start, _)) = next_nonzero(lanes[lane], i + 1) {
-                if next_start > ts && next_start - ts >= min_gap_ns {
-                    track_gap_count += 1;
+            queue.busy_lanes -= 1;
+            if queue.busy_lanes == 0 {
+                active -= 1;
+                queue.previous = Some((ts, slice.name_id));
+                if let Some(class) = queue.class {
+                    active_class[class] -= 1;
                 }
-                endpoints.push(Reverse((next_start, lane, next_idx, false)));
+            }
+            if let Some(j) = next_work(slices, i + 1) {
+                endpoints.push(Reverse((slices[j].start_ns.max(lo), lane, j, false)));
             }
         } else {
-            active += 1;
-            endpoints.push(Reverse((
-                lanes[lane][i].end_ns().min(hi).max(ts),
-                lane,
-                i,
-                true,
-            )));
+            if queue.busy_lanes == 0 {
+                if let Some((start, prev)) = queue.previous
+                    && ts > start
+                    && ts - start >= min_gap_ns
+                {
+                    track_gap_count += 1;
+                    if include_details {
+                        bubbles.push(GpuBubble {
+                            track_id: queue.id,
+                            track_name: queue.name.to_owned(),
+                            depth,
+                            start_ns: start,
+                            end_ns: ts,
+                            duration_ns: ts - start,
+                            prev_slice_name: session
+                                .strings
+                                .get(prev)
+                                .unwrap_or("Unknown")
+                                .to_owned(),
+                            next_slice_name: session
+                                .strings
+                                .get(slice.name_id)
+                                .unwrap_or("Unknown")
+                                .to_owned(),
+                        });
+                    }
+                }
+                active += 1;
+                if let Some(class) = queue.class {
+                    active_class[class] += 1;
+                    observed[class] = true;
+                }
+            }
+            queue.busy_lanes += 1;
+            endpoints.push(Reverse((slice.end_ns().min(hi), lane, i, true)));
         }
     }
+    bubbles.sort_unstable_by_key(|b| (b.start_ns, b.track_id));
     let observed_span_ns = last.saturating_sub(first);
     let queue_overlap_ns = QUEUE_PAIRS
         .into_iter()

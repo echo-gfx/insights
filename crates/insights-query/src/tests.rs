@@ -301,6 +301,33 @@ fn detects_gpu_bubbles_on_frame_wrapped_and_flat_gpu_tracks() {
 }
 
 #[test]
+fn gpu_work_is_a_union_across_depths_per_queue() {
+    let mut s = TraceSession::empty();
+    let frame = s.strings.intern("Frame");
+    let work = s.strings.intern("Draw");
+    s.tracks.push(track_with_slices(vec![
+        raw(0, 2, 0, work),
+        raw(1, 2, 0, work),
+        raw(4, 1, 0, work),
+        raw(6, 10, 0, frame),
+        raw(7, 2, 1, work),
+        raw(8, 1, 2, work),
+    ]));
+    let clipped = detect_gpu_bubbles(&s, Some((0, 5)), 1);
+    assert_eq!((clipped.total_active_ns, clipped.total_bubble_ns), (4, 1));
+    assert_eq!(clipped.coverage_percent, 80.);
+    let all = detect_gpu_bubbles(&s, None, 1);
+    assert_eq!(
+        (all.total_active_ns, all.total_bubble_ns, all.overlap_ns),
+        (6, 3, 0)
+    );
+    assert_eq!(all.track_gap_count, 2);
+    assert_eq!(all.bubbles[0].start_ns, 3);
+    assert_eq!(all.bubbles[1].depth, 1);
+    assert_eq!(gpu_coverage(&s, None, 1, false).track_gap_count, 2);
+}
+
+#[test]
 fn overlaps_are_counted_once() {
     let mut s = TraceSession::empty();
     let id = s.strings.intern("Pass");

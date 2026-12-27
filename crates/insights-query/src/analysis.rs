@@ -436,12 +436,9 @@ pub(crate) fn analyze_with_markers(
     let skip = warmup.max(s.metadata.warmup_frames).min(s.frames.len());
     let frames = &s.frames[skip..];
     let stats = frame_stats(frames, budget_ns);
-    let lo = if skip == 0 {
-        s.start_ns
-    } else {
-        frames.first().map_or(s.end_ns, |f| f.start_ns)
-    };
-    let hi = s.end_ns.saturating_add(1);
+    let range = crate::comparison::measured_range(s, warmup);
+    // Untimed replay can still supply action counters at timestamp zero.
+    let (lo, hi) = range.unwrap_or((s.start_ns, u64::MAX));
     let mut warnings = s.warnings.clone();
     let mut episodes = Vec::new();
     let mut phases = Vec::new();
@@ -510,7 +507,10 @@ pub(crate) fn analyze_with_markers(
         for i in 2..runs.len() {
             let a = runs[i - 1].0 - runs[i - 2].0;
             let b = runs[i].0 - runs[i - 1].0;
-            if a.abs_diff(b) <= 1.max(a / 10) && labels[runs[i].0] == labels[runs[i - 2].0] {
+            if a.abs_diff(b) <= 1.max(a / 10)
+                && labels[runs[i].0] == labels[runs[i - 1].0]
+                && labels[runs[i].0] == labels[runs[i - 2].0]
+            {
                 for r in &mut runs[i - 2..=i] {
                     r.3 = true;
                 }
@@ -559,7 +559,7 @@ pub(crate) fn analyze_with_markers(
     } else {
         warnings.push("No complete frames after warm-up. Frame metrics unavailable.".into());
     }
-    let markers = summarize_markers_in_range(s, Some((lo, s.end_ns)), None);
+    let markers = summarize_markers_in_range(s, range, None);
     let analysis = Analysis {
         frames: stats,
         skipped_warmup: skip,
@@ -594,6 +594,20 @@ mod tests {
         assert_eq!(q.submit_to_gpu_p95_ns, Some(1000));
     }
     #[test]
+    fn warmup_preserves_unframed_work_in_analysis_and_comparison() {
+        let session = insights_ingest::chrome::parse(
+            br#"[{"ph":"X","name":"Draw","cat":"gpu","ts":10,"dur":1200}]"#.as_slice(),
+        )
+        .unwrap();
+        let analysis = analyze(&session, DEFAULT_BUDGET_NS, 3, 1);
+        assert_eq!(analysis.skipped_warmup, 0);
+        assert_eq!(analysis.scheduling.covered_ns, 1_200_000);
+        let comparison = crate::comparison::compare(&session, &session, 3, DEFAULT_BUDGET_NS, None);
+        assert_eq!(comparison.markers.len(), 1);
+        assert_eq!(comparison.markers[0].path, ["Draw"]);
+    }
+
+    #[test]
     fn separates_periodic_and_sustained_and_warmup() {
         let mut s = TraceSession::empty();
         for i in 0..30 {
@@ -619,5 +633,15 @@ mod tests {
         assert_eq!(stats.over_budget, 10);
         assert_eq!(stats.histogram.iter().sum::<usize>(), 29);
         assert_eq!(stats.p999_ns, 30_000_000);
+
+        // Three regularly spaced excursions in phases A, B, A are unrelated.
+        for (index, name) in [(1, "A"), (6, "B"), (11, "A")] {
+            s.checkpoints.push(insights_model::Checkpoint {
+                timestamp_ns: s.frames[index].start_ns,
+                name: name.into(),
+            });
+        }
+        let a = analyze(&s, DEFAULT_BUDGET_NS, 1, 10);
+        assert!(a.episodes.iter().all(|e| e.kind != "periodic"));
     }
 }
