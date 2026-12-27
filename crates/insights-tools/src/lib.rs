@@ -48,6 +48,8 @@ tools! {
     Perfetto => ("Perfetto","PERFETTO",["perfetto"],"system tracing"),
     TraceProcessor => ("Perfetto Trace Processor","TRACE_PROCESSOR",["trace_processor_shell"],"Perfetto SQL trace decoder"),
     Unreal => ("Unreal Insights","UNREAL",["UnrealInsights"],"timing viewer"),
+    Jfr => ("JDK Flight Recorder CLI","JFR",["jfr"],"JFR event export"),
+    JdkMissionControl => ("JDK Mission Control","JMC",["jmc","JDK Mission Control"],"JFR viewer"),
 }
 
 fn preference(kind: ToolKind) -> Option<PathBuf> {
@@ -138,6 +140,12 @@ pub fn discover(kind: ToolKind) -> Option<ToolInstallation> {
         .flat_map(env::split_paths)
         .filter(|p| p.is_absolute())
         .collect();
+    // A desktop launcher may inherit the JDK location without its bin on PATH.
+    if kind == ToolKind::Jfr
+        && let Some(home) = paths::non_empty_env("JAVA_HOME").filter(|p| p.is_absolute())
+    {
+        directories.push(home.join("bin"));
+    }
     if cfg!(windows)
         && let Some(p) = env::var_os("ProgramFiles")
     {
@@ -299,7 +307,8 @@ impl ToolKind {
             | Self::RenderDocPython
             | Self::PixTool
             | Self::TraceProcessor
-            | Self::NsightTrace => Role::Exporter,
+            | Self::NsightTrace
+            | Self::Jfr => Role::Exporter,
             Self::RenderDocCmd
             | Self::RadeonDeveloperPanel
             | Self::TracyCapture
@@ -329,6 +338,7 @@ impl ToolKind {
                 "ngfx-capture" | "ngfx-gputrace" | "ngfx-bincap" => Self::NsightGraphics,
                 "nsys-rep" => Self::NsightSystems,
                 "utrace" => Self::Unreal,
+                "jfr" => Self::JdkMissionControl,
                 _ => return None,
             },
         )
@@ -496,6 +506,7 @@ mod tests {
             ("a.ngfx-bincap", NsightGraphics),
             ("a.wpIX", Pix),
             ("a.utrace", Unreal),
+            ("a.jfr", JdkMissionControl),
         ] {
             let path = dir.path().join(name);
             assert_eq!(ToolKind::viewer(&path), Some(expected));
@@ -523,6 +534,8 @@ mod tests {
             assert_eq!(ToolKind::viewer(Path::new(name)), None);
         }
         assert_ne!(Perfetto.group(), Role::Viewer);
+        assert_eq!(Jfr.group(), Role::Exporter);
+        assert_eq!(JdkMissionControl.group(), Role::Viewer);
     }
 
     #[test]

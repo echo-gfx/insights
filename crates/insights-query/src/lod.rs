@@ -15,6 +15,9 @@ pub enum DrawPrimitive {
     },
     Aggregate {
         depth: u16,
+        /// The original lane indices are contiguous, even for clipped spans
+        /// or coincident samples with different names and stacks.
+        first_slice_index: usize,
         start_ns: u64,
         end_ns: u64,
         active_duration_ns: u64,
@@ -72,7 +75,7 @@ pub fn query_lane_lod(
     let max_level = lane.max_lod_level();
     let slices = lane.slices.as_slice();
     let range = lane.interval_range(t_start, t_end);
-    let mut aggregate: Option<PendingAggregate> = None;
+    let mut aggregate: Option<AggregateSpan> = None;
 
     let mut slice_index = range.start;
     while slice_index < range.end {
@@ -123,6 +126,7 @@ pub fn query_lane_lod(
                 out,
                 AggregateSpan {
                     depth,
+                    first_slice_index: slice_index,
                     start_ns,
                     end_ns,
                     active_duration_ns: block.total_duration_ns,
@@ -139,7 +143,7 @@ pub fn query_lane_lod(
 
         let slice = slices[slice_index];
         let slice_end = slice.end_ns();
-        if slice_end > t_start && slice.start_ns < t_end {
+        if !DepthLane::slice_precedes_time(&slice, t_start) && slice.start_ns < t_end {
             let visible_start = slice.start_ns.max(t_start);
             let visible_end = slice_end.min(t_end);
             let x_start = ((visible_start - t_start) as f64 * inv_duration) as f32;
@@ -150,6 +154,7 @@ pub fn query_lane_lod(
                     out,
                     AggregateSpan {
                         depth,
+                        first_slice_index: slice_index,
                         start_ns: visible_start,
                         end_ns: visible_end,
                         active_duration_ns: visible_end.saturating_sub(visible_start),
@@ -201,6 +206,7 @@ pub(crate) fn pixel_bucket(
 #[derive(Clone, Copy)]
 struct AggregateSpan {
     depth: u16,
+    first_slice_index: usize,
     start_ns: u64,
     end_ns: u64,
     active_duration_ns: u64,
@@ -213,7 +219,7 @@ struct AggregateSpan {
 
 #[inline]
 fn append_aggregate(
-    aggregate: &mut Option<PendingAggregate>,
+    aggregate: &mut Option<AggregateSpan>,
     primitives: &mut Vec<DrawPrimitive>,
     span: AggregateSpan,
 ) {
@@ -221,6 +227,10 @@ fn append_aggregate(
         Some(current)
             if current.pixel_bucket == span.pixel_bucket && current.depth == span.depth =>
         {
+            debug_assert_eq!(
+                current.first_slice_index + current.count,
+                span.first_slice_index
+            );
             current.end_ns = current.end_ns.max(span.end_ns);
             current.x_end = current.x_end.max(span.x_end);
             current.active_duration_ns = current
@@ -231,48 +241,20 @@ fn append_aggregate(
                 current.name_id = None;
             }
         }
-        Some(_) => {
-            primitives.push(aggregate.take().expect("aggregate exists").finish());
-            *aggregate = Some(PendingAggregate::from_span(span));
-        }
-        None => {
-            *aggregate = Some(PendingAggregate::from_span(span));
+        _ => {
+            if let Some(previous) = aggregate.replace(span) {
+                primitives.push(previous.finish());
+            }
         }
     }
 }
 
-struct PendingAggregate {
-    depth: u16,
-    start_ns: u64,
-    end_ns: u64,
-    active_duration_ns: u64,
-    count: usize,
-    name_id: Option<StringId>,
-    pixel_bucket: u32,
-    x_start: f32,
-    x_end: f32,
-}
-
-impl PendingAggregate {
-    #[inline]
-    fn from_span(span: AggregateSpan) -> Self {
-        Self {
-            depth: span.depth,
-            start_ns: span.start_ns,
-            end_ns: span.end_ns,
-            active_duration_ns: span.active_duration_ns,
-            count: span.count,
-            name_id: span.name_id,
-            pixel_bucket: span.pixel_bucket,
-            x_start: span.x_start,
-            x_end: span.x_end,
-        }
-    }
-
+impl AggregateSpan {
     #[inline]
     fn finish(self) -> DrawPrimitive {
         DrawPrimitive::Aggregate {
             depth: self.depth,
+            first_slice_index: self.first_slice_index,
             start_ns: self.start_ns,
             end_ns: self.end_ns,
             active_duration_ns: self.active_duration_ns,

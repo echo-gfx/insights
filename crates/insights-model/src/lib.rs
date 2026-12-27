@@ -10,6 +10,206 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub type StringId = u32;
 pub type TrackId = u32;
 
+/// Point observations carried on dedicated sample tracks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SampleKind {
+    Cpu,
+    Allocation,
+}
+
+/// Maximum combined uncertainty accepted for automatic clock correlation.
+/// Shared by cross-file event bindings and same-run timeline alignment.
+pub const MAX_CLOCK_ERROR_NS: u64 = 1_000_000;
+
+/// Maps timestamps from one source onto a shared time axis.
+///
+/// The source anchor is expressed in the source's local nanoseconds. The axis
+/// anchor is expressed in the shared axis, which may use signed coordinates so
+/// aligned captures can extend before the shared origin.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TimeMapping {
+    source_anchor_ns: u64,
+    axis_anchor_ns: i128,
+}
+
+impl TimeMapping {
+    /// Align a recording to the start of the reference session only when both
+    /// producers identify the same run and clock and supply uncertainty bounds.
+    /// Clock origins describe local timestamp zero, not the first visible row.
+    pub fn calibrated(reference: &TraceSession, source: &TraceSession) -> Option<(Self, u64)> {
+        let a = &reference.metadata;
+        let b = &source.metadata;
+        if a.run_id.as_deref()?.trim().is_empty()
+            || a.run_id != b.run_id
+            || a.clock_id.as_deref()?.trim().is_empty()
+            || a.clock_id != b.clock_id
+        {
+            return None;
+        }
+        let zero = i128::from(a.clock_origin_ns?) + i128::from(reference.start_ns);
+        let offset = i128::from(b.clock_origin_ns?) - zero;
+        let error = a.clock_error_ns?.checked_add(b.clock_error_ns?)?;
+        (error <= MAX_CLOCK_ERROR_NS).then_some((Self::new(0, offset), error))
+    }
+
+    pub const fn new(source_anchor_ns: u64, axis_anchor_ns: i128) -> Self {
+        Self {
+            source_anchor_ns,
+            axis_anchor_ns,
+        }
+    }
+
+    pub fn to_axis(self, source_timestamp_ns: i128) -> i128 {
+        source_timestamp_ns
+            .saturating_sub(i128::from(self.source_anchor_ns))
+            .saturating_add(self.axis_anchor_ns)
+    }
+
+    pub fn from_axis(self, axis_timestamp_ns: i128) -> i128 {
+        axis_timestamp_ns
+            .saturating_sub(self.axis_anchor_ns)
+            .saturating_add(i128::from(self.source_anchor_ns))
+    }
+
+    pub fn map_to(self, target: Self, source_timestamp_ns: i128) -> i128 {
+        target.from_axis(self.to_axis(source_timestamp_ns))
+    }
+
+    pub fn offset_to(self, target: Self) -> i128 {
+        self.map_to(target, 0)
+    }
+
+    /// Project a shared half-open selection onto just this source. A missing
+    /// tail in a third recording must not shorten another source's evidence.
+    pub fn clip_to_source(self, axis: (i128, i128), bounds: (u64, u64)) -> Option<(u64, u64)> {
+        let lo = self.from_axis(axis.0.min(axis.1)).max(i128::from(bounds.0));
+        let hi = self.from_axis(axis.0.max(axis.1)).min(i128::from(bounds.1));
+        (lo < hi).then_some((lo as u64, hi as u64))
+    }
+}
+
+/// Coordinates capture-local clocks on one shared time axis.
+///
+/// Each source keeps its own local timestamps. The alignment only translates
+/// between those clocks and the shared axis, so track and string IDs remain
+/// local to their source.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TimeAlignment {
+    mappings: Vec<TimeMapping>,
+}
+
+impl TimeAlignment {
+    pub fn new(mappings: impl IntoIterator<Item = TimeMapping>) -> Self {
+        Self {
+            mappings: mappings.into_iter().collect(),
+        }
+    }
+
+    pub fn from_anchors(source_anchors_ns: impl IntoIterator<Item = u64>) -> Self {
+        Self::new(
+            source_anchors_ns
+                .into_iter()
+                .map(|anchor| TimeMapping::new(anchor, 0)),
+        )
+    }
+
+    pub fn mapping(&self, source: usize) -> Option<TimeMapping> {
+        self.mappings.get(source).copied()
+    }
+
+    pub fn offset(&self, source: usize, target: usize) -> Option<i128> {
+        Some(self.mapping(source)?.offset_to(self.mapping(target)?))
+    }
+
+    pub fn source_to_axis(&self, source: usize, timestamp_ns: i128) -> Option<i128> {
+        Some(self.mapping(source)?.to_axis(timestamp_ns))
+    }
+
+    pub fn axis_to_source(&self, source: usize, timestamp_ns: i128) -> Option<i128> {
+        Some(self.mapping(source)?.from_axis(timestamp_ns))
+    }
+
+    pub fn map_timestamp(&self, source: usize, target: usize, timestamp_ns: i128) -> Option<i128> {
+        Some(
+            self.mapping(source)?
+                .map_to(self.mapping(target)?, timestamp_ns),
+        )
+    }
+
+    /// Returns the union of source bounds in shared-axis coordinates.
+    pub fn axis_bounds(&self, source_bounds: &[(u64, u64)]) -> Option<(i128, i128)> {
+        if source_bounds.len() != self.mappings.len() {
+            return None;
+        }
+
+        let mut bounds = self
+            .mappings
+            .iter()
+            .copied()
+            .zip(source_bounds.iter().copied());
+        let (mapping, (start, end)) = bounds.next()?;
+        let mut lo = mapping.to_axis(i128::from(start));
+        let mut hi = mapping.to_axis(i128::from(end));
+        for (mapping, (start, end)) in bounds {
+            lo = lo.min(mapping.to_axis(i128::from(start)));
+            hi = hi.max(mapping.to_axis(i128::from(end)));
+        }
+        Some((lo, hi.max(lo.saturating_add(1))))
+    }
+
+    /// Converts one shared-axis interval back into a source-local interval.
+    pub fn source_range(&self, source: usize, axis_range: (i128, i128)) -> Option<(u64, u64)> {
+        let (lo, hi) = self.source_axis_range(source, axis_range)?;
+        Some((u64::try_from(lo).ok()?, u64::try_from(hi).ok()?))
+    }
+
+    /// Converts an interval while preserving coordinates outside a capture's
+    /// local timestamp range, which timeline viewports use for blank margins.
+    pub fn source_axis_range(
+        &self,
+        source: usize,
+        axis_range: (i128, i128),
+    ) -> Option<(i128, i128)> {
+        let mapping = self.mapping(source)?;
+        let (lo, hi) = (
+            axis_range.0.min(axis_range.1),
+            axis_range.0.max(axis_range.1),
+        );
+        Some((mapping.from_axis(lo), mapping.from_axis(hi)))
+    }
+
+    /// Intersects a selected source interval with every source's valid bounds.
+    pub fn common_window(
+        &self,
+        source_bounds: &[(u64, u64)],
+        source: usize,
+        selected_range: (u64, u64),
+    ) -> Option<Vec<(u64, u64)>> {
+        if source_bounds.len() != self.mappings.len() {
+            return None;
+        }
+        let selected_mapping = self.mapping(source)?;
+        let (selected_start, selected_end) = (
+            selected_range.0.min(selected_range.1),
+            selected_range.0.max(selected_range.1),
+        );
+        let mut lo = selected_mapping.to_axis(i128::from(selected_start));
+        let mut hi = selected_mapping.to_axis(i128::from(selected_end));
+
+        for (mapping, &(start, end)) in self.mappings.iter().zip(source_bounds) {
+            lo = lo.max(mapping.to_axis(i128::from(start)));
+            hi = hi.min(mapping.to_axis(i128::from(end)));
+        }
+        if hi <= lo {
+            return None;
+        }
+
+        (0..self.mappings.len())
+            .map(|index| self.source_range(index, (lo, hi)))
+            .collect()
+    }
+}
+
 #[inline]
 fn hash_str(value: &str) -> u64 {
     let mut hasher = FxHasher::default();
@@ -174,6 +374,7 @@ pub enum SourceFormat {
     Pix,
     Unreal,
     TracyCsv,
+    Jfr,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -645,16 +846,22 @@ impl Track {
     }
 
     pub fn annotations_for(&self, depth: u16, slice_index: usize) -> &[SliceAnnotation] {
-        let Ok(index) = u32::try_from(slice_index) else {
+        self.annotations_in(depth, slice_index..slice_index.saturating_add(1))
+    }
+
+    /// Sparse annotations for a contiguous slice range on a single lane.
+    /// Use the same ordering as `rebuild_indexes` to skip unrelated events.
+    pub fn annotations_in(&self, depth: u16, indices: Range<usize>) -> &[SliceAnnotation] {
+        if indices.is_empty() {
             return &[];
-        };
-        let key = (depth, index);
-        let start = self
-            .annotations
-            .partition_point(|entry| (entry.depth, entry.slice_index) < key);
+        }
+        let start = self.annotations.partition_point(|entry| {
+            (entry.depth, entry.slice_index as usize) < (depth, indices.start)
+        });
         let end = start
-            + self.annotations[start..]
-                .partition_point(|entry| (entry.depth, entry.slice_index) == key);
+            + self.annotations[start..].partition_point(|entry| {
+                (entry.depth, entry.slice_index as usize) < (depth, indices.end)
+            });
         &self.annotations[start..end]
     }
 
@@ -891,7 +1098,12 @@ impl TraceSession {
         depth: usize,
         index: usize,
     ) -> impl Iterator<Item = &'a str> {
+        // Simultaneous JFR samples on separate drawing lanes are peers.
+        let sample = self.is_sample_track(track);
         std::iter::successors(Some((depth, index)), move |&(d, i)| {
+            if sample {
+                return None;
+            }
             Some((d.checked_sub(1)?, track.parent_index(d, i)?))
         })
         .map_while(|(d, i)| {
@@ -908,11 +1120,119 @@ impl TraceSession {
         path.reverse();
         path
     }
+
+    /// JFR samples are point observations on dedicated tracks. Exclude them
+    /// from call counts as well as elapsed-time statistics.
+    pub fn is_sample_track(&self, track: &Track) -> bool {
+        self.sample_kind(track).is_some()
+    }
+
+    pub fn sample_kind(&self, track: &Track) -> Option<SampleKind> {
+        if self.source_format != SourceFormat::Jfr {
+            return None;
+        }
+        match self.strings.get(track.slice(0, 0)?.category_id)? {
+            "jfr.cpu.sample" => Some(SampleKind::Cpu),
+            "jfr.allocation.sample" => Some(SampleKind::Allocation),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_clock_alignment_needs_a_shared_calibrated_run() {
+        let mut a = TraceSession::empty();
+        a.start_ns = 100;
+        a.metadata.run_id = Some("capture".into());
+        a.metadata.clock_id = Some("monotonic".into());
+        a.metadata.clock_origin_ns = Some(10_000);
+        a.metadata.clock_error_ns = Some(5);
+        let mut b = a.clone();
+        b.metadata.clock_origin_ns = Some(9_900);
+        b.metadata.clock_error_ns = Some(8);
+        let (mapping, error) = TimeMapping::calibrated(&a, &b).unwrap();
+        assert_eq!(mapping.to_axis(0), -200);
+        assert_eq!(mapping.to_axis(200), 0);
+        assert_eq!(error, 13);
+        b.metadata.clock_error_ns = Some(MAX_CLOCK_ERROR_NS);
+        assert!(TimeMapping::calibrated(&a, &b).is_none());
+        b.metadata.clock_error_ns = Some(MAX_CLOCK_ERROR_NS - 5);
+        assert!(TimeMapping::calibrated(&a, &b).is_some());
+        b.metadata.clock_error_ns = None;
+        assert!(TimeMapping::calibrated(&a, &b).is_none());
+        b.metadata.clock_error_ns = Some(8);
+        b.metadata.run_id = Some("different".into());
+        assert!(TimeMapping::calibrated(&a, &b).is_none());
+        b.metadata.run_id = a.metadata.run_id.clone();
+        b.metadata.clock_id = None;
+        assert!(TimeMapping::calibrated(&a, &b).is_none());
+    }
+
+    #[test]
+    fn time_mapping_converts_between_source_axes() {
+        let first = TimeMapping::new(140, 0);
+        let second = TimeMapping::new(1_000, 0);
+
+        assert_eq!(first.to_axis(130), -10);
+        assert_eq!(first.map_to(second, 130), 990);
+        assert_eq!(first.offset_to(second), 860);
+    }
+
+    #[test]
+    fn time_mapping_round_trips_timestamps_before_and_after_the_anchor() {
+        let mapping = TimeMapping::new(1_000, 5_000);
+
+        for source_timestamp_ns in [970, 1_000, 1_030] {
+            let axis_timestamp_ns = mapping.to_axis(source_timestamp_ns);
+            assert_eq!(mapping.from_axis(axis_timestamp_ns), source_timestamp_ns);
+        }
+    }
+
+    #[test]
+    fn time_alignment_maps_a_source_to_any_other_source() {
+        let alignment = TimeAlignment::from_anchors([140, 1_000, 5_000]);
+
+        assert_eq!(alignment.map_timestamp(0, 1, 130), Some(990));
+        assert_eq!(alignment.map_timestamp(2, 0, 5_025), Some(165));
+        assert_eq!(alignment.offset(1, 2), Some(4_000));
+        assert_eq!(alignment.map_timestamp(3, 0, 1), None);
+    }
+
+    #[test]
+    fn time_alignment_calculates_shared_bounds_and_keeps_blank_margins() {
+        let alignment = TimeAlignment::from_anchors([140, 1_000]);
+        let bounds = [(100, 200), (990, 1_120)];
+
+        assert_eq!(alignment.axis_bounds(&bounds), Some((-40, 120)));
+        assert_eq!(alignment.source_axis_range(0, (-40, 120)), Some((100, 260)));
+        assert_eq!(
+            alignment.source_axis_range(1, (-40, 120)),
+            Some((960, 1_120))
+        );
+        assert_eq!(alignment.source_axis_range(2, (-40, 120)), None);
+    }
+
+    #[test]
+    fn time_alignment_intersects_valid_windows_for_three_sources() {
+        let alignment = TimeAlignment::from_anchors([140, 1_000, 5_000]);
+        let bounds = [(100, 200), (990, 1_120), (4_980, 5_100)];
+
+        assert_eq!(
+            alignment.common_window(&bounds, 0, (100, 190)),
+            Some(vec![(130, 190), (990, 1_050), (4_990, 5_050)])
+        );
+        assert_eq!(alignment.common_window(&bounds, 3, (100, 190)), None);
+        assert_eq!(alignment.common_window(&bounds[..2], 0, (100, 190)), None);
+        assert_eq!(
+            TimeAlignment::default().axis_bounds(&[]),
+            None,
+            "an empty set of sources has no shared time bounds"
+        );
+    }
 
     #[test]
     fn compact_memory_layout_invariants() {
@@ -1121,6 +1441,10 @@ mod tests {
             AnnotationValue::Uint(42)
         );
         assert!(track.annotations_for(2, 0).is_empty());
+        assert_eq!(track.annotations_in(0, 0..usize::MAX).len(), 1);
+        assert_eq!(track.annotations_in(1, 0..1), track.annotations_for(1, 0));
+        assert!(track.annotations_in(1, 1..1).is_empty());
+        assert!(track.annotations_for(0, usize::MAX).is_empty());
     }
 
     #[test]

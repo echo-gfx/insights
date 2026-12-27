@@ -3,6 +3,7 @@
 pub mod binding;
 pub mod chrome;
 mod events;
+pub mod jfr;
 pub mod manifest;
 pub mod perfetto;
 pub mod rdc;
@@ -47,7 +48,7 @@ pub fn open_with_options(path: &Path, options: OpenOptions) -> anyhow::Result<Se
     let reader = |p: &Path, kind: Kind, columns: &Columns| {
         read_asset_with_options(p, kind, columns, options.clone())
     };
-    open_with(path, &reader)
+    open_with(path, &reader).with_context(|| format!("loading '{}'", path.display()))
 }
 
 fn open_with(path: &Path, reader: Reader<'_>) -> anyhow::Result<SessionBundle> {
@@ -65,8 +66,7 @@ fn open_with(path: &Path, reader: Reader<'_>) -> anyhow::Result<SessionBundle> {
     {
         return manifest::assemble_with(path, manifest::load(path)?, reader);
     }
-    let session = reader(path, kind, &Columns::default())
-        .with_context(|| format!("loading '{}'", path.display()))?;
+    let session = reader(path, kind, &Columns::default())?;
     let primary = manifest::LinkedAsset {
         kind,
         path: path.to_owned(),
@@ -161,6 +161,9 @@ pub fn read_asset_with_options(
         (Kind::PresentMon, "etl") => {
             return vendor_cli::open_presentmon_etl(path, use_cache, columns);
         }
+        (Kind::Jfr, "jfr") => {
+            return vendor_cli::open_jfr(path, use_cache, options.cancel.as_ref());
+        }
         (Kind::NsightGraphics, "ngfx-gputrace") => {
             return vendor_cli::open_ngfx_gputrace(path, use_cache);
         }
@@ -193,6 +196,7 @@ pub fn read_asset_with_options(
             },
         ),
         Kind::Perfetto => perfetto::read_with_options(path, use_cache),
+        Kind::Jfr => jfr::parse_file(path, options.cancel.as_ref()),
         Kind::Tracy => match insights_tracy::parse_file(path) {
             Ok(mut s) => {
                 if s.frames.is_empty() {

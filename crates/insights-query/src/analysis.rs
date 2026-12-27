@@ -1,6 +1,8 @@
 //! Headless frame pacing and evidence for excursions. All times are nanoseconds.
 use super::{MarkerSummary, gpu_coverage, percentile, summarize_markers_in_range};
-use insights_model::{CounterTrack, FlowKind, FrameRecord, TraceSession, TrackDomain};
+use insights_model::{
+    CounterTrack, FlowKind, FrameRecord, SourceFormat, TraceSession, TrackDomain,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -389,11 +391,24 @@ pub(crate) fn scheduling(
     delays.sort_unstable();
     let mut waits_ns = BTreeMap::new();
     for m in markers {
-        let name = m.path.last().unwrap().to_lowercase();
-        if let Some(key) = ["semaphore", "fence", "present", "wait"]
-            .iter()
-            .find(|k| name.contains(*k))
-        {
+        let Some(leaf) = m.path.last() else { continue };
+        let kind = if s.source_format == SourceFormat::Jfr {
+            // Only named JDK events describe waits. A collection name or
+            // sampled method containing "wait" is unrelated to this metric.
+            match leaf.as_str() {
+                "Thread park" => Some("park"),
+                "Thread sleep" => Some("sleep"),
+                "Monitor enter" => Some("monitor enter"),
+                "Monitor wait" => Some("wait"),
+                _ => None,
+            }
+        } else {
+            let name = leaf.to_lowercase();
+            ["semaphore", "fence", "present", "wait"]
+                .into_iter()
+                .find(|k| name.contains(*k))
+        };
+        if let Some(key) = kind {
             *waits_ns
                 .entry(format!("{} {key}", m.domain.label()))
                 .or_default() += m.self_time_ns;
@@ -573,6 +588,24 @@ pub(crate) fn analyze_with_markers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jfr_waits_use_jdk_event_kinds_and_exclude_samples_and_gc_names() {
+        let s = insights_ingest::jfr::parse_json(br#"{"recording":{"events":[
+            {"type":"jdk.ThreadPark","values":{"startTime":"2026-01-01T00:00:00Z","duration":"PT0.003S"}},
+            {"type":"jdk.ThreadSleep","values":{"startTime":"2026-01-01T00:00:01Z","duration":"PT0.005S"}},
+            {"type":"jdk.JavaMonitorEnter","values":{"startTime":"2026-01-01T00:00:02Z","duration":"PT0.007S"}},
+            {"type":"jdk.JavaMonitorWait","values":{"startTime":"2026-01-01T00:00:03Z","duration":"PT0.011S"}},
+            {"type":"jdk.GCPhasePause","values":{"startTime":"2026-01-01T00:00:04Z","duration":"PT0.02S","name":"Wait for workers"}},
+            {"type":"jdk.ExecutionSample","values":{"startTime":"2026-01-01T00:00:05Z","stackTrace":{"frames":[{"method":{"name":"wait"}}]}}}
+        ]}}"#.as_slice()).unwrap();
+        let waits = analyze(&s, DEFAULT_BUDGET_NS, 0, 1).scheduling.waits_ns;
+        assert_eq!(waits.len(), 4);
+        assert_eq!(waits["CPU park"], 3_000_000);
+        assert_eq!(waits["CPU sleep"], 5_000_000);
+        assert_eq!(waits["CPU monitor enter"], 7_000_000);
+        assert_eq!(waits["CPU wait"], 11_000_000);
+    }
 
     #[test]
     fn frame_evidence_compares_the_same_counter_and_unit() {

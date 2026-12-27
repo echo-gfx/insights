@@ -147,6 +147,20 @@ const CATALOG: &[Package] = &[
         url: "https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-insights-in-unreal-engine",
         components: &[Unreal],
     },
+    Package {
+        kind: Jfr,
+        name: "JDK Flight Recorder CLI",
+        folder: "jfr",
+        url: "https://jdk.java.net/",
+        components: &[Jfr],
+    },
+    Package {
+        kind: JdkMissionControl,
+        name: "JDK Mission Control",
+        folder: "jmc",
+        url: "https://jdk.java.net/jmc/",
+        components: &[JdkMissionControl],
+    },
 ];
 
 pub fn packages() -> impl Iterator<Item = Package> {

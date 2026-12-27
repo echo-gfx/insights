@@ -260,13 +260,34 @@ pub fn run_with_timeout_and_cancel(
     timeout: Duration,
     cancel: Option<&CancelToken>,
 ) -> Result<RunOutput, RunError> {
+    run_with_stdout(command, Stdio::piped(), timeout, cancel)
+}
+
+/// Redirect a potentially large data export directly to a file, retaining
+/// bounded stderr, process-tree cleanup, timeout and cancellation. The
+/// returned stdout is empty. The caller publishes the file only on success.
+pub fn run_stdout_to_file(
+    command: &mut Command,
+    output: File,
+    timeout: Duration,
+    cancel: Option<&CancelToken>,
+) -> Result<RunOutput, RunError> {
+    run_with_stdout(command, output.into(), timeout, cancel)
+}
+
+fn run_with_stdout(
+    command: &mut Command,
+    stdout: Stdio,
+    timeout: Duration,
+    cancel: Option<&CancelToken>,
+) -> Result<RunOutput, RunError> {
     if cancel.is_some_and(CancelToken::is_cancelled) {
         return Err(RunError::Cancelled);
     }
     ProcessTreeGuard::prepare(command);
     let mut child = command
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(stdout)
         .stderr(Stdio::piped())
         .spawn()
         .map_err(RunError::Spawn)?;
@@ -421,6 +442,30 @@ mod tests {
         slow.args(["-c", "sleep 10"]);
         let err = run_with_timeout(&mut slow, Duration::from_millis(100)).unwrap_err();
         assert!(matches!(err, RunError::TimedOut(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_export_preserves_stdout_past_the_pipe_limit() {
+        use std::io::{Seek, SeekFrom};
+        let mut sink = tempfile::tempfile().unwrap();
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "dd if=/dev/zero bs=1048576 count=64 2>/dev/null && printf 'tail'; printf 'diagnostic' >&2"]);
+        let out = run_stdout_to_file(
+            &mut command,
+            sink.try_clone().unwrap(),
+            Duration::from_secs(15),
+            None,
+        )
+        .unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stderr_lossy(), "diagnostic");
+        assert!(out.stdout.is_empty());
+        assert_eq!(sink.metadata().unwrap().len(), MAX_CAPTURE_BYTES + 4);
+        sink.seek(SeekFrom::Start(MAX_CAPTURE_BYTES)).unwrap();
+        let mut tail = [0; 4];
+        sink.read_exact(&mut tail).unwrap();
+        assert_eq!(&tail, b"tail");
     }
 
     #[cfg(unix)]

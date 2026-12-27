@@ -1,0 +1,14 @@
+{
+  "recording": {
+    "events": [
+      {"type":"jdk.CPULoad","values":{"startTime":"2026-01-01T00:00:00Z","jvmUser":0.18,"jvmSystem":0.02,"machineTotal":0.33}},
+      {"type":"jdk.JavaMonitorWait","values":{"startTime":"2026-01-01T00:00:00.004Z","duration":"PT0.002S","eventThread":{"javaThreadId":9,"javaName":"Render"},"monitorClass":{"name":"demo/FrameFence"}}},
+      {"type":"jdk.ExecutionSample","values":{"startTime":"2026-01-01T00:00:00.019Z","sampledThread":{"javaThreadId":9,"javaName":"Render"},"stackTrace":{"frames":[{"method":{"type":{"name":"demo/Renderer"},"name":"buildDraws"}},{"method":{"type":{"name":"demo/Scene"},"name":"render"}}]}}},
+      {"type":"jdk.GarbageCollection","values":{"startTime":"2026-01-01T00:00:00.023Z","duration":"PT0.009S","gcId":7,"name":"G1New","cause":"G1 Evacuation Pause"}},
+      {"type":"jdk.GCPhasePause","values":{"startTime":"2026-01-01T00:00:00.024Z","duration":"PT0.006S","gcId":7,"name":"Evacuate Collection Set","eventThread":{"osThreadId":17,"osName":"VM Thread"}}},
+      {"type":"jdk.CPULoad","values":{"startTime":"2026-01-01T00:00:00.028Z","jvmUser":0.41,"jvmSystem":0.04,"machineTotal":0.62}},
+      {"type":"jdk.ThreadPark","values":{"startTime":"2026-01-01T00:00:00.035Z","duration":"PT0.008S","eventThread":{"javaThreadId":9,"javaName":"Render"},"parkedClass":{"name":"demo/WorkQueue"}}},
+      {"type":"jdk.CPULoad","values":{"startTime":"2026-01-01T00:00:00.057Z","jvmUser":0.20,"jvmSystem":0.02,"machineTotal":0.32}}
+    ]
+  }
+}

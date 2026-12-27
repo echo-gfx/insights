@@ -330,7 +330,10 @@ pub fn summarize_markers_in_range(
     let mut total_slices = 0usize;
     for track in &session.tracks {
         let domain = track.domain();
-        if domain_filter.is_some_and(|filter| filter != domain) || track.lanes.is_empty() {
+        if domain_filter.is_some_and(|filter| filter != domain)
+            || track.lanes.is_empty()
+            || session.is_sample_track(track)
+        {
             continue;
         }
         let ranges: Vec<Range<usize>> = track

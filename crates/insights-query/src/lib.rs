@@ -11,6 +11,7 @@ mod lod;
 mod markers;
 #[cfg(test)]
 mod tests;
+pub mod window;
 
 pub use bottom_up::{BottomUpCaller, BottomUpEntry, summarize_bottom_up};
 pub use bubbles::{GpuBubble, GpuBubbleReport, detect_gpu_bubbles};

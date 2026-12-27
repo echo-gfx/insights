@@ -213,7 +213,11 @@ pub fn representative(
         return None;
     }
     let mut best: Option<(f64, Instance)> = None;
-    for track in session.tracks.iter().filter(|t| t.domain() == domain) {
+    for track in session
+        .tracks
+        .iter()
+        .filter(|t| t.domain() == domain && !session.is_sample_track(t))
+    {
         for (d, lane) in track.lanes.iter().enumerate().skip(path.len() - 1) {
             let Ok(depth) = u16::try_from(d) else { break };
             let range = match scope {
