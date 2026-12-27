@@ -33,7 +33,7 @@ impl InspectorPanel {
     pub(super) fn render_overview_view(
         &self,
         params: OverviewParams<'_>,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let OverviewParams {
             theme,
@@ -217,13 +217,13 @@ impl InspectorPanel {
             .flex()
             .flex_col()
             .gap(style::GROUP_GAP)
-            .child(section(theme, t!("ui.inspector.debug_context")).child(linked_section))
             .child(frame_budget)
             .child(self.frame_evidence(session, budget_ns, time_unit, cx))
             .when_some(gpu_bubbles_card, |this, card| this.child(card))
             .when_some(slowest_section, |this, card| {
                 this.child(section(theme, t!("ui.inspector.slowest_frames")).child(card))
             })
+            .child(section(theme, t!("ui.inspector.debug_context")).child(linked_section))
             .child(section(theme, t!("ui.inspector.device")).child(device_details))
             .into_any_element()
     }
@@ -234,9 +234,9 @@ impl InspectorPanel {
         session: &Arc<TraceSession>,
         budget: u64,
         unit: TimeUnit,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
-        let theme = style::ChromeStyle::panel_theme(cx.theme());
+        let theme = cx.theme();
         let cached = self
             .analysis
             .as_ref()
@@ -285,7 +285,7 @@ impl InspectorPanel {
         };
         if let Some(f) = &a.frames {
             body = body
-                .child(panel_label(&theme, t!("ui.inspector.frame_pacing")))
+                .child(panel_label(theme, t!("ui.inspector.frame_pacing")))
                 .child(tf!(
                     "ui.inspector.n_1_pct_low_fps_p99_9",
                     p0 = format!("{:.1}", f.one_percent_low_fps),

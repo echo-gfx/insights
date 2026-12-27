@@ -80,7 +80,7 @@ impl Workspace {
         }
     }
     pub(super) fn render_commands(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = style::ChromeStyle::panel_theme(cx.theme());
+        let theme = cx.theme();
         let ws = cx.weak_entity();
         let cancel = ws.clone();
         let dismiss = ws.clone();
@@ -185,7 +185,7 @@ impl Workspace {
                     }),
             )
             .child(
-                style::floating(div(), &theme)
+                style::floating(div(), theme)
                     .w(px(500.))
                     .h_auto()
                     .self_start()
@@ -194,7 +194,7 @@ impl Workspace {
             )
             .with_animation(
                 "commands-enter",
-                style::enter_animation(&theme),
+                style::enter_animation(theme),
                 |overlay, t| overlay.pt(px(42. + 8. * t)).opacity(t),
             )
     }

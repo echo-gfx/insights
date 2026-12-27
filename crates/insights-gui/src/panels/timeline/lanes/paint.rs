@@ -1,13 +1,14 @@
 use gpui_kit::component::theme::Theme;
 use gpui_kit::{
-    AnyElement, Bounds, Font, FontWeight, Hsla, Pixels, SharedString, TextAlign, TextRun, Window,
-    bounds, div, fill, hsla, point, prelude::*, px, size,
+    AnyElement, BorderStyle, Bounds, Font, FontWeight, Hsla, Pixels, SharedString, TextAlign,
+    TextRun, Window, bounds, div, fill, point, prelude::*, px, quad, size,
 };
 use insights_i18n::{t, tf};
 use insights_model::{FlowKind, TrackId};
 use insights_query::{DrawPrimitive, flows_for_slice, query_visible_flows};
 use rustc_hash::FxHashMap;
 
+use crate::palette::{Swatch, TimelinePalette};
 use crate::session::{format_duration, format_tick};
 use crate::theme::TimeUnit;
 
@@ -22,8 +23,6 @@ pub(super) struct LanePaintData {
     track_sep: Hsla,
     row_alt: Hsla,
     crosshair_color: Hsla,
-    select_border: Hsla,
-    label_ink: Hsla,
     label_font_family: SharedString,
     frame_boundary_color: Hsla,
     search_border: Hsla,
@@ -71,8 +70,7 @@ impl TimelinePanel {
             ..
         } = params;
         let dark = theme.is_dark();
-        let palette = crate::palette::TimelinePalette::get(dark);
-        let mixed_agg = palette.mixed;
+        let palette = TimelinePalette::get(dark);
         let has_search = *search_active;
         let (vis_start, vis_end) = self.viewport.visible_range();
 
@@ -254,8 +252,12 @@ impl TimelinePanel {
                 };
                 let track = &session.tracks[track_index];
                 let domain = track.domain();
-                let base_ink =
+                let named =
                     |id: u32| palette.slice(domain, colors.get(id as usize).copied().unwrap_or(0));
+                let name_swatch = |fill| Swatch {
+                    fill,
+                    ink: palette.ink,
+                };
                 let is_container = *depth == 0 && *has_children;
                 let bars = primitives
                     .iter()
@@ -287,15 +289,10 @@ impl TimelinePanel {
                                         )
                                 });
                             let search_hit = has_search && search_matching_ids.contains(name_id);
-                            let base_color = if is_container {
-                                palette.container
+                            let swatch = if is_container {
+                                name_swatch(palette.container)
                             } else {
-                                base_ink(*name_id)
-                            };
-                            let color = if has_search && !search_hit && !selected {
-                                base_color.opacity(0.24)
-                            } else {
-                                base_color
+                                name_swatch(named(*name_id))
                             };
                             let label = if width_px >= MIN_LABEL_PX {
                                 name.map(|n| {
@@ -320,7 +317,7 @@ impl TimelinePanel {
                                 height: BAR_HEIGHT,
                                 x_start: x_offset + *x_start,
                                 x_end: x_offset + *x_end,
-                                color,
+                                swatch,
                                 selected,
                                 search_hit,
                                 label,
@@ -338,18 +335,9 @@ impl TimelinePanel {
                         } => {
                             let width_px = (*x_end - *x_start).max(1.0);
                             let name = name_id.and_then(|id| session.strings.get(id));
-                            let selected = false;
                             let search_hit = has_search
                                 && name_id.is_some_and(|id| search_matching_ids.contains(&id));
-                            let base_color = match name_id {
-                                Some(id) => base_ink(*id),
-                                None => mixed_agg,
-                            };
-                            let color = if has_search && !search_hit && !selected {
-                                base_color.opacity(0.22)
-                            } else {
-                                base_color
-                            };
+                            let swatch = name_swatch(name_id.map_or(palette.mixed, named));
                             let label = if width_px >= 48.0 {
                                 Some(match name {
                                     Some(n) if width_px >= 100.0 => format!("{n} ×{count}"),
@@ -366,12 +354,19 @@ impl TimelinePanel {
                                 height: (BAR_HEIGHT * busy as f32).max(2.),
                                 x_start: x_offset + *x_start,
                                 x_end: x_offset + *x_end,
-                                color,
-                                selected,
+                                swatch,
+                                selected: false,
                                 search_hit,
                                 label,
                             }
                         }
+                    })
+                    .map(|mut bar| {
+                        if has_search && !bar.search_hit && !bar.selected {
+                            bar.swatch.fill = bar.swatch.fill.opacity(0.16);
+                            bar.swatch.ink = theme.muted_foreground;
+                        }
+                        bar
                     })
                     .collect();
                 Some((row.row_index, bars))
@@ -382,22 +377,12 @@ impl TimelinePanel {
             grid: theme.foreground.opacity(0.055),
             track_sep: theme.border,
             row_alt: theme.sidebar.opacity(if dark { 0.42 } else { 0.55 }),
-            crosshair_color: theme.cyan.opacity(0.85),
-            select_border: if dark {
-                hsla(0.0, 0.0, 0.98, 0.95)
-            } else {
-                hsla(210.0 / 360.0, 0.92, 0.24, 0.95)
-            },
-            label_ink: palette.ink,
+            crosshair_color: theme.foreground.opacity(0.8),
             label_font_family: theme.font_family.clone(),
-            frame_boundary_color: if dark {
-                theme.cyan.opacity(0.20)
-            } else {
-                theme.cyan.opacity(0.24)
-            },
+            frame_boundary_color: theme.foreground.opacity(0.18),
             search_border: theme.warning,
-            measure_fill: theme.cyan.opacity(0.12),
-            measure_edge: theme.cyan.opacity(0.92),
+            measure_fill: theme.primary.opacity(0.08),
+            measure_edge: theme.primary,
             group_band_fill: theme.tab_bar.opacity(if dark { 0.55 } else { 0.65 }),
             bubble_fill: theme.warning.opacity(if dark { 0.20 } else { 0.18 }),
             bubble_edge: theme.warning.opacity(0.85),
@@ -567,6 +552,16 @@ pub(super) fn paint_lane_canvas(
         ));
     }
 
+    if let Some((mx0, mx1)) = data.measure_px {
+        window.paint_quad(fill(
+            bounds(
+                point(left + px(mx0), top),
+                size(px((mx1 - mx0).max(1.5)), height),
+            ),
+            data.measure_fill,
+        ));
+    }
+
     let font = Font {
         family: data.label_font_family.clone(),
         weight: FontWeight::MEDIUM,
@@ -585,11 +580,6 @@ pub(super) fn paint_lane_canvas(
         ));
     }
     if let Some((mx0, mx1)) = data.measure_px {
-        let mw = (mx1 - mx0).max(1.5);
-        window.paint_quad(fill(
-            bounds(point(left + px(mx0), top), size(px(mw), height)),
-            data.measure_fill,
-        ));
         window.paint_quad(fill(
             bounds(point(left + px(mx0), top), size(px(1.5), height)),
             data.measure_edge,
@@ -639,42 +629,29 @@ fn paint_bars(
                 point(left + px(bar.x_start), bar_y + px(BAR_HEIGHT - bar.height)),
                 size(px(bar_w), px(bar.height)),
             );
-            window.paint_quad(fill(bar_bounds, bar.color));
-            if bar_w > 4. && bar.height == BAR_HEIGHT {
-                window.paint_quad(fill(
-                    bounds(bar_bounds.origin, size(px(bar_w), px(1.))),
-                    data.label_ink.opacity(0.10),
-                ));
-            }
             if bar.selected || bar.search_hit {
-                let border = if bar.exact || !bar.search_hit {
-                    data.select_border
+                let border = if bar.selected {
+                    bar.swatch.ink
                 } else {
                     data.search_border
                 };
                 let thickness = if bar.exact { 2. } else { 1. };
-                window.paint_quad(fill(
-                    bounds(
-                        point(left + px(bar.x_start), bar_y),
-                        size(px(bar_w), px(thickness)),
-                    ),
+                window.paint_quad(quad(
+                    bar_bounds,
+                    px(0.),
+                    bar.swatch.fill,
+                    px(thickness),
                     border,
+                    BorderStyle::Solid,
                 ));
-                window.paint_quad(fill(
-                    bounds(
-                        point(left + px(bar.x_start), bar_y + px(BAR_HEIGHT - thickness)),
-                        size(px(bar_w), px(thickness)),
-                    ),
-                    border,
-                ));
+            } else {
+                window.paint_quad(fill(bar_bounds, bar.swatch.fill));
             }
             if let Some(text) = &bar.label {
                 let runs = [TextRun {
                     len: text.len(),
                     font: font.clone(),
-                    color: data
-                        .label_ink
-                        .opacity(if bar.color.a < 0.5 { 0.45 } else { 1. }),
+                    color: bar.swatch.ink,
                     background_color: None,
                     underline: None,
                     strikethrough: None,

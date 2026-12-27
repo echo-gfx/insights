@@ -146,7 +146,7 @@ impl TimelinePanel {
                                 .bg(theme.muted.opacity(0.85))
                                 .font_family(theme.mono_font_family.clone())
                                 .text_size(px(9.5))
-                                .text_color(theme.cyan)
+                                .text_color(theme.muted_foreground)
                                 .whitespace_nowrap()
                                 .child(format!("#{frame_num}"))
                                 .into_any_element(),

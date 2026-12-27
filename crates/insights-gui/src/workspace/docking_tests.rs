@@ -1,6 +1,7 @@
 use super::*;
 use crate::session::load_synthetic_demo;
 use crate::style;
+use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::{TestAppContext, VisualTestContext, component::Root, size};
 use insights_ingest::synthetic::{SyntheticConfig, generate};
 
@@ -57,6 +58,15 @@ fn mount(cx: &mut TestAppContext, compare: bool) -> (Entity<Workspace>, VisualTe
     )
 }
 
+fn choose_menu_item(cx: &mut VisualTestContext, id: &'static str, index: usize) {
+    use gpui_kit::test::TestWindowExt;
+    cx.update(|window, cx| window.click(id, cx));
+    cx.run_until_parked();
+    cx.update(|window, _| assert!(window.find("popup-menu").visible()));
+    cx.simulate_keystrokes(&format!("{}enter", "down ".repeat(index + 1)));
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
 fn title_bar_and_rail_stay_aligned_with_search_and_long_filenames(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
@@ -101,12 +111,7 @@ fn title_bar_and_rail_stay_aligned_with_search_and_long_filenames(cx: &mut TestA
                 assert_eq!(center.size.height, px(28.));
                 assert!(window.find("session-menu").bounds().right() < center.left());
                 assert!(window.find("toggle-bottom-drawer").bounds().left() > center.right());
-                for id in [
-                    "rail-timeline",
-                    "rail-compare",
-                    "rail-settings",
-                    "toggle-theme-btn",
-                ] {
+                for id in ["rail-timeline", "rail-compare", "rail-settings"] {
                     let bounds = window.find(id).bounds();
                     assert_eq!(bounds.size, size(px(44.), px(40.)));
                     assert_eq!(bounds.center().x, px(22.));
@@ -237,6 +242,66 @@ fn dock_tabs_animate_content_and_reverse_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn inspector_collapses_at_each_workspace_breakpoint(cx: &mut TestAppContext) {
+    let (ws, mut cx) = mount(cx, true);
+    for (page, breakpoint) in [("ctrl-2", 1280.), ("ctrl-1", 1080.)] {
+        cx.simulate_keystrokes(page);
+        for width in [720., 880., breakpoint - 1., breakpoint, 1440., 1920.] {
+            cx.simulate_resize(size(px(width), px(600.)));
+            cx.run_until_parked();
+            assert_eq!(
+                ws.read_with(&cx, |ws, cx| ws.panel_visibility(cx).1),
+                width >= breakpoint
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn appearance_switches_from_system_to_explicit_mode(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, false);
+    cx.simulate_keystrokes("ctrl-,");
+    cx.update(|window, cx| window.click(("pref-theme", 2usize), cx));
+    cx.run_until_parked();
+    let is_dark = cx.update(|window, cx| {
+        assert_eq!(ws.read(cx).prefs.theme, ThemePreference::System);
+        assert_eq!(cx.theme().mode, ThemeMode::from(window.appearance()));
+        cx.theme().is_dark()
+    });
+    cx.dispatch_action(ToggleTheme);
+    cx.run_until_parked();
+    ws.read_with(&cx, |ws, cx| {
+        assert_ne!(ws.prefs.theme, ThemePreference::System);
+        assert_ne!(cx.theme().is_dark(), is_dark);
+    });
+}
+
+#[gpui_kit::test]
+fn summary_menus_apply_the_chosen_filter_directly(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    use insights_query::comparison::Status;
+    let (ws, mut cx) = mount(cx, true);
+    choose_menu_item(&mut cx, "threshold", 3);
+    assert_eq!(ws.read_with(&cx, |ws, _| ws.pair.threshold), 10.);
+    choose_menu_item(&mut cx, "status", 6);
+    cx.update(|window, _| {
+        let status = window.find("status");
+        let label = status.label().unwrap();
+        assert!(
+            label.contains(crate::session::status_label(Status::Unavailable)),
+            "{label}"
+        );
+    });
+    cx.simulate_keystrokes("ctrl-1");
+    choose_menu_item(&mut cx, "domain", 2);
+    assert_eq!(
+        ws.read_with(&cx, |ws, _| ws.domain_filter),
+        Some(TrackDomain::Cpu)
+    );
+}
+
+#[gpui_kit::test]
 fn title_bar_search_follows_clicks_and_keyboard_focus(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
     let (ws, mut cx) = mount(cx, false);
@@ -315,16 +380,36 @@ fn commands_and_settings_leave_slice_search_intact(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn session_menu_can_return_to_the_loaded_pair_without_reloading(cx: &mut TestAppContext) {
+fn session_menu_highlights_on_hover(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
+    let (_, mut cx) = mount(cx, false);
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        cx.update(|window, cx| Theme::change(mode, Some(window), cx));
+        for target in ["session-menu", "toggle-sidebar"] {
+            cx.update(|window, cx| window.hover(target, cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let bounds = window
+                    .find("session-menu")
+                    .bounds()
+                    .scale(window.scale_factor());
+                let hover = cx.theme().accent;
+                let highlighted = window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.bounds == bounds && quad.background == hover.into());
+                assert_eq!(highlighted, target == "session-menu");
+            });
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn session_menu_can_return_to_the_loaded_pair_without_reloading(cx: &mut TestAppContext) {
     let (ws, mut cx) = mount(cx, true);
     let before = ws.read_with(&cx, |ws, _| (ws.pair.anchors, ws.load_generation));
     cx.simulate_keystrokes("ctrl-1");
-    cx.update(|window, cx| window.click("session-menu", cx));
-    cx.run_until_parked();
-    cx.update(|window, _| assert!(window.find("popup-menu").visible()));
-    cx.simulate_keystrokes("down enter");
-    cx.run_until_parked();
+    choose_menu_item(&mut cx, "session-menu", 0);
     ws.read_with(&cx, |ws, _| {
         assert_eq!(ws.page, AppPage::Compare);
         assert_eq!((ws.pair.anchors, ws.load_generation), before);
@@ -442,7 +527,8 @@ fn settings_fit_minimum_window_and_apply_preferences(cx: &mut TestAppContext) {
         assert_eq!(ws.prefs.time_unit, crate::theme::TimeUnit::Us);
         assert!(!ws.prefs.wheel_zoom);
         assert!(!ws.prefs.default_inspector_open && !ws.prefs.default_bottom_open);
-        assert!(ws.prefs.is_light() && !cx.theme().is_dark());
+        assert_eq!(ws.prefs.theme, ThemePreference::Light);
+        assert!(!cx.theme().is_dark());
         assert_eq!(cx.theme().radius, px(2.));
         assert_eq!(cx.theme().radius_lg, px(4.));
         assert!(!cx.theme().shadow);

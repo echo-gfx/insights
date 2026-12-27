@@ -638,11 +638,11 @@ impl Render for TimelinePanel {
                                     .rounded(theme.radius)
                                     .bg(theme.selection)
                                     .border_1()
-                                    .border_color(theme.cyan.opacity(0.35))
+                                    .border_color(theme.primary.opacity(0.35))
                                     .font_family(theme.mono_font_family.clone())
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.cyan)
+                                    .text_color(theme.primary)
                                     .child(text),
                             )
                         })
@@ -828,7 +828,7 @@ impl Render for TimelinePanel {
                     .bottom_0()
                     .w(px(4.))
                     .cursor_col_resize()
-                    .hover(|s| s.bg(theme.cyan.opacity(0.6)))
+                    .hover(|s| s.bg(theme.primary.opacity(0.6)))
                     .on_mouse_down(
                         gpui_kit::MouseButton::Left,
                         cx.listener(move |this, e: &gpui_kit::MouseDownEvent, _, cx| {

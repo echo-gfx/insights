@@ -8,14 +8,33 @@ use insights_i18n::{Language, t};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui_kit::App;
 use gpui_kit::component::theme::{Theme, ThemeMode, ThemeSet};
+use gpui_kit::{App, WindowAppearance};
 use serde::{Deserialize, Serialize};
 
 const ECHO_THEME: &str = include_str!("../../../themes/echo.json");
 
 pub(crate) const ALLOWED_TARGET_FPS: [u32; 5] = insights_query::analysis::FPS_PRESETS;
 pub(crate) const MAX_RECENT_FILES: usize = 8;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ThemePreference {
+    System,
+    Light,
+    #[default]
+    Dark,
+}
+
+impl ThemePreference {
+    pub(crate) fn resolve(self, appearance: WindowAppearance) -> ThemeMode {
+        match self {
+            Self::System => appearance.into(),
+            Self::Light => ThemeMode::Light,
+            Self::Dark => ThemeMode::Dark,
+        }
+    }
+}
 
 /// Preferred display unit for durations and ruler ticks.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -41,7 +60,7 @@ impl TimeUnit {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct UserPreferences {
-    pub theme: String,
+    pub theme: ThemePreference,
     pub language: Language,
     pub target_fps: u32,
     pub time_unit: TimeUnit,
@@ -54,7 +73,7 @@ pub(crate) struct UserPreferences {
 impl Default for UserPreferences {
     fn default() -> Self {
         Self {
-            theme: "dark".to_owned(),
+            theme: ThemePreference::default(),
             language: Language::System,
             target_fps: 60,
             time_unit: TimeUnit::Auto,
@@ -67,27 +86,17 @@ impl Default for UserPreferences {
 }
 
 impl UserPreferences {
-    pub(crate) fn is_light(&self) -> bool {
-        self.theme.eq_ignore_ascii_case("light")
-    }
-
-    pub(crate) fn set_light(&mut self, light: bool) {
-        self.theme = if light { "light" } else { "dark" }.to_owned();
-    }
-
     pub(crate) fn record_recent_file(&mut self, path: PathBuf) {
         self.recent_files.retain(|existing| existing != &path);
         self.recent_files.insert(0, path);
         self.recent_files.truncate(MAX_RECENT_FILES);
     }
 
-    pub(crate) fn normalized(mut self) -> Self {
+    pub(crate) fn normalize(&mut self) {
         if !ALLOWED_TARGET_FPS.contains(&self.target_fps) {
             self.target_fps = 60;
         }
-        self.theme = if self.is_light() { "light" } else { "dark" }.to_owned();
         self.recent_files.truncate(MAX_RECENT_FILES);
-        self
     }
 
     pub(crate) fn frame_budget_ns(&self) -> u64 {
@@ -123,13 +132,14 @@ pub(crate) fn init(mode: ThemeMode, cx: &mut App) {
     Theme::change(mode, None, cx);
 }
 
-/// Loads persisted preferences, falling back gracefully on missing or legacy files.
+/// Loads persisted preferences, falling back gracefully on missing or invalid files.
 pub(crate) fn load_preferences() -> UserPreferences {
-    std::fs::read_to_string(preference_path())
+    let mut prefs = std::fs::read_to_string(preference_path())
         .ok()
         .and_then(|text| serde_json::from_str::<UserPreferences>(&text).ok())
-        .map(UserPreferences::normalized)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    prefs.normalize();
+    prefs
 }
 
 /// Persists preferences so the next launch restores them.
@@ -154,7 +164,7 @@ mod tests {
     #[test]
     fn default_preferences_are_sane() {
         let prefs = UserPreferences::default();
-        assert!(!prefs.is_light());
+        assert_eq!(prefs.theme, ThemePreference::Dark);
         assert_eq!(prefs.target_fps, 60);
         assert_eq!(prefs.time_unit, TimeUnit::Auto);
         assert!(prefs.default_inspector_open);
@@ -164,24 +174,25 @@ mod tests {
     }
 
     #[test]
-    fn legacy_theme_only_json_deserializes() {
-        let prefs: UserPreferences =
-            serde_json::from_str(r#"{"theme":"light"}"#).expect("legacy json parses");
-        let prefs = prefs.normalized();
-        assert!(prefs.is_light());
-        assert_eq!(prefs.target_fps, 60);
-        assert_eq!(prefs.time_unit, TimeUnit::Auto);
-        assert!(prefs.default_inspector_open);
-        assert!(prefs.default_bottom_open);
-        assert!(prefs.wheel_zoom);
+    fn only_system_mode_follows_window_changes() {
+        for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
+            assert_eq!(
+                ThemePreference::System.resolve(appearance),
+                ThemeMode::from(appearance)
+            );
+            assert_eq!(ThemePreference::Light.resolve(appearance), ThemeMode::Light);
+            assert_eq!(ThemePreference::Dark.resolve(appearance), ThemeMode::Dark);
+        }
     }
 
     #[test]
-    fn language_round_trips_without_losing_legacy_preferences() {
-        let mut prefs: UserPreferences =
-            serde_json::from_str(r#"{"theme":"light","target_fps":120}"#).unwrap();
-        assert_eq!(prefs.language, Language::System);
-        prefs.language = Language::SimplifiedChinese;
+    fn display_preferences_round_trip() {
+        let prefs = UserPreferences {
+            theme: ThemePreference::System,
+            language: Language::SimplifiedChinese,
+            target_fps: 120,
+            ..UserPreferences::default()
+        };
         let saved = serde_json::to_string(&prefs).unwrap();
         assert!(saved.contains("zh-CN"));
         assert_eq!(
@@ -190,17 +201,17 @@ mod tests {
         );
         let unknown: UserPreferences = serde_json::from_str(&saved.replace("zh-CN", "fr")).unwrap();
         assert_eq!(unknown.language, Language::System);
-        assert!(unknown.is_light());
+        assert_eq!(unknown.theme, ThemePreference::System);
         assert_eq!(unknown.target_fps, 120);
     }
 
     #[test]
     fn invalid_target_fps_normalizes_to_60() {
-        let prefs = UserPreferences {
+        let mut prefs = UserPreferences {
             target_fps: 17,
             ..UserPreferences::default()
-        }
-        .normalized();
+        };
+        prefs.normalize();
         assert_eq!(prefs.target_fps, 60);
     }
 

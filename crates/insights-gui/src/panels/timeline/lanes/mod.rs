@@ -16,6 +16,7 @@ use gpui_kit::{Context, Hsla, IntoElement, div, prelude::*, px};
 use insights_model::{StringId, TraceSession, TrackId};
 use insights_query::{DrawPrimitive, comparison::Instance};
 
+use crate::palette::Swatch;
 use crate::theme::TimeUnit;
 use crate::workspace::{GpuGaps, MarkerKey, SelectedSlice};
 
@@ -129,7 +130,7 @@ pub(in crate::panels::timeline) struct LanesParams<'a> {
 pub(super) struct PaintBar {
     pub x_start: f32,
     pub x_end: f32,
-    pub color: Hsla,
+    pub swatch: Swatch,
     pub selected: bool,
     pub exact: bool,
     pub height: f32,

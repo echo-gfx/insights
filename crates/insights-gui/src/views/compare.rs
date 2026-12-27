@@ -43,7 +43,7 @@ impl Render for ComparePage {
             return div().into_any_element();
         };
         let ws = workspace.read(cx);
-        let theme = crate::style::ChromeStyle::panel_theme(cx.theme());
+        let theme = cx.theme();
         let pair = &ws.pair;
         let ready = ws.has_loaded_session && ws.comparison.is_some();
         let width = ws.panel_width("comparison", window, cx);
@@ -90,7 +90,7 @@ impl Render for ComparePage {
                         .text_color(if side == 0 {
                             theme.muted_foreground
                         } else {
-                            theme.cyan
+                            theme.primary
                         })
                         .child(title),
                 )
@@ -277,7 +277,7 @@ impl Render for CompareInspector {
             return div().into_any_element();
         };
         let ws = workspace.read(cx);
-        let theme = crate::style::ChromeStyle::panel_theme(cx.theme());
+        let theme = cx.theme();
         let unit = ws.prefs.time_unit;
         let pair = &ws.pair;
         let format = |v: Option<f64>| v.map_or_else(|| "—".into(), |v| format_duration(v, unit));
@@ -290,10 +290,10 @@ impl Render for CompareInspector {
             .bg(theme.sidebar)
             .text_color(theme.foreground);
         let line = |label: &'static str, values: [String; 2]| {
-            style::property_row(&theme, label, Some(px(59.)))
+            style::property_row(theme, label, Some(px(59.)))
                 .border_b_1()
                 .border_color(theme.table_row_border)
-                .children(values.map(|s| style::value_cell(&theme, s)))
+                .children(values.map(|s| style::value_cell(theme, s)))
         };
         if let Some(head) = &ws.comparison {
             let align = self.workspace.clone();
@@ -310,7 +310,7 @@ impl Render for CompareInspector {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(panel_label(&theme, t!("ui.common.comparison")))
+                    .child(panel_label(theme, t!("ui.common.comparison")))
                     .child(slowest)
                     .mb_1(),
             );
@@ -357,7 +357,7 @@ impl Render for CompareInspector {
                                 slot.label()
                             )),
                     )
-                    .child(ws.evidence_panel(&self.workspace, Some(i), &theme, cx));
+                    .child(ws.evidence_panel(&self.workspace, Some(i), theme, cx));
             }
             items
         };
@@ -380,7 +380,7 @@ impl Render for CompareInspector {
         body = body
             .child(
                 div()
-                    .text_color(domain_ink(&theme, row.domain))
+                    .text_color(domain_ink(theme, row.domain))
                     .child(format!(
                         "{}  /  {}",
                         tr(row.domain.label()),
@@ -394,18 +394,17 @@ impl Render for CompareInspector {
                     .items_center()
                     .gap_2()
                     .child(style::badge(
-                        &theme,
+                        theme,
                         crate::session::status_label(change.status),
-                        status_ink(&theme, change.status),
+                        status_ink(theme, change.status),
                     ))
                     .child(
                         div()
                             .font_family(theme.mono_font_family.clone())
-                            .text_color(status_ink(&theme, change.status))
+                            .text_color(status_ink(theme, change.status))
                             .child(pct),
                     ),
             )
-            .child(evidence())
             .child(div().pt_2().child(line(
                 t!("ui.compare.timing"),
                 [t!("ui.common.base").into(), t!("ui.common.head").into()],
@@ -451,7 +450,7 @@ impl Render for CompareInspector {
                 div()
                     .pt_3()
                     .pb_1()
-                    .child(panel_label(&theme, t!("ui.compare.instances"))),
+                    .child(panel_label(theme, t!("ui.compare.instances"))),
             )
             .child(line(t!("common.duration"), durations))
             .child(line(t!("common.frame"), frame_ids))
@@ -463,6 +462,6 @@ impl Render for CompareInspector {
                     .text_color(theme.muted_foreground)
                     .child(note),
             );
-        body.into_any_element()
+        body.child(evidence()).into_any_element()
     }
 }

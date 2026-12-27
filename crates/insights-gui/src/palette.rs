@@ -17,7 +17,7 @@ pub(crate) fn status_ink(theme: &Theme, status: Status) -> Hsla {
 pub(crate) fn domain_ink(theme: &Theme, domain: TrackDomain) -> Hsla {
     match domain {
         TrackDomain::Gpu => theme.cyan,
-        TrackDomain::Cpu => rgb(if theme.is_dark() { 0xd7b999 } else { 0x785632 }).into(),
+        TrackDomain::Cpu => theme.chart_4,
         TrackDomain::Other => theme.muted_foreground,
     }
 }
@@ -27,6 +27,12 @@ pub(crate) fn name_color_index(name: &str) -> u8 {
     let mut hasher = rustc_hash::FxHasher::default();
     hasher.write(name.as_bytes());
     (hasher.finish() % 8) as u8
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Swatch {
+    pub fill: Hsla,
+    pub ink: Hsla,
 }
 
 pub(crate) struct TimelinePalette {
@@ -97,20 +103,6 @@ mod tests {
     }
 
     #[test]
-    fn workbench_text_contrast() {
-        for dark in [true, false] {
-            let c = crate::style::ChromeStyle::palette(dark);
-            for bg in [
-                c.page, c.bar, c.panel, c.raised, c.hover, c.selected, c.field, c.segment,
-            ] {
-                for fg in [c.text, c.secondary, c.accent] {
-                    assert!(contrast(fg, bg) >= 4.5, "{fg:?} on {bg:?}");
-                }
-            }
-        }
-    }
-
-    #[test]
     fn slice_labels_and_foreground_contrast() {
         for dark in [true, false] {
             let p = TimelinePalette::get(dark);
@@ -121,33 +113,46 @@ mod tests {
                     contrast(p.ink, *c)
                 );
             }
-            let theme: serde_json::Value =
-                serde_json::from_str(include_str!("../../../themes/echo.json")).unwrap();
-            let colors = &theme["themes"][usize::from(dark)]["colors"];
-            let col = |k: &str| {
-                Hsla::from(rgb(u32::from_str_radix(
-                    &colors[k].as_str().unwrap()[1..],
-                    16,
-                )
-                .unwrap()))
-            };
-            for fg in [
-                "foreground",
-                "muted.foreground",
-                "base.red",
-                "base.blue",
-                "base.yellow",
-                "base.cyan",
-            ] {
+        }
+    }
+
+    #[gpui_kit::test]
+    fn workbench_contrast(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::theme::{ActiveTheme, ThemeMode};
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(ThemeMode::Dark, cx);
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                Theme::change(mode, None, cx);
+                let t = cx.theme();
                 for bg in [
-                    "background",
-                    "sidebar.background",
-                    "table.active.background",
-                    "table.head.background",
+                    t.background,
+                    t.sidebar,
+                    t.title_bar,
+                    t.popover,
+                    t.accent,
+                    t.sidebar_accent,
+                    t.table_head,
+                    t.table.blend(t.table_active),
                 ] {
-                    assert!(contrast(col(fg), col(bg)) >= 4.5, "{fg} on {bg}");
+                    for fg in [
+                        t.foreground,
+                        t.muted_foreground,
+                        t.primary,
+                        t.red,
+                        t.blue,
+                        t.yellow,
+                        t.cyan,
+                        t.chart_4,
+                        t.success,
+                    ] {
+                        assert!(contrast(fg, bg) >= 4.5, "{fg:?} on {bg:?}");
+                    }
+                    for fg in [t.ring, t.table_active_border] {
+                        assert!(contrast(fg, bg) >= 3., "{fg:?} on {bg:?}");
+                    }
                 }
             }
-        }
+        });
     }
 }

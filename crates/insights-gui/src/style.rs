@@ -3,7 +3,7 @@
 use gpui_kit::component::{Sizable, button::Button, theme::Theme, tooltip::Tooltip};
 use gpui_kit::{
     AnimationExt, AnyElement, Div, ElementId, FontWeight, Hsla, Pixels, SharedString, div,
-    prelude::*, px, rgb,
+    prelude::*, px,
 };
 
 pub(crate) const TEXT: Pixels = px(12.);
@@ -21,70 +21,6 @@ pub(crate) const SURFACE_RADIUS: Pixels = px(8.);
 pub(crate) const ROW: Pixels = px(28.);
 pub(crate) const GROUP_GAP: Pixels = px(12.);
 pub(crate) const INSET: Pixels = px(12.);
-
-/// Application surfaces have a softer palette than the trace canvas. Keep it
-/// local so changing a control never changes the meaning of a timeline color.
-#[derive(Clone, Copy)]
-pub(crate) struct ChromeStyle {
-    pub page: Hsla,
-    pub bar: Hsla,
-    pub panel: Hsla,
-    pub raised: Hsla,
-    pub text: Hsla,
-    pub secondary: Hsla,
-    pub accent: Hsla,
-    pub border: Hsla,
-    pub hover: Hsla,
-    pub selected: Hsla,
-    pub field: Hsla,
-    pub segment: Hsla,
-}
-
-impl ChromeStyle {
-    pub fn new(theme: &Theme) -> Self {
-        Self::palette(theme.is_dark())
-    }
-
-    pub(crate) fn palette(dark: bool) -> Self {
-        let color = |night, day| rgb(if dark { night } else { day }).into();
-        Self {
-            page: color(0x15171b, 0xf5f6f8),
-            bar: color(0x1c1f24, 0xf0f2f5),
-            panel: color(0x191c20, 0xffffff),
-            raised: color(0x272b31, 0xffffff),
-            text: color(0xe6e8eb, 0x25282d),
-            secondary: color(0xa4aab4, 0x606873),
-            accent: color(0x7ed6c9, 0x08766c),
-            border: color(0x31353c, 0xdcdfe4),
-            hover: color(0x292e35, 0xe8ebef),
-            selected: color(0x253e3e, 0xd9eeea),
-            field: color(0x272b31, 0xffffff),
-            segment: color(0x393f48, 0xffffff),
-        }
-    }
-
-    /// Adapt existing inspector and table renderers without installing a
-    /// second global GPUI theme or changing the timeline's drawing palette.
-    pub fn panel_theme(base: &Theme) -> Theme {
-        let c = Self::new(base);
-        let mut theme = base.clone();
-        theme.background = c.page;
-        theme.sidebar = c.panel;
-        theme.popover = c.raised;
-        theme.foreground = c.text;
-        theme.muted_foreground = c.secondary;
-        theme.accent = c.hover;
-        theme.sidebar_accent = c.selected;
-        theme.border = c.border;
-        theme.table_row_border = c.border.opacity(0.55);
-        theme.radius = px(4.);
-        theme.radius_lg = SURFACE_RADIUS;
-        if !theme.is_dark() {
-            theme.success = rgb(0x0b7352).into();
-        }
-        theme
-    }
-}
 
 pub(crate) fn enter_animation(theme: &Theme) -> gpui_kit::Animation {
     let easing = theme.motion.easing_enter.clone();

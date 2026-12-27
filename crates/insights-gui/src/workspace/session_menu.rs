@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Icon,
-    button::ButtonVariants,
+    button::{ButtonCustomVariant, ButtonVariants},
     menu::{PopupMenu, PopupMenuItem},
     popover::Popover,
     theme::ActiveTheme,
@@ -20,7 +20,7 @@ use insights_model::SourceFormat;
 use super::{AppPage, SessionSlot, Workspace, toolbar::ToolbarLayout};
 use crate::actions::{GoCompare, OpenComparison, OpenTrace, SwapComparison, WorkbenchCommand};
 use crate::session::{format_count, format_duration, format_source};
-use crate::style::{self, ChromeStyle};
+use crate::style;
 use crate::theme::TimeUnit;
 
 fn caption(text: String) -> impl IntoElement {
@@ -76,7 +76,7 @@ fn recent_files(mut menu: PopupMenu, paths: &[PathBuf], ws: &WeakEntity<Workspac
         let ws = ws.clone();
         menu = menu.item(
             PopupMenuItem::element(move |_, cx| {
-                let colors = ChromeStyle::new(cx.theme());
+                let theme = cx.theme();
                 let hint = full.clone();
                 div()
                     .id(("session-recent", i))
@@ -84,7 +84,7 @@ fn recent_files(mut menu: PopupMenu, paths: &[PathBuf], ws: &WeakEntity<Workspac
                     .items_center()
                     .w(px(282.))
                     .gap_2()
-                    .text_color(colors.text)
+                    .text_color(theme.foreground)
                     .text_size(style::TEXT)
                     .child(div().max_w(px(162.)).child(file_caption(name.clone())))
                     .child(
@@ -92,7 +92,7 @@ fn recent_files(mut menu: PopupMenu, paths: &[PathBuf], ws: &WeakEntity<Workspac
                             .flex_1()
                             .min_w_0()
                             .text_size(style::DETAIL)
-                            .text_color(colors.secondary)
+                            .text_color(theme.muted_foreground)
                             .child(caption(directory.clone())),
                     )
                     .tooltip(move |window, cx| {
@@ -138,7 +138,7 @@ fn details(slot: &SessionSlot, unit: TimeUnit, side: &'static str) -> PopupMenuI
         ),
     ];
     PopupMenuItem::element(move |_, cx| {
-        let colors = ChromeStyle::new(cx.theme());
+        let theme = cx.theme();
         let hint = path.clone();
         div()
             .w(px(270.))
@@ -146,7 +146,7 @@ fn details(slot: &SessionSlot, unit: TimeUnit, side: &'static str) -> PopupMenuI
             .flex_col()
             .gap_0p5()
             .text_size(style::TEXT)
-            .text_color(colors.text)
+            .text_color(theme.foreground)
             .child(
                 div()
                     .id(side)
@@ -164,7 +164,7 @@ fn details(slot: &SessionSlot, unit: TimeUnit, side: &'static str) -> PopupMenuI
                     .items_center()
                     .justify_between()
                     .h(px(19.))
-                    .child(div().text_color(colors.secondary).child(*label))
+                    .child(div().text_color(theme.muted_foreground).child(*label))
                     .child(
                         div()
                             .font_family(cx.theme().mono_font_family.clone())
@@ -215,7 +215,7 @@ fn file_menu(
         menu = menu
             .item(
                 PopupMenuItem::element(move |_, cx| {
-                    let colors = ChromeStyle::new(cx.theme());
+                    let theme = cx.theme();
                     div()
                         .w(px(235.))
                         .py_1()
@@ -223,7 +223,7 @@ fn file_menu(
                         .flex_col()
                         .gap_1()
                         .text_size(style::TEXT)
-                        .text_color(colors.secondary)
+                        .text_color(theme.muted_foreground)
                         .children(rows.iter().map(|(side, name, time)| {
                             div()
                                 .flex()
@@ -234,7 +234,7 @@ fn file_menu(
                                     div()
                                         .min_w_0()
                                         .flex_1()
-                                        .text_color(colors.text)
+                                        .text_color(theme.foreground)
                                         .child(file_caption(name.clone())),
                                 )
                                 .child(div().text_size(style::DETAIL).child(time.clone()))
@@ -254,19 +254,19 @@ fn file_menu(
         menu = menu
             .item(
                 PopupMenuItem::element(move |_, cx| {
-                    let colors = ChromeStyle::new(cx.theme());
+                    let theme = cx.theme();
                     div()
                         .w(px(235.))
                         .py_1()
                         .flex()
                         .flex_col()
                         .text_size(style::TEXT)
-                        .text_color(colors.text)
+                        .text_color(theme.foreground)
                         .font_weight(FontWeight::MEDIUM)
                         .child(caption(title.clone()))
                         .child(
                             div()
-                                .text_color(colors.secondary)
+                                .text_color(theme.muted_foreground)
                                 .text_size(style::DETAIL)
                                 .child(summary.clone()),
                         )
@@ -352,7 +352,7 @@ impl Workspace {
         layout: ToolbarLayout,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let colors = ChromeStyle::new(cx.theme());
+        let theme = cx.theme();
         let ws = cx.weak_entity();
         let base = self.has_loaded_session.then_some(&self.base);
         let head = self.comparison.as_ref();
@@ -404,7 +404,7 @@ impl Workspace {
                 row.child(
                     Icon::new(IconName::ArrowLeftRight)
                         .size_3p5()
-                        .text_color(colors.secondary),
+                        .text_color(theme.muted_foreground),
                 )
                 .child(file_caption(if layout.compact {
                     t!("ui.common.head").into()
@@ -413,17 +413,22 @@ impl Workspace {
                 }))
             });
         let trigger = style::button("session-menu")
-            .ghost()
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .foreground(theme.foreground)
+                    .hover(theme.accent)
+                    .active(theme.sidebar_accent),
+            )
             .h(style::TITLE_BUTTON)
             .px_1p5()
             .accessibility_label(hint.clone())
             .tooltip(hint)
-            .child(Icon::new(icon).size_4().text_color(colors.secondary))
+            .child(Icon::new(icon).size_4().text_color(theme.muted_foreground))
             .child(label)
             .child(
                 Icon::new(IconName::ChevronDown)
                     .size_3p5()
-                    .text_color(colors.secondary),
+                    .text_color(theme.muted_foreground),
             );
         Popover::new("session-popover")
             .appearance(false)

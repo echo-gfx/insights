@@ -1,6 +1,6 @@
 use super::{SettingsPage, section_heading, settings_section};
 use crate::{
-    style::{self, ChromeStyle, DETAIL, ROW},
+    style::{self, DETAIL, ROW},
     workspace::{ToolAction, ToolRow, Workspace},
 };
 use gpui_kit::{
@@ -296,10 +296,7 @@ impl SettingsPage {
             } else if let Some(latest) = &row.latest
                 && instance.update_available(Some(latest))
             {
-                (
-                    format!("{version} → {latest} · {scope}"),
-                    ChromeStyle::new(theme).accent,
-                )
+                (format!("{version} → {latest} · {scope}"), theme.primary)
             } else if open {
                 (String::new(), theme.success)
             } else {
@@ -679,7 +676,7 @@ impl SettingsPage {
             .child(
                 style::button(format!("choose-{key}"))
                     .ghost()
-                    .text_color(ChromeStyle::new(theme).accent)
+                    .text_color(theme.primary)
                     .label(t!("ui.settings.choose"))
                     .accessibility_label(tf!("ui.settings.choose_executable", v = name))
                     .on_click(move |_, _, cx| {

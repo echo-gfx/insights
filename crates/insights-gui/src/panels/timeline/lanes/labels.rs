@@ -232,9 +232,9 @@ impl TimelinePanel {
                                         ))
                                         .child(Icon::new(IconName::ArrowUp).size_2p5().text_color(
                                             if pinned {
-                                                theme.cyan
+                                                theme.primary
                                             } else {
-                                                theme.muted_foreground.opacity(0.6)
+                                                theme.muted_foreground
                                             },
                                         )),
                                 )
@@ -258,7 +258,7 @@ impl TimelinePanel {
                                         .child(
                                             Icon::new(IconName::X)
                                                 .size_2p5()
-                                                .text_color(theme.muted_foreground.opacity(0.6)),
+                                                .text_color(theme.muted_foreground),
                                         ),
                                 )
                                 .child(

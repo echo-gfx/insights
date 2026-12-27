@@ -6,7 +6,7 @@ use gpui_kit::component::{
     Icon, Sizable, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
     input::Input,
-    theme::ActiveTheme,
+    theme::{ActiveTheme, Theme},
 };
 use gpui_kit::{
     Context, Focusable, IntoElement, Pixels, TestSupportExt, Window, div, prelude::*, px,
@@ -14,7 +14,7 @@ use gpui_kit::{
 use insights_i18n::t;
 
 use super::{AppPage, Workspace};
-use crate::style::{self, ChromeStyle, RAIL_WIDTH, SEARCH, TITLE_BUTTON};
+use crate::style::{self, RAIL_WIDTH, SEARCH, TITLE_BUTTON};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ToolbarLayout {
@@ -60,22 +60,22 @@ fn panel_button(
     icon: IconName,
     label: &'static str,
     active: bool,
-    colors: ChromeStyle,
+    theme: &Theme,
 ) -> Button {
     icon_button(id, icon, label)
         .toggled(active)
-        .text_color(colors.secondary)
+        .text_color(theme.muted_foreground)
         .when(active, |this| {
-            this.bg(colors.selected).text_color(colors.accent)
+            this.bg(theme.popover).text_color(theme.foreground)
         })
 }
 
-fn shortcut(label: &'static str, colors: ChromeStyle) -> impl IntoElement {
+fn shortcut(label: &'static str, theme: &Theme) -> impl IntoElement + use<> {
     div()
         .flex_shrink_0()
         .whitespace_nowrap()
         .text_size(style::DETAIL)
-        .text_color(colors.secondary)
+        .text_color(theme.muted_foreground)
         .child(label)
 }
 
@@ -99,11 +99,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let colors = ChromeStyle::new(cx.theme());
         let inset = self.title_inset;
         let layout = ToolbarLayout::new(window.viewport_size().width - inset);
         let analysis = self.analysis_visible();
         let (bottom, inspector) = self.panel_visibility(cx);
+        let inspector_open = inspector || (analysis && window.has_active_sheet(cx));
+        let theme = cx.theme();
         let workspace = cx.weak_entity();
         let side = || div().flex_1().min_w_0().flex().items_center();
         let left = side()
@@ -119,7 +120,7 @@ impl Workspace {
                             IconName::PanelLeft,
                             t!("ui.toolbar.toggle_sidebar_ctrl_b"),
                             self.sidebar_expanded,
-                            colors,
+                            theme,
                         )
                         .on_click(cx.listener(|ws, _, _, cx| ws.toggle_sidebar(cx))),
                     )),
@@ -146,7 +147,7 @@ impl Workspace {
                             IconName::PanelBottom,
                             t!("ui.toolbar.toggle_analysis_panels_ctrl_j"),
                             bottom,
-                            colors,
+                            theme,
                         )
                         .on_click(
                             cx.listener(|ws, _, window, cx| ws.toggle_bottom_drawer(window, cx)),
@@ -157,8 +158,8 @@ impl Workspace {
                             "toggle-inspector",
                             IconName::PanelRight,
                             t!("ui.toolbar.toggle_inspector_ctrl_i"),
-                            inspector || window.has_active_sheet(cx),
-                            colors,
+                            inspector_open,
+                            theme,
                         )
                         .mr_2()
                         .on_click(cx.listener(|ws, _, window, cx| ws.toggle_inspector(window, cx))),
@@ -168,8 +169,8 @@ impl Workspace {
 
         TitleBar::new()
             .h(style::TITLE_HEIGHT)
-            .bg(colors.bar)
-            .border_color(colors.border)
+            .bg(theme.title_bar)
+            .border_color(theme.title_bar_border)
             // Keep the platform's traffic light inset on macOS. Elsewhere the
             // rail supplies its own padding and TitleBar places native buttons.
             .when(!cfg!(target_os = "macos"), |bar| bar.pl_0())
@@ -201,7 +202,7 @@ impl Workspace {
                             .size_full()
                             .flex()
                             .items_center()
-                            .text_color(colors.text)
+                            .text_color(theme.foreground)
                             .child(left)
                             .child(self.search_center(layout, window, cx))
                             .child(right),
@@ -215,12 +216,12 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let colors = ChromeStyle::new(cx.theme());
+        let theme = cx.theme();
         let open = cx.listener(|ws, _, window, cx| ws.open_commands(window, cx));
         let search_icon = || {
             Icon::new(IconName::Search)
                 .size_3p5()
-                .text_color(colors.secondary)
+                .text_color(theme.muted_foreground)
         };
 
         if !self.analysis_visible() {
@@ -233,9 +234,9 @@ impl Workspace {
                     .h(SEARCH)
                     .p_0()
                     .rounded(px(7.))
-                    .bg(colors.field)
+                    .bg(theme.popover)
                     .border_1()
-                    .border_color(colors.border)
+                    .border_color(theme.input)
                     .accessibility_label(t!("ui.toolbar.search_commands"))
                     .child(
                         div()
@@ -249,10 +250,10 @@ impl Workspace {
                                 div()
                                     .flex_1()
                                     .text_size(style::TEXT)
-                                    .text_color(colors.secondary)
+                                    .text_color(theme.muted_foreground)
                                     .child(t!("ui.common.search_commands")),
                             )
-                            .child(shortcut("Ctrl Shift P", colors)),
+                            .child(shortcut("Ctrl Shift P", theme)),
                     )
                     .on_click(open),
             )
@@ -281,7 +282,7 @@ impl Workspace {
                         div()
                             .id("search-shortcut")
                             .test_support()
-                            .child(shortcut("Ctrl F", colors)),
+                            .child(shortcut("Ctrl F", theme)),
                     )
                 }),
             TITLE_BUTTON,
@@ -293,13 +294,9 @@ impl Workspace {
             .w(layout.search)
             .h(SEARCH)
             .rounded(px(7.))
-            .bg(colors.field)
+            .bg(theme.popover)
             .border_1()
-            .border_color(if focused {
-                colors.accent
-            } else {
-                colors.border
-            })
+            .border_color(if focused { theme.ring } else { theme.input })
             .flex()
             .items_center()
             .pl_2()
@@ -325,7 +322,7 @@ impl Workspace {
                         .text_color(if count == 0 && self.search_task.is_none() {
                             cx.theme().warning
                         } else {
-                            colors.secondary
+                            theme.muted_foreground
                         })
                         .child(label)
                         .tooltip(move |window, cx| {
@@ -362,7 +359,7 @@ impl Workspace {
                     .w(px(1.))
                     .h(px(14.))
                     .mx_1()
-                    .bg(colors.secondary.opacity(0.3)),
+                    .bg(theme.muted_foreground.opacity(0.3)),
             )
             .child(
                 icon_button(
@@ -371,7 +368,7 @@ impl Workspace {
                     t!("ui.toolbar.search_commands_ctrl_shift_p"),
                 )
                 .size(px(22.))
-                .text_color(colors.secondary)
+                .text_color(theme.muted_foreground)
                 .on_click(open),
             )
             .into_any_element()

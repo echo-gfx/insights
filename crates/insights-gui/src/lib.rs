@@ -14,7 +14,6 @@ mod workspace;
 use std::path::PathBuf;
 
 use gpui_kit::component::Root;
-use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::{WindowOptions, point, prelude::*, px, size};
 use workspace::build_workspace;
 
@@ -27,12 +26,7 @@ pub fn run(source: Option<PathBuf>, compare: Option<PathBuf>) {
             gpui_kit::init(cx);
             let prefs = theme::load_preferences();
             apply_language(prefs.language);
-            let mode = if prefs.is_light() {
-                ThemeMode::Light
-            } else {
-                ThemeMode::Dark
-            };
-            theme::init(mode, cx);
+            theme::init(prefs.theme.resolve(cx.window_appearance()), cx);
             actions::bind_keys(cx);
             let window_options = WindowOptions {
                 window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds {
