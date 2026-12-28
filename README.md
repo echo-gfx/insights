@@ -71,6 +71,7 @@ Run `insights doctor` to inspect built-in readers, detected viewers, and RenderD
 - [Engine Integration and RenderDoc Event Queries](docs/capture.md) — Custom engine Chrome Trace JSON schema and headless `insights replay`
 - [Validation and Reproduction](docs/validation.md) — Automated test suites, public trace reference numbers, and platform coverage
 - [Product Scope and Boundaries](docs/PLAN.md) — Project focus and acceptance criteria
+- [Contributing](CONTRIBUTING.md) — Development setup, [architecture](docs/architecture.md), local checks and [agent workflows](AGENTS.md)
 
 ## License
 
