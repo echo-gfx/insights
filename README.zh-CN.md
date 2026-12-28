@@ -34,7 +34,7 @@ nix develop --no-write-lock-file
 
 ### 界面与命令行语言
 
-桌面端默认跟随系统语言，可在 **设置 → 外观 → 语言**（`Ctrl+,`）中随时切换「跟随系统」、English 或简体中文。命令行输出默认使用英文，可通过 `--lang zh-CN` 或 `--lang system` 切换（包括 `--lang zh-CN --help`）。JSON 字段名、标记路径与事件号始终保持原样。
+桌面端默认跟随系统语言，可在 **设置 → 常规 → 语言**（`Ctrl+,`）中随时切换「跟随系统」、English 或简体中文。命令行输出默认使用英文，可通过 `--lang zh-CN` 或 `--lang system` 切换（包括 `--lang zh-CN --help`）。JSON 字段名、标记路径与事件号始终保持原样。
 
 ## 从自己的数据开始
 

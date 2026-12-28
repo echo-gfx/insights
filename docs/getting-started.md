@@ -23,7 +23,7 @@ insights gui fixtures/pacing.manifest.json
 
 > **Headless machine?** Build the CLI only with `cargo build --locked -p insights-cli --no-default-features` (works on stable Rust 1.89+), keep the same `PATH`, and follow the CLI commands in each step below. If `insights gui` reports an unrecognized subcommand later, rerun the default build above.
 
-Press `Ctrl+,` to open **Settings**. Set **Language** to **English** and **Target FPS** to **60**. Both changes take effect immediately and persist across restarts. Press `Ctrl+1` to return to the timeline.
+Press `Ctrl+,` to open **Settings → General**. Set **Language** to **English** and **Target FPS** to **60**. Both changes take effect immediately and persist across restarts. Press `Ctrl+1` to return to the timeline.
 
 ![The Settings page with English and 60 FPS selected](images/settings.en.png)
 
@@ -112,7 +112,7 @@ In **Regressions** at the bottom, leave **Mean** selected and click **GPU / GBuf
 
 Call count stayed identical while mean duration dropped by **4 ms per call**. Clicking a regression row selects the call closest to the chosen statistic on each side and aligns their start times, which is why the two panes focus frames 72 and 92 respectively. Switch the metric selector to **P95** to verify 10 ms vs. 6 ms.
 
-To keep these two calls aligned while inspecting other rows, click **Set Base** and **Set Head**. Click the pin in the Compare toolbar to return to the gold reference lines. **Auto** resumes alignment by representative call. The reference in your multi-source workspace stays unchanged.
+To keep these two calls aligned while inspecting other rows, open the alignment menu and choose **Set Base anchor**, then reopen it and choose **Set Head anchor**. Click the pin in the Compare toolbar to return to the gold reference lines. Choose **Restore auto alignment** from the menu to align by representative call again. The reference in your multi-source workspace stays unchanged.
 
 > With only three frames per recording, this sample is meant for learning the workflow; collect a larger sample before drawing hardware conclusions.
 
@@ -132,7 +132,7 @@ This section uses your own trusted `.rdc` capture. The screenshots below were ta
 
 ### First-time binding
 
-1. Open **Settings → External tools** (`Ctrl+,`) and verify that **RenderDoc** is detected. If not, click **Choose…** and select `qrenderdoc` (or `qrenderdoc.exe`), then click **Re-scan**. (`renderdoccmd` is the capture CLI; inspecting captures requires the GUI executable.)
+1. Press `Ctrl+,`, select **External tools**, and expand **RenderDoc**. If the **RenderDoc** row has no file, click **Browse…** and select `qrenderdoc` or `qrenderdoc.exe`. The app scans again automatically. Use the GUI executable to inspect captures. The **RenderDoc CLI** row is for `renderdoccmd`.
 2. Place the timeline and `.rdc` capture from the same run in one directory, drag the **folder** into Echo Insights, and click **Save manifest** in the Inspector (or open an existing manifest).
 3. Select a frame on the frame strip or a specific pass on a GPU track, then press `Ctrl+Enter`. If no binding exists yet, the Inspector expands the available captures—click **Bind frame…** or **Bind pass…** on the matching file.
 4. To jump directly to a draw or pass, verify its EID in RenderDoc's Event Browser, enter it in **Optional RenderDoc EID**, and click **Save binding**. Leave the field blank if you are unsure. In the example below, frame **253** and event **11** belong to `cube.rdc` and are not interchangeable.

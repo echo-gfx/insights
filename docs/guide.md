@@ -13,7 +13,11 @@
 
 ## Navigation, shortcuts, and settings
 
-Click the recording name in the title bar (or **Open trace…**) to open the session menu, browse recent files, inspect session metadata, or jump to external tool settings. You can also drag and drop a file or capture directory into the window; dropping two recordings opens the comparison view directly.
+Use the **Open trace** menu in the title bar to browse for a file or select a recent recording. To go straight to the file picker, press `Ctrl+O` or click **Open trace…** on the welcome page.
+
+Once a recording is open, click its name to expand **Recent files** or **Session details** in the same menu. On the timeline, the details reflect the active recording. In Compare, they show Base and Head side by side. Use `↑` and `↓` to move between items, `Home` and `End` to jump to the first or last item, and `→` and `←` to expand or collapse a section. Press `Enter` or `Space` to choose an item and `Esc` to close the menu.
+
+Use **Compare** (`Ctrl+2`) to choose a second recording or return to a loaded pair. You can also drag a file or capture directory into the window. Dropping two recordings opens the comparison view directly.
 
 ### Keyboard and mouse shortcuts
 
@@ -43,7 +47,7 @@ Drag panel tabs to re-dock them and drag splitters to resize. Timeline and Compa
 
 ### Language, preferences, and external tool paths
 
-The desktop app follows the system locale: Simplified Chinese locales (`zh-CN`, `zh-Hans`, `zh-SG`) load 简体中文, and unsupported locales fall back to English. You can override this under **Settings → Appearance → Language**. Capture markers, phases, queue names, file names, and vendor tool names stay in their original form.
+The desktop app follows the system locale: Simplified Chinese locales (`zh-CN`, `zh-Hans`, `zh-SG`) load 简体中文, and unsupported locales fall back to English. You can override this under **Settings → General → Language**. Capture markers, phases, queue names, file names, and vendor tool names stay in their original form.
 
 Preferences save automatically—including theme, language, target FPS, time unit, mouse-wheel behavior, startup panel visibility, and recent files. Configuration files live under `echo-insights/` inside the first available directory:
 
@@ -53,9 +57,11 @@ Preferences save automatically—including theme, language, target FPS, time uni
 
 `settings.json` stores preferences and recent files, `layouts.json` stores panel layouts, and `tools/` stores per-tool executable overrides.
 
-Open **Settings → External tools** and expand a suite to see or copy its component paths. Use **Choose…** for an existing executable and **Reset** to clear a saved override. **Re-scan** refreshes local detection. **Check for updates** checks supported release sources on demand.
+Press `Ctrl+,` to open **General**. Use `←` and `→` while a tab has focus to switch between **General** and **External tools**. You can also search for **External tools** in the command palette. Switching tabs preserves your scroll position and any running downloads.
 
-**Install** adds the suite for the current user. The arrow beside it offers **Install for all users**. Windows requests administrator approval for shared changes. Linux uses `pkexec`. If authorization fails, use **Copy admin command** to run the operation in a terminal, then **Re-scan**.
+Click a suite or press `Enter` or `Space` on its row to expand it. Hover over a filename or focus it with `Tab` to see the full path. Choose **Browse…** or **Change…** to select an executable. Use the reset icon to restore automatic detection. **Scan** refreshes local paths. Choose **Check for updates** to check all supported suites at once.
+
+Choose **Install…**, select **Current user** or **All users**, then click **Install**. Press `Esc` to cancel the choice. Windows requests administrator approval for shared changes. Linux uses `pkexec`. If authorization fails, use **Copy admin command** to run the operation in a terminal, then click **Scan**.
 
 For tools distributed through other channels, choose **Get** to visit the official site, select an existing program or copy an available package manager command. **Copy install command** puts the command on the clipboard for you to review and run.
 
@@ -64,7 +70,7 @@ For tools distributed through other channels, choose **Get** to visit the offici
 | Current user | `%LOCALAPPDATA%\Echo Insights\tools` | `$XDG_DATA_HOME/echo-insights/tools` or `~/.local/share/echo-insights/tools` |
 | All users | `%ProgramFiles%\Echo Insights\tools` | `/opt/echo-insights/tools` |
 
-Use **Manage** to check for updates, open the install folder, reinstall or uninstall a suite. **Update** and **Repair** appear on the row when needed. Both scopes can coexist. Expand the row to see which version is in use.
+Expand a suite to open its installation folder or to reinstall or uninstall a version managed by Echo Insights. **Update** and **Repair** keep the installation scope. If both scopes are installed, choose the version to change. Externally detected programs stay under your own management.
 
 **Use in terminal** defaults to off for each installation. Windows adds the suite folder to the corresponding user or machine PATH. Linux creates command links in `~/.local/bin` or `/usr/local/bin`. Open a new terminal after enabling it. Disabling it or uninstalling removes only entries owned by Echo Insights. Clearing the decode cache keeps installed tools.
 
@@ -79,6 +85,8 @@ Resolution follows this order.
 Run `insights doctor` to inspect resolved paths and built-in reader support. See [available suites](tools.md#installing-external-tools) for platform coverage.
 
 ## Frame pacing and queue metrics
+
+The Inspector shows each GPU gap’s duration and start time relative to the recording. Click a gap to focus its range on the timeline.
 
 In the Inspector, click **Analyze frame pacing and queues**, then click any listed episode to jump straight to its worst frame. For scripted or headless analysis, see [`insights analyze`](cli.md#analyze).
 
@@ -156,12 +164,12 @@ The same workflow is available from the terminal via [`insights bundle`](cli.md#
 
 ## Comparing recordings
 
-In Compare view (`Ctrl+2` or `insights gui BASE --compare HEAD`), **Base** sits on top and **Head** sits on the bottom. Click the recording title in the header bar to return to the comparison, replace either side, or swap Base and Head. Warm-up frames skipped per side equal `max(metadata.warmup_frames, --warmup-frames)`.
+In Compare view (`Ctrl+2` or `insights gui BASE --compare HEAD`), **Base** sits on top and **Head** sits on the bottom. Click a recording name in the Compare toolbar to replace it. Use the arrows between the names to swap Base and Head. Warm-up frames skipped per side equal `max(metadata.warmup_frames, --warmup-frames)`.
 
-1. **Verify provenance first.** Check the target application, frame definition, capture mode, driver version, resolution, and scene seed in session details. Confirm missing fields outside Echo before interpreting deltas.
+1. **Verify provenance first.** Open **Session details** to compare file names, formats, durations, and frame counts. JFR recordings show event and sample counts. Check your capture notes for the application, frame definition, capture mode, driver version, resolution, and scene seed before interpreting deltas.
 2. **Inspect matched paths.** **Regressions** matches markers by domain (`CPU`, `GPU`, `Other`) and full path, sorted descending by `Head − Base` on single-call **Mean** (positive values are slower; negative values are faster). Switch between **Mean**, **P50**, **P95**, and **P99**. Markers present on only one side are flagged as added or removed; percentages show `—` when Base is zero.
-3. **Align representative calls.** Clicking a row focuses the call closest to the selected statistic on each side and aligns their start times to zero. **Linked** synchronizes pan, zoom, cursor, and range measurements. **Align slowest** aligns each recording to its own worst post-warm-up frame. Each side keeps independent files, frame numbers, and EIDs.
-4. **Pin manual anchors.** Select a slice on each timeline and click **Set Base** / **Set Head** to lock a shared zero point across row switches. A gold line marks the first anchor while you select the second. Once locked, both timelines mark zero. Click the pin in the Compare toolbar to return to the anchors. Even when unlinked, each side keeps its zoom and measurement. Click **Auto** to return to representative-call alignment.
+3. **Align representative calls.** Clicking a row focuses the call closest to the selected statistic on each side and aligns their start times to zero. **Linked** synchronizes pan, zoom, cursor, and range measurements. Choose **Align slowest frames** from the alignment menu to align each recording to its own worst post-warm-up frame. Each side keeps independent files, frame numbers, and EIDs.
+4. **Pin manual anchors.** Select a slice on each timeline. In the alignment menu, choose **Set Base anchor** and **Set Head anchor** to lock a shared zero point across row switches. A gold line marks the first anchor while you select the second. Once locked, click the pin in the Compare toolbar to return to the anchors. Each side keeps its zoom and measurement even when unlinked. Choose **Restore auto alignment** to return to representative-call alignment.
 5. **Compare a shared time window.** `Shift+Drag` to measure a range and click **Compare selection**. Echo compares only the equal-length span covered by both recordings; boundary-crossing calls are clipped for statistics while the Inspector still shows their full duration. Click **Full captures** to reset.
 6. **Search the comparison window.** Once you apply **Compare selection**, `Ctrl+F` offers a funnel to search each side's equal-length window. Compare and the timeline workspace share the search text. Each page keeps its own time range and filter setting.
 7. **Inspect a JFR hit.** The Inspector shows the active side's event times, annotations and recorded stack. Click a caller to search both recordings for that method. Sample points can be inspected and copied independently of the regression table.

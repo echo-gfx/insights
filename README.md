@@ -34,7 +34,7 @@ nix develop --no-write-lock-file
 
 ### Interface and CLI language
 
-The desktop app follows your system language and supports English and 简体中文 under **Settings → Appearance → Language** (`Ctrl+,`). Human-readable CLI output defaults to English; pass `--lang zh-CN` or `--lang system` to switch (including `--help`). JSON fields, marker paths, and event IDs are never translated.
+The desktop app follows your system language and supports English and 简体中文 under **Settings → General → Language** (`Ctrl+,`). Human-readable CLI output defaults to English; pass `--lang zh-CN` or `--lang system` to switch (including `--help`). JSON fields, marker paths, and event IDs are never translated.
 
 ## Start from your own data
 
