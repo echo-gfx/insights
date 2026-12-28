@@ -68,7 +68,7 @@ For tools distributed through other channels, choose **Get** to visit the offici
 | Scope | Windows | Linux |
 | --- | --- | --- |
 | Current user | `%LOCALAPPDATA%\Echo Insights\tools` | `$XDG_DATA_HOME/echo-insights/tools` or `~/.local/share/echo-insights/tools` |
-| All users | `%ProgramFiles%\Echo Insights\tools` | `/opt/echo-insights/tools` |
+| All users | `tools` beside the running `insights.exe` | `/opt/echo-insights/tools` |
 
 Expand a suite to open its installation folder or to reinstall or uninstall a version managed by Echo Insights. **Update** and **Repair** keep the installation scope. If both scopes are installed, choose the version to change. Externally detected programs stay under your own management.
 
