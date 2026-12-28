@@ -39,6 +39,7 @@ pub(crate) const WORKSPACE_CONTEXT: &str = "Workspace";
 
 /// Registers the default workspace key bindings.
 pub(crate) fn bind_keys(cx: &mut App) {
+    let timeline_keys = Some("Workspace && !Input && !Command && !SessionMenu");
     cx.bind_keys([
         KeyBinding::new("ctrl-shift-p", ShowCommands, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(
@@ -68,23 +69,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-=", TimelineZoomIn, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("ctrl--", TimelineZoomOut, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("ctrl-0", TimelineReset, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new("w", TimelineZoomIn, Some("Workspace && !Input && !Command")),
-        KeyBinding::new(
-            "s",
-            TimelineZoomOut,
-            Some("Workspace && !Input && !Command"),
-        ),
-        KeyBinding::new(
-            "a",
-            TimelinePanLeft,
-            Some("Workspace && !Input && !Command"),
-        ),
-        KeyBinding::new(
-            "d",
-            TimelinePanRight,
-            Some("Workspace && !Input && !Command"),
-        ),
-        KeyBinding::new("f", TimelineReset, Some("Workspace && !Input && !Command")),
+        KeyBinding::new("w", TimelineZoomIn, timeline_keys),
+        KeyBinding::new("s", TimelineZoomOut, timeline_keys),
+        KeyBinding::new("a", TimelinePanLeft, timeline_keys),
+        KeyBinding::new("d", TimelinePanRight, timeline_keys),
+        KeyBinding::new("f", TimelineReset, timeline_keys),
     ]);
 }
 

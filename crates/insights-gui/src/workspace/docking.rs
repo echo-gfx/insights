@@ -65,14 +65,7 @@ impl BasePanel for DockPanel {
 }
 impl Panel for DockPanel {
     fn title(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let motion = &cx.theme().motion;
-        let t = transition(
-            (self.name, "selection"),
-            if self.active { 1_f32 } else { 0. },
-            Transition::new(motion.duration_normal).easing(motion.easing_move.clone()),
-            window,
-            cx,
-        );
+        let t = crate::style::control_progress((self.name, "selection"), self.active, window, cx);
         let theme = cx.theme();
         div()
             .relative()
@@ -97,7 +90,7 @@ impl Panel for DockPanel {
     }
 }
 impl Render for DockPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let measured = self.measured.clone();
         let content = self.content.entity_id();
         div()
@@ -112,12 +105,6 @@ impl Render for DockPanel {
                 }
             })
             .child(self.content.clone())
-            .with_animation(self.name, style::enter_animation(cx.theme()), |panel, t| {
-                panel
-                    .relative()
-                    .top(px(8. * (1. - t)))
-                    .opacity(0.25 + 0.75 * t)
-            })
     }
 }
 
@@ -177,6 +164,9 @@ struct ModeLayout {
     panels: Vec<Entity<DockPanel>>,
     inspector: bool,
     analysis: bool,
+    // In a short comparison, the two timelines take priority. Keep explicit
+    // toggles local to the compact layout, leaving the saved split untouched.
+    compact_analysis: Option<bool>,
     narrow: bool,
 }
 
@@ -228,6 +218,7 @@ impl ModeLayout {
             panels,
             inspector: true,
             analysis: true,
+            compact_analysis: None,
             narrow: false,
         };
         if let Some(saved) = saved.filter(|s| valid_tree(&s.tree, names))
@@ -252,7 +243,7 @@ impl ModeLayout {
     }
     fn reset(&mut self, preset: Preset, window: &mut Window, cx: &mut App) {
         self.inspector = preset != Preset::Focus;
-        self.analysis = preset != Preset::Focus;
+        self.set_analysis(preset != Preset::Focus);
         let tabs = |panels: &[Entity<DockPanel>]| {
             panels.iter().fold(DockLayout::tabs(), |tabs, p| {
                 tabs.panel_view(panel_handle(p.clone()), cx)
@@ -296,14 +287,24 @@ impl ModeLayout {
         self.inspector && !self.narrow && self.present(self.panels.len() - 1, cx)
     }
     fn analysis_visible(&self, cx: &App) -> bool {
-        self.analysis && (1..self.panels.len() - 1).any(|i| self.present(i, cx))
+        self.analysis_open() && (1..self.panels.len() - 1).any(|i| self.present(i, cx))
+    }
+    fn analysis_open(&self) -> bool {
+        self.compact_analysis.unwrap_or(self.analysis)
+    }
+    fn set_analysis(&mut self, visible: bool) {
+        if let Some(compact) = &mut self.compact_analysis {
+            *compact = visible;
+        } else {
+            self.analysis = visible;
+        }
     }
     fn apply_visibility(&self, cx: &mut App) {
         for (i, panel) in self.panels.iter().enumerate().skip(1) {
             let visible = if i == self.panels.len() - 1 {
                 self.inspector && !self.narrow
             } else {
-                self.analysis
+                self.analysis_open()
             };
             if panel.read(cx).visible != visible {
                 panel.update(cx, |p, cx| {
@@ -318,7 +319,7 @@ impl ModeLayout {
         if i == self.panels.len() - 1 {
             self.inspector = true
         } else if i > 0 {
-            self.analysis = true
+            self.set_analysis(true)
         }
         self.apply_visibility(cx);
         self.area.update(cx, |area, cx| {
@@ -490,7 +491,8 @@ impl Workspace {
                     layout.inspector = new.0
                 }
                 if old.1 != new.1 {
-                    layout.analysis = new.1
+                    layout.analysis = new.1;
+                    layout.set_analysis(new.1);
                 }
                 layout.apply_visibility(cx);
             }
@@ -564,13 +566,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let narrow = narrow_layout(window.viewport_size().width, self.page == AppPage::Compare);
+        let compare = self.page == AppPage::Compare;
+        let size = window.viewport_size();
+        let narrow = narrow_layout(size.width, compare);
+        // Below this height a normal split clips even a three-row CPU/GPU pair.
+        let compact = compare && size.height < px(560.);
         let mode = self.current_layout();
-        if mode.narrow != narrow {
-            if !narrow && window.has_active_sheet(cx) {
+        if mode.narrow != narrow || mode.compact_analysis.is_some() != compact {
+            if mode.narrow && !narrow && window.has_active_sheet(cx) {
                 window.close_sheet(cx)
             }
             mode.narrow = narrow;
+            if compact != mode.compact_analysis.is_some() {
+                mode.compact_analysis = compact.then_some(false);
+            }
             mode.apply_visibility(cx);
         }
         mode.area.clone().into_any_element()
@@ -630,9 +639,16 @@ impl Workspace {
     }
     pub(super) fn toggle_bottom_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let layout = self.current_layout();
-        if layout.analysis_visible(cx) {
-            layout.analysis = false;
-            layout.apply_visibility(cx)
+        if (1..layout.panels.len() - 1).any(|i| layout.present(i, cx)) {
+            // Toggling a group should keep its selected tab, even after reordering.
+            let open = !layout.analysis_visible(cx);
+            layout.set_analysis(open);
+            layout.apply_visibility(cx);
+            if open {
+                layout
+                    .area
+                    .update(cx, |area, cx| area.set_zoomed_out(window, cx));
+            }
         } else {
             layout.show(1, window, cx)
         }

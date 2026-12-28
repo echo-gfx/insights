@@ -22,10 +22,8 @@ use std::sync::Arc;
 use crate::actions::*;
 use crate::panels::WorkbenchPanels;
 use crate::session::LoadedSession;
-use crate::style;
 use crate::theme::{ThemePreference, UserPreferences, save_preferences};
 use crate::views::{ComparePage, SettingsPage, SettingsSection};
-use gpui_kit::AnimationExt;
 use gpui_kit::base::{Transition, transition};
 use gpui_kit::component::command::CommandState;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -322,14 +320,15 @@ impl Workspace {
         self.init_pair(cx);
         self._subscriptions
             .push(Self::subscribe_source(&self.panels.timeline, cx));
-        // A resize or a completed load can unmount the focused dock panel.
-        // Keep workspace shortcuts reachable after that panel disappears.
+        // A dock can disappear via a shortcut, a preset, or a window resize.
+        // Restore the closest surviving ancestor only for focus lost inside this workspace.
         self._subscriptions
             .push(cx.on_focus_lost(window, |ws, window, cx| {
                 if let Some(target) = window.focus_lost_restore_target(cx)
                     && ws.focus.contains(&target, window)
                 {
                     target.focus(window, cx);
+                    window.defer(cx, |window, _| window.refresh());
                 }
             }));
         self.focus.focus(window, cx);
@@ -724,17 +723,16 @@ impl Render for Workspace {
             window,
             cx,
         );
-        let (page_id, content) = match self.page {
+        // Data views keep a stable origin and full contrast during navigation.
+        let content = match self.page {
             AppPage::Workspace if !self.has_loaded_session => {
-                ("welcome-page", self.render_welcome(cx).into_any_element())
+                self.render_welcome(cx).into_any_element()
             }
-            AppPage::Compare if !self.has_loaded_session || self.comparison.is_none() => (
-                "compare-setup-page",
-                self.compare.clone().into_any_element(),
-            ),
-            AppPage::Workspace => ("timeline-page", self.dock_content(window, cx)),
-            AppPage::Compare => ("compare-page", self.dock_content(window, cx)),
-            AppPage::Settings => ("settings-page", self.settings.clone().into_any_element()),
+            AppPage::Compare if !self.has_loaded_session || self.comparison.is_none() => {
+                self.compare.clone().into_any_element()
+            }
+            AppPage::Workspace | AppPage::Compare => self.dock_content(window, cx),
+            AppPage::Settings => self.settings.clone().into_any_element(),
         };
         div()
             .id("app-shell")
@@ -828,19 +826,14 @@ impl Render for Workspace {
                     .w_full()
                     .flex()
                     .overflow_hidden()
-                    .child(self.render_activity_rail(expansion, cx))
+                    .child(self.render_activity_rail(expansion, window, cx))
                     .child(
                         div()
                             .flex_1()
                             .h_full()
                             .min_w_0()
                             .overflow_hidden()
-                            .child(content)
-                            .with_animation(
-                                page_id,
-                                style::enter_animation(cx.theme()),
-                                |page, t| page.opacity(0.5 + 0.5 * t),
-                            ),
+                            .child(content),
                     ),
             )
             .child(self.render_status_bar(window_width, cx))

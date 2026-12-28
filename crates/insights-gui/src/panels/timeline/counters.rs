@@ -1,17 +1,18 @@
 //! Collapsible counter curve strip aligned directly below the timeline lane axis.
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::theme::Theme;
+use gpui_kit::component::theme::{ActiveTheme, Theme};
 use gpui_kit::{
-    Context, FontWeight, IntoElement, bounds, canvas, div, fill, point, prelude::*, px, size,
+    Context, FontWeight, IntoElement, bounds, canvas, div, fill, point, prelude::*, px, relative,
+    size,
 };
 use insights_i18n::{t, tf};
 use insights_model::CounterTrack;
 use insights_query::{CounterLodResult, query_counter_lod};
 
 use super::{TimelinePanel, TimelineViewport};
+use crate::style;
 
 const COUNTER_ROW_HEIGHT: f32 = 42.0;
 const COUNTER_HEADER_HEIGHT: f32 = 22.0;
@@ -55,50 +56,47 @@ impl TimelinePanel {
         let crosshair_color = theme.foreground.opacity(0.8);
         let badge_bg = accent.opacity(if dark { 0.16 } else { 0.12 });
 
-        let header = div()
-            .id("timeline-counters-header")
+        let title = tf!("ui.timeline.counters", v = counters.len());
+        let header = Button::new("timeline-counters-header")
+            .ghost()
+            .p_0()
+            .rounded(px(0.))
+            .w_full()
             .h(px(COUNTER_HEADER_HEIGHT))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
+            .aria_expanded(!collapsed)
+            .accessibility_label(title.clone())
             .bg(theme.sidebar)
             .border_t_1()
             .border_color(theme.border)
-            .cursor_pointer()
-            .hover(|s| s.bg(theme.accent))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.counters_collapsed = !this.counters_collapsed;
                 cx.notify();
             }))
             .child(
-                div()
-                    .w(px(label_width))
-                    .h_full()
-                    .flex_shrink_0()
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .border_r_1()
-                    .border_color(theme.border)
-                    .child(
-                        Icon::new(if collapsed {
-                            IconName::ChevronRight
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .size_3()
-                        .text_color(theme.muted_foreground),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted_foreground)
-                            .child(tf!("ui.timeline.counters", v = counters.len())),
-                    ),
-            )
-            .child(div().flex_1().h_full());
+                div().w_full().h_full().flex().child(
+                    div()
+                        .w(px(label_width))
+                        .h_full()
+                        .flex_shrink_0()
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .border_r_1()
+                        .border_color(theme.border)
+                        .child(style::DisclosureIcon::new(
+                            ("timeline-counters", "disclosure"),
+                            !collapsed,
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.muted_foreground)
+                                .child(title),
+                        ),
+                ),
+            );
 
         let body = (!collapsed).then(|| {
             let key = (visible_start, visible_end, width_px);
@@ -118,6 +116,7 @@ impl TimelinePanel {
                 *cache = Some(CounterCache { key, lods });
             }
             let rows = counters.iter().enumerate().map(|(idx, counter)| {
+                let name = gpui_kit::SharedString::from(counter.name.clone());
                 let lod = cache.as_ref().unwrap().lods[idx].clone();
                 let readout_text = counter_readout(counter, &lod, self.viewport)
                     .map(|value| format_readout(value, counter.unit.as_deref()))
@@ -129,6 +128,7 @@ impl TimelinePanel {
                 div()
                     .id(format!("counter-row-{idx}"))
                     .h(px(COUNTER_ROW_HEIGHT))
+                    .flex_shrink_0()
                     .w_full()
                     .flex()
                     .border_t_1()
@@ -136,6 +136,7 @@ impl TimelinePanel {
                     .bg(theme.background)
                     .child(
                         div()
+                            .id("counter-name")
                             .w(px(label_width))
                             .h_full()
                             .flex_shrink_0()
@@ -148,6 +149,14 @@ impl TimelinePanel {
                             .bg(theme.sidebar)
                             .border_r_1()
                             .border_color(theme.border)
+                            .tooltip({
+                                let name = name.clone();
+                                move |window, cx| {
+                                    style::tooltip(name.clone(), cx.theme())
+                                        .max_w(px(440.))
+                                        .build(window, cx)
+                                }
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -172,10 +181,10 @@ impl TimelinePanel {
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme.foreground)
-                                            .text_ellipsis()
+                                            .text_ellipsis_middle()
                                             .overflow_hidden()
                                             .whitespace_nowrap()
-                                            .child(counter.name.clone()),
+                                            .child(name),
                                     ),
                             )
                             .child(
@@ -253,7 +262,7 @@ impl TimelinePanel {
 
             div()
                 .id("timeline-counters-body")
-                .flex_shrink_0()
+                .min_h_0()
                 .max_h(px(if self.compact { 68. } else { 126. }))
                 .overflow_y_scrollbar()
                 .flex()
@@ -262,6 +271,9 @@ impl TimelinePanel {
         });
 
         div()
+            // Keep room for the tracks even when a dock is resized independently.
+            .max_h(relative(if self.compact { 0.39 } else { 0.30 }))
+            .min_h(px(COUNTER_HEADER_HEIGHT))
             .flex_shrink_0()
             .flex()
             .flex_col()

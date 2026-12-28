@@ -155,12 +155,89 @@ fn sidebar_expands_reversibly_and_respects_reduced_motion(cx: &mut TestAppContex
         let icon = cx.debug_bounds("rail-timeline-icon").unwrap();
         let title = cx.debug_bounds("rail-timeline-title").unwrap();
         assert_eq!(icon.center().x, style::RAIL_WIDTH / 2.);
-        assert!(title.left() >= icon.right() && title.right() < style::SIDEBAR_WIDTH);
+        let shortcut = cx.debug_bounds("rail-timeline-shortcut").unwrap();
+        assert!(title.left() >= icon.right() && title.right() < shortcut.left());
+        assert!(shortcut.right() < style::SIDEBAR_WIDTH);
+        for (label, key) in [
+            ("rail-compare-title", "rail-compare-shortcut"),
+            ("rail-settings-title", "rail-settings-shortcut"),
+        ] {
+            let key = cx.debug_bounds(key).unwrap();
+            assert!(cx.debug_bounds(label).unwrap().right() < key.left());
+            assert_eq!(key.right(), shortcut.right());
+        }
     }
     cx.simulate_keystrokes("ctrl-b");
     assert_eq!(rail_right(&mut cx), style::RAIL_WIDTH);
     #[cfg(debug_assertions)]
-    assert!(cx.debug_bounds("rail-timeline-title").is_none());
+    {
+        assert!(cx.debug_bounds("rail-timeline-title").is_none());
+        assert!(cx.debug_bounds("rail-timeline-shortcut").is_none());
+    }
+}
+
+#[gpui_kit::test]
+fn sidebar_hover_is_inset_and_keeps_the_current_page_indicator(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (_, mut cx) = mount(cx, false);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        cx.update(|window, cx| Theme::change(mode, Some(window), cx));
+        for width in [style::RAIL_WIDTH, style::SIDEBAR_WIDTH] {
+            for target in ["rail-compare", "rail-settings", "rail-timeline"] {
+                cx.update(|window, cx| window.hover(target, cx));
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    let quads = window.painted_quads();
+                    for id in ["rail-timeline", "rail-compare", "rail-settings"] {
+                        let row = window.find(id).bounds();
+                        assert_eq!(row.size.width, width);
+                        let bounds = row.scale(window.scale_factor());
+                        // Count inset fills too, but exclude the full-height rail behind them.
+                        let mut fills = quads.iter().filter(|q| {
+                            q.bounds.size.height <= bounds.size.height
+                                && q.bounds.contains(&bounds.center())
+                                && q.content_mask.bounds.contains(&bounds.center())
+                                && !q.background.is_transparent()
+                        });
+                        if id == target {
+                            let fill = fills.next().expect("missing sidebar highlight");
+                            assert!(fill.bounds.left() > bounds.left());
+                            assert!(fill.bounds.right() < bounds.right());
+                            assert_eq!(fill.bounds.center(), bounds.center());
+                            assert_eq!(fill.background, cx.theme().accent.into());
+                        }
+                        let indicator = quads.iter().any(|q| {
+                            bounds.contains(&q.bounds.center())
+                                && q.bounds.left() == px(1.).scale(window.scale_factor())
+                                && q.background == cx.theme().sidebar_primary.into()
+                        });
+                        assert_eq!(indicator, id == "rail-timeline");
+                        assert!(fills.next().is_none(), "unexpected extra fill on {id}");
+                    }
+                });
+            }
+            cx.simulate_keystrokes("ctrl-b");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn tabbing_to_a_sidebar_item_keeps_the_current_page_until_activation(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, false);
+    for _ in 0..24 {
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        if cx.update(|window, _| window.find("rail-compare").focused() == Some(true)) {
+            break;
+        }
+    }
+    cx.update(|window, _| assert_eq!(window.find("rail-compare").focused(), Some(true)));
+    assert_eq!(ws.read_with(&cx, |ws, _| ws.page), AppPage::Workspace);
+    cx.update(|window, cx| window.press("enter", cx));
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(&cx, |ws, _| ws.page), AppPage::Compare);
 }
 
 #[gpui_kit::test]
@@ -172,7 +249,7 @@ fn session_menu_animates_on_reopen_and_dismisses_mid_slide(cx: &mut TestAppConte
     };
     cx.update(|window, cx| window.click("session-menu", cx));
     let start = top(&mut cx);
-    advance_frame(&mut cx, 50);
+    advance_frame(&mut cx, 16);
     let moving = top(&mut cx);
     assert!(moving > start);
     cx.simulate_keystrokes("escape");
@@ -182,6 +259,7 @@ fn session_menu_animates_on_reopen_and_dismisses_mid_slide(cx: &mut TestAppConte
     advance_frame(&mut cx, 200);
     let end = top(&mut cx);
     assert!(end > moving);
+    assert_eq!(end - start, px(4.));
     cx.simulate_keystrokes("escape");
     cx.update(|window, cx| {
         cx.set_reduce_motion(true);
@@ -205,7 +283,7 @@ fn shortcuts_slide_up_and_dismiss_on_outside_click(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 #[cfg(debug_assertions)]
-fn dock_tabs_animate_content_and_reverse_selection(cx: &mut TestAppContext) {
+fn dock_tabs_reverse_the_indicator_without_moving_content(cx: &mut TestAppContext) {
     let (_, mut cx) = mount(cx, false);
     let click = |cx: &mut VisualTestContext, id| {
         let center = cx.debug_bounds(id).unwrap().center();
@@ -218,10 +296,8 @@ fn dock_tabs_animate_content_and_reverse_selection(cx: &mut TestAppContext) {
     let start = cx.debug_bounds("call-tree-panel").unwrap().top();
     advance_frame(&mut cx, 60);
     let moving = cx.debug_bounds("call-tree-panel").unwrap().top();
-    assert!(
-        start > moving && moving > top,
-        "{start:?} {moving:?} {top:?}"
-    );
+    assert_eq!(start, top);
+    assert_eq!(moving, top);
     let partial = cx.debug_bounds("call-tree-indicator").unwrap().size.width;
     assert!(partial > px(0.));
     click(&mut cx, "dock-tab-0");
@@ -242,6 +318,65 @@ fn dock_tabs_animate_content_and_reverse_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+#[cfg(debug_assertions)]
+fn hiding_focused_panels_keeps_workspace_shortcuts_live(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, false);
+    advance_frame(&mut cx, 240);
+    for (target, shortcut, button) in [
+        ("marker-row-1", "ctrl-j", true),
+        ("dock-tab-1", "ctrl-j", false),
+        ("inspector-panel", "ctrl-i", false),
+    ] {
+        let center = cx.debug_bounds(target).unwrap().center();
+        cx.simulate_click(center, Default::default());
+        cx.run_until_parked();
+        if button {
+            cx.update(|window, cx| window.click("toggle-bottom-drawer", cx));
+        } else {
+            cx.simulate_keystrokes(shortcut);
+        }
+        cx.run_until_parked();
+        assert_eq!(
+            ws.read_with(&cx, |ws, cx| ws.panel_visibility(cx)),
+            (shortcut == "ctrl-i", shortcut == "ctrl-j"),
+            "{target}"
+        );
+        cx.simulate_keystrokes(shortcut);
+        cx.run_until_parked();
+        assert_eq!(
+            ws.read_with(&cx, |ws, cx| ws.panel_visibility(cx)),
+            (true, true),
+            "could not reopen {target}"
+        );
+        if target == "dock-tab-1" {
+            assert!(cx.debug_bounds("call-tree-panel").is_some());
+        }
+        cx.simulate_keystrokes("ctrl-shift-p");
+        assert!(ws.read_with(&cx, |ws, _| ws.commands_open));
+        cx.simulate_keystrokes("escape");
+        advance_frame(&mut cx, 240);
+    }
+}
+
+#[gpui_kit::test]
+fn responsive_dock_preserves_focus_outside_the_hidden_panel(cx: &mut TestAppContext) {
+    let (ws, mut cx) = mount(cx, false);
+    cx.update(|window, cx| {
+        let layouts = ws.read(cx).layouts.as_ref().unwrap();
+        let inspector = layouts.modes[0].panels.last().unwrap();
+        inspector.focus_handle(cx).focus(window, cx);
+    });
+    cx.simulate_resize(size(px(900.), px(600.)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-f a");
+    cx.simulate_resize(size(px(1280.), px(760.)));
+    cx.simulate_resize(size(px(900.), px(600.)));
+    cx.simulate_keystrokes("b");
+    assert_eq!(ws.read_with(&cx, |ws, _| ws.search_query.clone()), "ab");
+}
+
+#[gpui_kit::test]
 fn inspector_collapses_at_each_workspace_breakpoint(cx: &mut TestAppContext) {
     let (ws, mut cx) = mount(cx, true);
     for (page, breakpoint) in [("ctrl-2", 1280.), ("ctrl-1", 1080.)] {
@@ -255,6 +390,43 @@ fn inspector_collapses_at_each_workspace_breakpoint(cx: &mut TestAppContext) {
             );
         }
     }
+}
+
+#[gpui_kit::test]
+fn track_actions_are_keyboard_accessible_and_keep_focus_on_hide(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, false);
+    let id = ws.read_with(&cx, |ws, _| ws.base.session.tracks[0].id as usize);
+    let pin = ("track-pin", id);
+    let hide = ("track-hide", id);
+    for _ in 0..32 {
+        cx.simulate_keystrokes("tab");
+        if cx.update(|window, _| window.find(pin).focused() == Some(true)) {
+            break;
+        }
+    }
+    cx.update(|window, cx| {
+        assert_eq!(window.find(pin).focused(), Some(true));
+        assert_eq!(window.find(pin).bounds().size, size(px(22.), px(20.)));
+        window.press("enter", cx);
+        assert!(
+            window
+                .find(pin)
+                .label()
+                .unwrap()
+                .contains(t!("ui.timeline.unpin_track"))
+        );
+        window.press("tab", cx);
+        assert_eq!(window.find(hide).focused(), Some(true));
+        window.press("space", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        assert!(window.try_find(pin).is_none());
+        assert!(window.find("timeline-restore-hidden").visible());
+    });
+    cx.simulate_keystrokes("ctrl-shift-p");
+    assert!(ws.read_with(&cx, |ws, _| ws.commands_open));
 }
 
 #[gpui_kit::test]
@@ -379,6 +551,18 @@ fn commands_and_settings_leave_slice_search_intact(cx: &mut TestAppContext) {
     assert!(ws.read_with(&cx, |ws, _| ws.selected_slice.is_some()));
 }
 
+fn session_menu_has_background(window: &Window, color: gpui_kit::Hsla) -> bool {
+    use gpui_kit::test::TestWindowExt;
+    let bounds = window
+        .find("session-menu")
+        .bounds()
+        .scale(window.scale_factor());
+    window
+        .painted_quads()
+        .iter()
+        .any(|quad| quad.bounds == bounds && quad.background == color.into())
+}
+
 #[gpui_kit::test]
 fn session_menu_highlights_on_hover(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
@@ -389,15 +573,7 @@ fn session_menu_highlights_on_hover(cx: &mut TestAppContext) {
             cx.update(|window, cx| window.hover(target, cx));
             cx.run_until_parked();
             cx.update(|window, cx| {
-                let bounds = window
-                    .find("session-menu")
-                    .bounds()
-                    .scale(window.scale_factor());
-                let hover = cx.theme().accent;
-                let highlighted = window
-                    .painted_quads()
-                    .iter()
-                    .any(|quad| quad.bounds == bounds && quad.background == hover.into());
+                let highlighted = session_menu_has_background(window, cx.theme().accent);
                 assert_eq!(highlighted, target == "session-menu");
             });
         }
@@ -417,23 +593,310 @@ fn session_menu_can_return_to_the_loaded_pair_without_reloading(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn session_menu_keyboard_navigation_focuses_external_tools(cx: &mut TestAppContext) {
+fn loaded_comparison_only_shows_the_active_page_indicator(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (_, mut cx) = mount(cx, true);
+    for (keys, active) in [
+        ("ctrl-1", false),
+        ("ctrl-2", true),
+        ("ctrl-b", true),
+        ("ctrl-1", false),
+    ] {
+        cx.simulate_keystrokes(keys);
+        advance_frame(&mut cx, 200);
+        cx.update(|window, cx| {
+            let row = window.find("rail-compare");
+            assert_eq!(row.label(), Some(tr("Compare")));
+            let bounds = row.bounds().scale(window.scale_factor());
+            let accents = window
+                .painted_quads()
+                .iter()
+                .filter(|q| {
+                    bounds.contains(&q.bounds.center())
+                        && q.content_mask.bounds.contains(&q.bounds.center())
+                        && q.background == cx.theme().sidebar_primary.into()
+                })
+                .count();
+            assert_eq!(accents, usize::from(active));
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn welcome_uses_one_menu_button_with_or_without_recent_files(cx: &mut TestAppContext) {
+    use gpui_kit::{point, test::TestWindowExt};
+    let (ws, mut cx) = mount(cx, false);
+    cx.simulate_resize(size(px(720.), px(460.)));
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.has_loaded_session = false;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let bounds = cx.update(|window, cx| {
+        let button = window.find("session-menu");
+        assert_eq!(button.label(), Some(t!("ui.session_menu.open_trace")));
+        assert!(button.bounds().right() < window.find("commands").bounds().left());
+        assert!(window.find("welcome-open-trace").visible());
+        window.click("session-menu", cx);
+        button.bounds()
+    });
+    advance_frame(&mut cx, 200);
+    cx.update(|window, _| {
+        let menu = window.within("popup-menu");
+        assert!(menu.find_by_label(t!("ui.common.open_trace")).visible());
+        assert!(
+            menu.try_find_by_label(t!("ui.common.recent_files"))
+                .is_none()
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/tutorial/base.json");
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            for i in 1..crate::theme::MAX_RECENT_FILES {
+                ws.prefs
+                    .record_recent_file(format!("/recordings/{i}/trace.json").into());
+            }
+            ws.prefs.record_recent_file(path.clone());
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    // The folder, caption and chevron all highlight and open the same surface.
+    for x in [
+        bounds.left() + px(13.),
+        bounds.center().x,
+        bounds.right() - px(13.),
+    ] {
+        let position = point(x, bounds.center().y);
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(window.find("session-menu").bounds(), bounds);
+            assert!(session_menu_has_background(window, cx.theme().accent));
+        });
+        cx.simulate_click(position, Default::default());
+        advance_frame(&mut cx, 200);
+        cx.update(|window, cx| {
+            assert!(session_menu_has_background(
+                window,
+                cx.theme().sidebar_accent
+            ));
+            let popup = window.find("popup-menu").bounds();
+            assert_eq!(popup.left(), bounds.left());
+            assert!(popup.bottom() <= window.viewport_size().height);
+            let menu = window.within("popup-menu");
+            assert!(menu.find_by_label(t!("ui.common.open_trace")).visible());
+            assert!(menu.find_by_label(&path.display().to_string()).visible());
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, _| assert!(window.try_find("popup-menu").is_none()));
+    }
+    choose_menu_item(&mut cx, "session-menu", 1);
+    ws.read_with(&cx, |ws, _| {
+        assert!(ws.has_loaded_session);
+        assert_eq!(ws.base.label(), "base.json");
+        assert_eq!(ws.page, AppPage::Workspace);
+    });
+}
+
+#[gpui_kit::test]
+fn session_menu_restores_keyboard_focus_to_the_trigger_on_escape(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (_, mut cx) = mount(cx, false);
+    cx.simulate_keystrokes("tab tab");
+    for key in ["enter", "space"] {
+        cx.update(|window, _| {
+            let trigger = window.find("session-menu");
+            assert_eq!(trigger.focused(), Some(true));
+            assert_eq!(trigger.expanded(), Some(false));
+        });
+        cx.simulate_keystrokes(key);
+        cx.update(|window, _| {
+            assert!(window.find("popup-menu").visible());
+            assert_eq!(window.find("session-menu").expanded(), Some(true));
+            assert_eq!(window.find("session-open").selected(), Some(true));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, _| assert!(window.try_find("popup-menu").is_none()));
+    }
+}
+
+#[gpui_kit::test]
+fn session_menu_closes_when_focus_or_the_page_changes(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, true);
+    // The test platform only delivers blur events for an active window.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    for keys in ["tab", "shift-tab", "ctrl-1", "ctrl-2"] {
+        cx.update(|window, cx| window.click("session-menu", cx));
+        advance_frame(&mut cx, 150);
+        cx.simulate_keystrokes(keys);
+        advance_frame(&mut cx, 50);
+        cx.update(|window, _| {
+            assert!(window.try_find("popup-menu").is_none(), "{keys}");
+            assert_eq!(window.find("session-menu").expanded(), Some(false));
+        });
+        let page = if keys == "ctrl-1" {
+            AppPage::Workspace
+        } else {
+            AppPage::Compare
+        };
+        assert_eq!(ws.read_with(&cx, |ws, _| ws.page), page);
+    }
+}
+
+#[gpui_kit::test]
+fn session_menu_keeps_letter_keys_from_moving_the_timeline(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, false);
+    let axis =
+        |cx: &VisualTestContext| ws.read_with(cx, |ws, cx| ws.timeline().read(cx).viewport.axis());
+    let start = axis(&cx);
+    cx.update(|window, cx| window.click("session-menu", cx));
+    advance_frame(&mut cx, 200);
+    cx.simulate_keystrokes("w");
+    assert_eq!(axis(&cx), start);
+    cx.simulate_keystrokes("escape w");
+    assert_ne!(axis(&cx), start);
+}
+
+#[gpui_kit::test]
+fn session_menu_scrolls_only_files_and_switches_sections_in_place(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, true);
+    cx.simulate_resize(size(px(720.), px(460.)));
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            for i in 0..crate::theme::MAX_RECENT_FILES {
+                ws.prefs
+                    .record_recent_file(format!("/recordings/{i}/trace.json").into());
+            }
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("session-menu", cx));
+    advance_frame(&mut cx, 200);
+    let height = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.find("popup-menu").bounds().size.height)
+    };
+    let closed = height(&mut cx);
+    let replace = cx.update(|window, cx| {
+        window.click("session-history", cx);
+        window.find("session-base").bounds()
+    });
+    advance_frame(&mut cx, 55);
+    let moving = height(&mut cx);
+    advance_frame(&mut cx, 200);
+    assert!(closed < moving && moving < height(&mut cx));
+    cx.simulate_keystrokes("end up");
+    advance_frame(&mut cx, 20);
+    cx.update(|window, _| {
+        let menu = window.find("popup-menu").bounds();
+        assert!(menu.bottom() < window.viewport_size().height);
+        assert_eq!(window.find("session-base").bounds(), replace);
+        let list = window.find("session-recent-list").bounds();
+        let last = window.find(("session-recent", crate::theme::MAX_RECENT_FILES - 1));
+        assert_eq!(last.selected(), Some(true));
+        assert!(last.bounds().top() >= list.top() && last.bounds().bottom() <= list.bottom());
+        assert!(last.bounds().right() < list.right());
+        assert!(list.bottom() <= window.find("session-info").bounds().top());
+    });
+    cx.simulate_keystrokes("down right");
+    advance_frame(&mut cx, 200);
+    cx.update(|window, cx| {
+        assert!(window.try_find("session-recent-list").is_none());
+        assert!(window.find("session-details").visible());
+        let left = window.find(("session-field", 0usize));
+        let right = window.find(("session-field", 1usize));
+        assert_eq!(left.value(), Some("secret-base.pftrace"));
+        assert_eq!(right.value(), Some("secret-head.pftrace"));
+        assert_ne!(left.label(), right.label());
+        assert!(left.bounds().right() < right.bounds().left());
+        assert!(right.bounds().right() < window.find("popup-menu").bounds().right());
+        cx.set_reduce_motion(true);
+    });
+    cx.simulate_keystrokes("left");
+    assert_eq!(height(&mut cx), closed);
+    cx.simulate_keystrokes("up right");
+    cx.update(|window, _| {
+        let first = window.find(("session-recent", 0usize));
+        assert_eq!(first.selected(), Some(true));
+        assert_eq!(
+            first.bounds().top(),
+            window.find("session-recent-list").bounds().top()
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn session_menu_reverses_disclosures_without_losing_selection(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, false);
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, _| {
+            ws.prefs.record_recent_file("project/trace.json".into())
+        });
+        window.click("session-menu", cx);
+    });
+    advance_frame(&mut cx, 200);
+    cx.simulate_keystrokes("end up space");
+    advance_frame(&mut cx, 40);
+    cx.simulate_keystrokes("end right");
+    advance_frame(&mut cx, 35);
+    cx.simulate_keystrokes("up right");
+    advance_frame(&mut cx, 200);
+    cx.update(|window, _| {
+        assert_eq!(window.find("session-history").expanded(), Some(true));
+        assert_eq!(window.find("session-info").expanded(), Some(false));
+        assert!(window.try_find("session-details").is_none());
+        assert_eq!(
+            window.find(("session-recent", 0usize)).selected(),
+            Some(true)
+        );
+    });
+    cx.simulate_keystrokes("left home");
+    advance_frame(&mut cx, 200);
+    cx.update(|window, _| {
+        assert_eq!(window.find("session-open").selected(), Some(true));
+        assert!(window.try_find("session-recent-list").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn session_menu_keeps_details_keyboard_accessible_and_closes_in_place(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
     let (ws, mut cx) = mount(cx, false);
     cx.simulate_resize(size(px(720.), px(460.)));
     cx.update(|window, cx| window.click("session-menu", cx));
     cx.run_until_parked();
-    // There are no recent files in this fixture. Navigate through the
-    // details submenu and back, then choose the following entry.
-    cx.simulate_keystrokes("down down down down right");
+    cx.simulate_keystrokes("end right");
     advance_frame(&mut cx, 50);
-    cx.update(|window, _| assert!(window.find("submenu").visible()));
-    cx.simulate_keystrokes("left down enter");
+    cx.update(|window, _| {
+        assert_eq!(window.find("session-info").expanded(), Some(true));
+        assert!(window.find("session-details").visible());
+    });
+    cx.simulate_keystrokes("left");
+    advance_frame(&mut cx, 200);
+    cx.update(|window, _| {
+        assert_eq!(window.find("session-info").expanded(), Some(false));
+        assert!(window.try_find("session-details").is_none());
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(&cx, |ws, _| ws.page), AppPage::Workspace);
+    cx.update(|window, _| assert!(window.try_find("popup-menu").is_none()));
+    // External tools remain directly reachable from the command palette.
+    cx.simulate_keystrokes("ctrl-shift-p e x t e r n a l enter");
     cx.run_until_parked();
     assert_eq!(ws.read_with(&cx, |ws, _| ws.page), AppPage::Settings);
     cx.update(|window, _| {
-        assert!(window.try_find("popup-menu").is_none());
-        assert_eq!(window.find("settings-rescan-tools").focused(), Some(true));
+        let rescan = window.find("settings-rescan-tools");
+        assert_eq!(rescan.focused(), Some(true));
     });
 }
 
@@ -981,6 +1444,38 @@ fn compare_reference_preserves_independent_zoom_and_measurements(cx: &mut TestAp
             assert_eq!(hi - lo, (i as i128 + 1) * 1_000_000);
             assert_eq!(view.measure_range(), Some((anchors[i], anchors[i] + 100)));
         }
+    });
+}
+
+#[gpui_kit::test]
+fn slice_search_distinguishes_unvisited_matches_and_no_matches(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, false);
+    cx.simulate_keystrokes("ctrl-f g b u f f e r");
+    advance_frame(&mut cx, 80);
+    ws.read_with(&cx, |ws, _| {
+        let count = ws.search_count();
+        assert!(count > 1);
+        assert_eq!(ws.search_cursor, None);
+        assert_eq!(
+            ws.search_labels(count, false).0,
+            tf!("ui.toolbar.matches", count = count)
+        );
+    });
+    cx.simulate_keystrokes("enter");
+    ws.read_with(&cx, |ws, _| {
+        let count = ws.search_count();
+        assert_eq!(ws.search_labels(count, true).0, format!("1/{count}"));
+    });
+    cx.simulate_keystrokes("ctrl-f ctrl-a z z z z");
+    advance_frame(&mut cx, 80);
+    ws.read_with(&cx, |ws, _| {
+        assert_eq!(ws.search_count(), 0);
+        assert_eq!(ws.search_labels(0, true).0, t!("ui.toolbar.no_matches"));
+    });
+    cx.update(|window, _| {
+        assert_eq!(window.find("search-prev").disabled(), Some(true));
+        assert_eq!(window.find("search-next").disabled(), Some(true));
     });
 }
 

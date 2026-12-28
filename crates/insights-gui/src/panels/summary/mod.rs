@@ -4,8 +4,9 @@ mod table;
 #[cfg(test)]
 mod tests;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Sizable, Size,
+    Disableable, Sizable, Size,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
@@ -27,6 +28,17 @@ use crate::{
 
 pub(in crate::panels) use table::domain_badge;
 use table::{Filters, Markers, Rows};
+
+const METRICS: &[Metric] = &[Metric::Mean, Metric::P50, Metric::P95, Metric::P99];
+
+fn metric_name(metric: Metric) -> &'static str {
+    match metric {
+        Metric::Mean => "Mean",
+        Metric::P50 => "P50",
+        Metric::P95 => "P95",
+        Metric::P99 => "P99",
+    }
+}
 
 pub(crate) struct SummaryPanel {
     workspace: WeakEntity<Workspace>,
@@ -251,20 +263,16 @@ impl Render for SummaryPanel {
         let theme = cx.theme();
         let domain = filters.domain;
         let status = filters.status;
-        let compact = width < 800.;
+        let compact = width < 800. || (diff && scope.is_some() && width < 920.);
         let mut controls = div()
-            .id("marker-controls")
+            .id("marker-filters")
             .flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .items_center()
             .gap_1()
-            .h(px(30.))
-            .flex_shrink_0()
-            .px_2()
             .overflow_x_scroll()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .text_xs()
             .child(
                 div()
                     .flex_shrink_0()
@@ -306,27 +314,38 @@ impl Render for SummaryPanel {
                 },
             ));
         if diff {
-            for (name, metric) in [
-                ("Mean", Metric::Mean),
-                ("P50", Metric::P50),
-                ("P95", Metric::P95),
-                ("P99", Metric::P99),
-            ] {
-                let ws = self.workspace.clone();
-                controls = controls.child(
-                    Button::new(name)
-                        .rounded(crate::style::BUTTON_RADIUS)
-                        .xsmall()
-                        .ghost()
-                        .toggled(metric == filters.metric)
-                        .when(metric == filters.metric, |s| {
-                            s.bg(theme.popover).text_color(theme.foreground)
-                        })
-                        .label(tr(name))
-                        .on_click(move |_, _, cx| {
-                            let _ = ws.update(cx, |ws, cx| ws.set_pair_metric(metric, cx));
-                        }),
-                );
+            if compact {
+                controls = controls.child(Self::filter_menu(
+                    cx,
+                    "metric",
+                    t!("ui.summary.metric"),
+                    filters.metric,
+                    METRICS,
+                    |metric| tr(metric_name(metric)).into(),
+                    |this, metric, cx| {
+                        let _ = this
+                            .workspace
+                            .update(cx, |ws, cx| ws.set_pair_metric(metric, cx));
+                    },
+                ));
+            } else {
+                for &metric in METRICS {
+                    let ws = self.workspace.clone();
+                    controls = controls.child(
+                        Button::new(metric_name(metric))
+                            .rounded(crate::style::BUTTON_RADIUS)
+                            .xsmall()
+                            .ghost()
+                            .toggled(metric == filters.metric)
+                            .when(metric == filters.metric, |s| {
+                                s.bg(theme.popover).text_color(theme.foreground)
+                            })
+                            .label(tr(metric_name(metric)))
+                            .on_click(move |_, _, cx| {
+                                let _ = ws.update(cx, |ws, cx| ws.set_pair_metric(metric, cx));
+                            }),
+                    );
+                }
             }
             controls = controls
                 .child(Self::filter_menu(
@@ -384,21 +403,46 @@ impl Render for SummaryPanel {
             );
         }
         let ws = self.workspace.clone();
-        controls = controls
+        let columns_label = if filters.expanded {
+            t!("ui.summary.fewer_columns")
+        } else {
+            t!("ui.summary.columns")
+        };
+        // Keep actions reachable even in a custom split too narrow for every filter.
+        let toolbar = div()
+            .id("marker-controls")
+            .flex()
+            .items_center()
+            .gap_1()
+            .h(px(30.))
+            .flex_shrink_0()
+            .px_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.sidebar)
+            .text_xs()
+            .child(controls)
             .when_some(range_label, |s, label| {
-                s.child(Button::new("clear-scope").xsmall().label(label).on_click(
-                    move |_, _, cx| {
-                        let _ = ws.update(cx, |ws, cx| {
-                            if diff {
-                                ws.compare_selection(cx)
-                            } else {
-                                ws.clear_time_range(cx)
-                            }
-                        });
-                    },
-                ))
+                s.child(
+                    Button::new("clear-scope")
+                        .xsmall()
+                        .tooltip(format!("{} · {label}", t!("ui.summary.clear_range")))
+                        .accessibility_label(format!("{} · {label}", t!("ui.summary.clear_range")))
+                        .when(width < 640., |b| {
+                            b.icon(IconName::X).size(crate::style::CONTROL).p_0()
+                        })
+                        .when(width >= 640., |b| b.label(label))
+                        .on_click(move |_, _, cx| {
+                            let _ = ws.update(cx, |ws, cx| {
+                                if diff {
+                                    ws.compare_selection(cx)
+                                } else {
+                                    ws.clear_time_range(cx)
+                                }
+                            });
+                        }),
+                )
             })
-            .child(div().flex_1())
             .when(!compact, |s| {
                 s.child(
                     div()
@@ -416,11 +460,14 @@ impl Render for SummaryPanel {
                     .rounded(crate::style::BUTTON_RADIUS)
                     .ghost()
                     .xsmall()
-                    .label(if filters.expanded {
-                        t!("ui.summary.fewer_columns")
-                    } else {
-                        t!("ui.summary.columns")
+                    .accessibility_label(columns_label)
+                    .when(compact, |b| {
+                        b.icon(IconName::Columns3)
+                            .size(crate::style::CONTROL)
+                            .tooltip(columns_label)
+                            .toggled(filters.expanded)
                     })
+                    .when(!compact, |b| b.label(columns_label))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.filters.expanded = !this.filters.expanded;
                         cx.notify();
@@ -431,7 +478,12 @@ impl Render for SummaryPanel {
                     .rounded(crate::style::BUTTON_RADIUS)
                     .ghost()
                     .xsmall()
-                    .label(t!("ui.summary.copy"))
+                    .accessibility_label(t!("ui.summary.copy"))
+                    .when(compact, |b| {
+                        b.icon(IconName::Copy).size(crate::style::CONTROL)
+                    })
+                    .when(!compact, |b| b.label(t!("ui.summary.copy")))
+                    .disabled(table.read(cx).selected_row().is_none())
                     .tooltip(t!("ui.summary.copy_the_selected_row_as_tab"))
                     .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
             );
@@ -442,7 +494,7 @@ impl Render for SummaryPanel {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(controls)
+            .child(toolbar)
             .child(
                 div()
                     .flex_1()

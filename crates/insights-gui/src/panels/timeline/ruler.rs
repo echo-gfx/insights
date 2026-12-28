@@ -57,6 +57,9 @@ impl TimelinePanel {
             .flex()
             .items_end()
             .h(px(22.))
+            .when(self.compact, |ruler| {
+                ruler.max_h(gpui_kit::relative(0.15)).min_h(px(17.))
+            })
             .flex_shrink_0()
             .bg(theme.sidebar)
             .border_b_1()
@@ -85,6 +88,7 @@ impl TimelinePanel {
                     )
                     .child(
                         crate::style::badge(theme, track_count.to_string(), theme.muted_foreground)
+                            .max_h(gpui_kit::relative(1.))
                             .font_family(theme.mono_font_family.clone()),
                     ),
             )
