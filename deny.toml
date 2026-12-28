@@ -5,16 +5,6 @@
 yanked = "deny"
 patched = "deny"
 
-[[advisories.ignore]]
-id = "RUSTSEC-2026-0724"
-reason = "GPUI's Linux accessibility dependencies still require zbus 5, which has no patched release."
-expiry = "2027-03-26"
-allow = [
-    "accesskit_unix@0.24.2",
-    "atspi-common@0.13.0",
-    "atspi-proxies@0.13.0",
-]
-
 [bans]
 multiple-versions = "warn"
 wildcards = "warn"
