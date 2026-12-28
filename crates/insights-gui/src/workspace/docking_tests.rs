@@ -1325,7 +1325,20 @@ fn settings_center_both_tabs_and_fit_collapsed_tools(cx: &mut TestAppContext) {
         assert!(general.left() >= rail + px(20.));
         assert!(general.size.width <= px(1040.));
         cx.update(|window, _| {
-            assert!(window.find("settings-clear-cache").bounds().bottom() <= bounds.bottom());
+            let cache = window.find("storage-cache-more").bounds();
+            let tools = window.find("storage-tools-more").bounds();
+            assert!(window.try_find("settings-clear-cache").is_none());
+            assert!(tools.bottom() <= bounds.bottom());
+            assert!(cache.bottom() < tools.top());
+            assert_eq!(cache.right(), tools.right());
+            assert!(tools.right() <= general.right());
+            for id in ["cache", "tools"] {
+                let path = window.find(format!("storage-{id}-path")).bounds();
+                let choose = window.find(format!("storage-{id}-choose")).bounds();
+                assert!(path.size.width > px(140.));
+                assert!(path.right() <= choose.left());
+                assert!(choose.right() <= tools.left());
+            }
             assert!(window.find("frame-budget").bounds().right() <= general.right());
             assert!(window.try_find("settings-rescan-tools").is_none());
         });
@@ -1347,6 +1360,48 @@ fn settings_center_both_tabs_and_fit_collapsed_tools(cx: &mut TestAppContext) {
             }
         }
         cx.simulate_keystrokes("home ctrl-b");
+    }
+}
+
+#[gpui_kit::test]
+fn settings_storage_menus_copy_the_full_path_with_the_keyboard(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, false);
+    cx.simulate_resize(size(px(720.), px(460.)));
+    cx.simulate_keystrokes("ctrl-b ctrl-,");
+    advance_frame(&mut cx, 200);
+    let home = std::env::home_dir().unwrap_or_else(std::env::temp_dir);
+    let cache = home.join("projects/graphics/performance-testing/data/replay/frames/cache");
+    let tools = home.join("projects/graphics/performance-testing/data/tools");
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.storage.cache.root = Some(cache.clone());
+            ws.storage.cache.bytes = 2_512_559_197;
+            ws.storage.tools = Some(tools.clone());
+            App::notify(cx, ws.settings.entity_id());
+        });
+    });
+    advance_frame(&mut cx, 200);
+    for (name, path) in [("cache", cache), ("tools", tools)] {
+        cx.update(|window, cx| {
+            let item = window.find(format!("storage-{name}-path"));
+            assert!(item.label().unwrap().ends_with(path.to_str().unwrap()));
+            assert!(
+                item.bounds().right()
+                    <= window
+                        .find(format!("storage-{name}-choose"))
+                        .bounds()
+                        .left()
+            );
+            window.click(format!("storage-{name}-more"), cx);
+        });
+        advance_frame(&mut cx, 200);
+        cx.simulate_keystrokes("down enter");
+        advance_frame(&mut cx, 200);
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            path.to_str()
+        );
     }
 }
 

@@ -102,12 +102,12 @@ struct Terminal {
 }
 
 impl Terminal {
-    fn new(package: Package, scope: Scope) -> io::Result<Self> {
+    fn new(package: Package, scope: Scope, root: &Path) -> io::Result<Self> {
         let bin = match scope {
             Scope::User => home()?.join(".local/bin"),
             Scope::System => "/usr/local/bin".into(),
         };
-        Self::load(package, &root(scope)?, bin)
+        Self::load(package, root, bin)
     }
 
     fn load(package: Package, root: &Path, bin: PathBuf) -> io::Result<Self> {
@@ -223,20 +223,24 @@ impl Terminal {
     }
 }
 
-pub(super) fn path_state(package: Package, scope: Scope) -> io::Result<PathState> {
-    Ok(Terminal::new(package, scope)?.state(package))
+pub(super) fn path_state(package: Package, scope: Scope, root: &Path) -> io::Result<PathState> {
+    Ok(Terminal::new(package, scope, root)?.state(package))
 }
 
-pub(super) fn set_path(package: Package, scope: Scope, enable: bool) -> io::Result<()> {
+pub(super) fn set_path(
+    package: Package,
+    scope: Scope,
+    root: &Path,
+    enable: bool,
+) -> io::Result<()> {
     if !enable
-        && !scope
-            .root()?
+        && !root
             .join(format!(".{}-links.json", package.folder))
             .try_exists()?
     {
         return Ok(());
     }
-    let mut terminal = Terminal::new(package, scope)?;
+    let mut terminal = Terminal::new(package, scope, root)?;
     if enable {
         terminal.enable(package)
     } else {

@@ -55,9 +55,17 @@ Preferences save automatically—including theme, language, target FPS, time uni
 - `%APPDATA%\echo-insights` (Windows)
 - `$HOME/.config/echo-insights`
 
-`settings.json` stores preferences and recent files, `layouts.json` stores panel layouts, and `tools/` stores per-tool executable overrides.
+`settings.json` stores preferences and recent files, `layouts.json` stores panel layouts, and `tools/` stores per-tool executable overrides. **Open trace** and **Add timeline source** remember the last folder you picked.
 
 Press `Ctrl+,` to open **General**. Use `←` and `→` while a tab has focus to switch between **General** and **External tools**. You can also search for **External tools** in the command palette. Switching tabs preserves your scroll position and any running downloads.
+
+#### Storage
+
+**General → Storage** has separate folders for **Decode cache** and **Tool installation**. Both the desktop and CLI read these locations from `storage.json`. Click a path to open it. Use the folder button to choose another location, or **…** to copy the full path or restore the default. **Clear cache** is in the decode cache menu.
+
+If the current folder contains data, **Move** transfers it to the new location. **Keep in old folder** switches locations and leaves existing files in place. Select the old folder again to use them. Moving tools updates terminal entries owned by Echo Insights. It only affects installations for the current user. Shared installations and externally managed tools stay where they are.
+
+#### External tools
 
 Click a suite or press `Enter` or `Space` on its row to expand it. Hover over a filename or focus it with `Tab` to see the full path. Choose **Browse…** or **Change…** to select an executable. Use the reset icon to restore automatic detection. **Scan** refreshes local paths. Choose **Check for updates** to check all supported suites at once.
 
@@ -65,7 +73,7 @@ Choose **Install…**, select **Current user** or **All users**, then click **In
 
 For tools distributed through other channels, choose **Get** to visit the official site, select an existing program or copy an available package manager command. **Copy install command** puts the command on the clipboard for you to review and run.
 
-| Scope | Windows | Linux |
+| Scope | Windows default | Linux default |
 | --- | --- | --- |
 | Current user | `%LOCALAPPDATA%\Echo Insights\tools` | `$XDG_DATA_HOME/echo-insights/tools` or `~/.local/share/echo-insights/tools` |
 | All users | `tools` beside the running `insights.exe` | `/opt/echo-insights/tools` |

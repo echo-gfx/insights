@@ -12,6 +12,7 @@ mod session_menu;
 mod source_evidence;
 mod source_stack;
 mod sources;
+mod storage;
 mod toolbar;
 mod tools;
 
@@ -21,7 +22,7 @@ use std::sync::Arc;
 
 use crate::actions::*;
 use crate::panels::WorkbenchPanels;
-use crate::session::{LoadedSession, format_file_size};
+use crate::session::LoadedSession;
 use crate::theme::{ThemePreference, UserPreferences, save_preferences};
 use crate::views::{ComparePage, SettingsPage, SettingsSection};
 use gpui_kit::base::{Transition, transition};
@@ -210,7 +211,7 @@ pub(crate) struct Workspace {
     pending_tp_retries: Vec<load::LoadRequest>,
     pub(crate) downloads: Vec<ToolRow>,
     pub(crate) update_checks: Option<tools::UpdateChecks>,
-    pub(crate) cache_stats: insights_tools::cache::CacheStats,
+    pub(crate) storage: storage::Storage,
     compare: Entity<ComparePage>,
     settings: Entity<SettingsPage>,
     focus: FocusHandle,
@@ -313,7 +314,7 @@ impl Workspace {
             status_message: None,
             pending_tp_retries: Vec::new(),
             update_checks: None,
-            cache_stats: insights_tools::cache::decode_cache_stats(),
+            storage: storage::Storage::new(),
             compare: cx.new(|cx| ComparePage::new(workspace.clone(), window, cx)),
             settings: cx.new(|cx| SettingsPage::new(workspace, cx)),
             focus: cx.focus_handle(),
@@ -453,6 +454,7 @@ impl Workspace {
     fn show_page(&mut self, page: AppPage, cx: &mut Context<Self>) {
         if self.page != page {
             self.page = page;
+            self.refresh_storage(cx);
             self.focus_generation += 1;
             self.search_cursor = None;
             self.pending_search_step = None;
@@ -689,23 +691,6 @@ impl Workspace {
                 cx.notify();
             }
         }
-    }
-
-    pub(crate) fn clear_decode_cache(&mut self, cx: &mut Context<Self>) {
-        match insights_tools::cache::clear_decode_caches() {
-            Ok(cleared) => {
-                self.cache_stats = insights_tools::cache::decode_cache_stats();
-                self.status_message = Some(tf!(
-                    "ui.settings.cleared_decode_cache",
-                    size = format_file_size(cleared.bytes)
-                ));
-            }
-            Err(err) => {
-                self.status_message = Some(tf!("ui.settings.failed_clear_decode_cache", err = err));
-            }
-        }
-        App::notify(cx, self.settings.entity_id());
-        cx.notify();
     }
 }
 

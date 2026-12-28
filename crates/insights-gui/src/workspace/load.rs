@@ -274,18 +274,34 @@ impl Workspace {
         self.start_load(request, cx);
     }
 
+    fn recording_dialog(&self) -> rfd::AsyncFileDialog {
+        let dialog = rfd::AsyncFileDialog::new().add_filter(
+            t!("ui.load.trace_or_manifest"),
+            insights_ingest::SUPPORTED_TRACE_EXTENSIONS,
+        );
+        match self.prefs.recording_directory() {
+            Some(path) => dialog.set_directory(path),
+            None => dialog,
+        }
+    }
+
+    fn remember_recording_directory(&mut self, file: &std::path::Path) {
+        if let Some(dir) = file.parent()
+            && self.prefs.last_open_dir.as_deref() != Some(dir)
+        {
+            self.prefs.last_open_dir = Some(dir.to_owned());
+            self.persist_preferences();
+        }
+    }
+
     pub(super) fn open_sources(&mut self, cx: &mut Context<Self>) {
+        let dialog = self.recording_dialog().set_title(t!("ui.sources.add"));
         cx.spawn(async move |this, cx| {
-            if let Some(files) = rfd::AsyncFileDialog::new()
-                .set_title(t!("ui.sources.add"))
-                .add_filter(
-                    t!("ui.load.trace_or_manifest"),
-                    insights_ingest::SUPPORTED_TRACE_EXTENSIONS,
-                )
-                .pick_files()
-                .await
-            {
+            if let Some(files) = dialog.pick_files().await {
                 let _ = this.update(cx, |ws, cx| {
+                    if let Some(file) = files.first() {
+                        ws.remember_recording_directory(file.path());
+                    }
                     let sources = files
                         .into_iter()
                         .map(|file| AdditionalSource {
@@ -465,16 +481,11 @@ impl Workspace {
         );
     }
     pub(super) fn spawn_trace_load(&mut self, target: LoadTarget, cx: &mut Context<Self>) {
+        let dialog = self.recording_dialog();
         cx.spawn(async move |this, cx| {
-            let picked = rfd::AsyncFileDialog::new()
-                .add_filter(
-                    t!("ui.load.trace_or_manifest"),
-                    insights_ingest::SUPPORTED_TRACE_EXTENSIONS,
-                )
-                .pick_file()
-                .await;
-            if let Some(handle) = picked {
+            if let Some(handle) = dialog.pick_file().await {
                 let _ = this.update(cx, |ws, cx| {
+                    ws.remember_recording_directory(handle.path());
                     ws.start_load(
                         LoadRequest::new(target, Some(handle.path().to_owned()), false),
                         cx,
@@ -628,7 +639,7 @@ impl Workspace {
             self.prefs.record_recent_file(path);
             self.persist_preferences();
         }
-        self.cache_stats = insights_tools::cache::decode_cache_stats();
+        self.refresh_storage(cx);
         let target = request.target;
         if let LoadTarget::Source { replace, offset_ns } = target {
             self.install_source(slot, offset_ns, replace, cx);
@@ -692,7 +703,7 @@ impl Workspace {
         self.panels
             .timeline
             .update(cx, |panel, cx| panel.sync_session(&self.base.session, cx));
-        self.cache_stats = insights_tools::cache::decode_cache_stats();
+        self.refresh_storage(cx);
         self.recompute_search_matches(cx);
         self.panels.notify_all(cx);
         App::notify(cx, self.settings.entity_id());

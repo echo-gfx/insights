@@ -2,7 +2,7 @@
 use gpui_kit::TestSupportExt;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Disableable, Icon, Selectable, Sizable,
+    Icon, Selectable, Sizable,
     button::{ButtonGroup, ButtonVariants},
     checkbox::Checkbox,
     scroll::ScrollableElement,
@@ -13,12 +13,12 @@ use gpui_kit::{
     ScrollHandle, SharedString, WeakEntity, Window, div, prelude::*, px,
 };
 use insights_i18n::{Language, t};
-use insights_tools::ToolKind;
+use insights_tools::{ToolKind, storage::Location};
 
+mod storage;
 mod tools;
 
 use crate::{
-    session::format_file_size,
     style::{self, TEXT},
     theme::{ALLOWED_TARGET_FPS, ThemePreference, TimeUnit, UserPreferences},
     workspace::Workspace,
@@ -330,8 +330,8 @@ impl SettingsPage {
     fn preferences(&self, theme: &Theme, ws: &Workspace, compact: bool) -> impl IntoElement {
         let prefs = &ws.prefs;
         let width = px(if compact { 140. } else { 180. });
-        let gap = px(if compact { 12. } else { 17. });
-        let height = px(if compact { 34. } else { 38. });
+        let gap = px(if compact { 8. } else { 17. });
+        let height = px(if compact { 31. } else { 38. });
         let row = |label| style::property_row(theme, label, Some(width)).h(height);
         let section = |icon, label| {
             div()
@@ -403,8 +403,6 @@ impl SettingsPage {
             |prefs, open| prefs.default_bottom_open = open,
         );
 
-        let clear_ws = self.workspace.clone();
-        let cache = &ws.cache_stats;
         settings_section("settings-preferences").py(gap).child(
             div()
                 .max_w(px(690.))
@@ -446,30 +444,17 @@ impl SettingsPage {
                         .child(row(t!("ui.settings.mouse_wheel")).child(wheel)),
                 )
                 .child(
-                    div()
-                        .border_t_1()
-                        .border_color(theme.table_row_border)
-                        .pt_2()
-                        .child(
-                            row(t!("ui.settings.decode_cache"))
-                                .child(
-                                    div()
-                                        .font_family(theme.mono_font_family.clone())
-                                        .text_color(theme.muted_foreground)
-                                        .mr_2()
-                                        .child(format_file_size(cache.bytes)),
-                                )
-                                .child(
-                                    style::button("settings-clear-cache")
-                                        .secondary()
-                                        .disabled(cache.files == 0)
-                                        .label(t!("ui.settings.clear_cache"))
-                                        .on_click(move |_, _, cx| {
-                                            let _ = clear_ws
-                                                .update(cx, |ws, cx| ws.clear_decode_cache(cx));
-                                        }),
-                                ),
-                        ),
+                    section(IconName::HardDrive, t!("ui.settings.storage"))
+                        .child(row(t!("ui.settings.decode_cache")).child(self.storage_row(
+                            theme,
+                            ws,
+                            Location::DecodeCache,
+                        )))
+                        .child(row(t!("ui.settings.tool_location")).child(self.storage_row(
+                            theme,
+                            ws,
+                            Location::UserTools,
+                        ))),
                 ),
         )
     }
@@ -515,7 +500,7 @@ impl Render for SettingsPage {
             content = content.child(self.preferences(
                 cx.theme(),
                 workspace.read(cx),
-                compact || viewport.height < px(540.),
+                compact || viewport.height < px(556.),
             ));
         }
         let theme = cx.theme();

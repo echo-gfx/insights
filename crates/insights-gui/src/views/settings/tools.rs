@@ -40,7 +40,7 @@ fn scope_name(scope: Scope) -> &'static str {
     }
 }
 
-fn copy(workspace: &WeakEntity<Workspace>, text: &str, cx: &mut App) {
+pub(super) fn copy(workspace: &WeakEntity<Workspace>, text: &str, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
     let _ = workspace.update(cx, |ws, cx| {
         ws.status_message = Some(t!("ui.settings.copied").into());

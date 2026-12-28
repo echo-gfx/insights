@@ -27,6 +27,8 @@ Press `Ctrl+,` to open **Settings → General**. Set **Language** to **English**
 
 ![The Settings page with English and 60 FPS selected](images/settings.en.png)
 
+To put large files on another drive, use the folder buttons in **General → Storage**. Open **…** beside **Decode cache** to clear it.
+
 ## 2. Find the three periodic spikes
 
 Press `F` to fit the entire recording. In the **Inspector** on the right (press `Ctrl+I` if it is hidden), click **Analyze frame pacing and queues**.

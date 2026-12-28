@@ -235,10 +235,14 @@ All executable overrides require an **absolute path** to an existing executable 
 
 ### Replay, exporters, and storage
 
+The CLI shares **Settings → General → Storage** with the desktop. The default cache root is `$XDG_CACHE_HOME/echo-insights`, `%LOCALAPPDATA%\echo-insights`, or `$HOME/.cache/echo-insights`. Each format has its own subfolder. Large temporary outputs use the same volume when writable, including during `--no-cache` runs.
+
+A nonempty `INSIGHTS_<FORMAT>_CACHE_DIR` selects the exact folder for that format. Supported names are `PERFETTO`, `NSYS`, `UTRACE`, `PIX`, `TRACY`, `JFR`, `NGFX`, `ETL`, and `RDC`. Both PIX exporters use the same override. `insights doctor` and `--clear-cache` include these overrides. Changing the cache root leaves overridden locations in place. Clearing the cache removes only files with Echo Insights cache keys and the expected format extension.
+
 | Variable | Purpose |
 | --- | --- |
 | `INSIGHTS_RENDERDOC_PYTHON` | Absolute path to a Python interpreter that can `import renderdoc` (preferred headless replay backend) |
-| `INSIGHTS_RDC_CACHE_DIR` | Override the `.rdc` replay cache directory (default: `$XDG_CACHE_HOME/echo-insights/rdc`, `%LOCALAPPDATA%\echo-insights\rdc`, or `$HOME/.cache/echo-insights/rdc`) |
+| `INSIGHTS_RDC_CACHE_DIR` | Override the `.rdc` replay cache directory (default `rdc/` under the cache root) |
 | `INSIGHTS_RDC_REPLAY_TIMEOUT_SECS` | Replay subprocess timeout in seconds (positive integer; default: `120`) |
 | `INSIGHTS_TRACY_EXPORT` | Path to `tracy-csvexport` (fallback for `.tracy` versions outside native support) |
 | `INSIGHTS_JFR` | Absolute path to the JDK `jfr` CLI for `.jfr` timeline export |

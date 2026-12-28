@@ -8,7 +8,7 @@ use std::{
         fs::MetadataExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 use windows_sys::{
     Win32::{
@@ -222,8 +222,8 @@ fn path_entry(directory: PathBuf) -> io::Result<String> {
     Ok(dir)
 }
 
-pub(super) fn path_state(package: Package, scope: Scope) -> io::Result<PathState> {
-    let Ok(dir) = path_entry(package.directory(scope)?) else {
+pub(super) fn path_state(package: Package, scope: Scope, root: &Path) -> io::Result<PathState> {
+    let Ok(dir) = path_entry(root.join(package.folder)) else {
         return Ok(PathState::Unavailable);
     };
     let (hive, key) = registry(scope);
@@ -309,15 +309,20 @@ pub(super) fn elevate(package: Package, action: Action, cancel: &CancelToken) ->
     Ok(())
 }
 
-pub(super) fn set_path(package: Package, scope: Scope, enable: bool) -> io::Result<()> {
+pub(super) fn set_path(
+    package: Package,
+    scope: Scope,
+    root: &Path,
+    enable: bool,
+) -> io::Result<()> {
     let (hive, key) = registry(scope);
-    if !enable && path_state(package, scope)? != PathState::On {
+    if !enable && path_state(package, scope, root)? != PathState::On {
         return Ok(());
     }
-    let dir = path_entry(package.directory(scope)?)?;
+    let dir = path_entry(root.join(package.folder))?;
     // Different suites update one PATH value. Serialize read-modify-write
     // across both desktop and elevated worker processes for this scope.
-    let _lock = super::install::lock(&scope.root()?, "terminal")?;
+    let _lock = super::install::lock(root, "terminal")?;
     let env = hive.open_subkey_with_flags(key, KEY_READ | KEY_SET_VALUE)?;
     let (owner, _) = hive.create_subkey(OWNED)?;
     update(&env, &owner, &dir, enable)?;
@@ -355,7 +360,7 @@ mod tests {
             exe.parent().unwrap().join(r"tools\tracy")
         );
         assert_eq!(
-            package.directory(Scope::User)?,
+            root(Scope::User)?.join(package.folder),
             known_folder(&FOLDERID_LocalAppData)?.join(r"Echo Insights\tools\tracy")
         );
         Ok(())

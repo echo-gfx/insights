@@ -645,7 +645,9 @@ fn doctor_reports_new_tools_and_clears_decode_cache() {
     fs::create_dir_all(app_cache.join("perfetto")).unwrap();
     fs::create_dir_all(app_cache.join("tools")).unwrap();
     fs::write(
-        app_cache.join("perfetto").join("v1-sample.sqlite"),
+        app_cache
+            .join("perfetto")
+            .join("v1-0123456789abcdef0123456789abcdef.sqlite"),
         b"cached-db",
     )
     .unwrap();
@@ -658,9 +660,23 @@ fn doctor_reports_new_tools_and_clears_decode_cache() {
     let run_doctor = |extra: &[&str]| -> Value {
         let mut args = vec!["doctor", "--format", "json"];
         args.extend_from_slice(extra);
-        let out = Command::new(env!("CARGO_BIN_EXE_insights"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_insights"));
+        // --clear-cache must never reach an override inherited from the host.
+        for (var, _) in std::env::vars_os() {
+            if var
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .ends_with("_CACHE_DIR")
+            {
+                command.env_remove(var);
+            }
+        }
+        let out = command
+            .env("INSIGHTS_PIX_CACHE_DIR", d.join("overrides"))
+            .env("INSIGHTS_ETL_CACHE_DIR", d.join("overrides"))
             .current_dir(d)
             .env("XDG_CACHE_HOME", &cache_root)
+            .env("XDG_CONFIG_HOME", d.join("cfg"))
             .env("LOCALAPPDATA", &cache_root)
             .args(&args)
             .output()
@@ -698,6 +714,47 @@ fn doctor_reports_new_tools_and_clears_decode_cache() {
             .is_file(),
         "--clear-cache must preserve managed tool binaries"
     );
+
+    // The desktop's storage preference is shared with doctor. The two PIX
+    // formats and ETL may share one flat override without duplicate counts.
+    let config = d.join("cfg/echo-insights");
+    let chosen = d.join("custom decode");
+    let overrides = d.join("overrides");
+    for dir in [
+        &config,
+        &chosen.join("rdc"),
+        &chosen.join("pix"),
+        &overrides,
+    ] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(
+        config.join("storage.json"),
+        json!({ "cache": chosen }).to_string(),
+    )
+    .unwrap();
+    let key = "v2-0123456789abcdef0123456789abcdef";
+    let active = [
+        chosen.join(format!("rdc/{key}.json")),
+        overrides.join(format!("{key}.csv")),
+        overrides.join(format!("{key}.json")),
+    ];
+    let retained = [
+        chosen.join(format!("pix/{key}.csv")),
+        app_cache.join(format!("perfetto/{key}.sqlite")),
+        overrides.join("other.csv"),
+    ];
+    for path in active.iter().chain(&retained) {
+        fs::write(path, b"data").unwrap();
+    }
+    let report = run_doctor(&[]);
+    assert_eq!(
+        report["decode_cache"],
+        json!({ "path": chosen, "files": 3, "bytes": 12 })
+    );
+    assert_eq!(run_doctor(&["--clear-cache"])["decode_cache"]["files"], 0);
+    assert!(active.iter().all(|p| !p.exists()));
+    assert!(retained.iter().all(|p| p.is_file()));
 }
 
 #[test]

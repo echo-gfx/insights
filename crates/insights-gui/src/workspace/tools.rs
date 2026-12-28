@@ -209,6 +209,13 @@ impl Workspace {
         action: ToolAction,
         cx: &mut Context<Self>,
     ) {
+        if self.storage.changing == Some(insights_tools::storage::Location::UserTools)
+            && matches!(action, ToolAction::Manage(..))
+        {
+            self.status_message = Some(t!("ui.settings.storage_busy").into());
+            cx.notify();
+            return;
+        }
         let Some(row) = self
             .downloads
             .iter_mut()

@@ -68,6 +68,8 @@ pub(crate) struct UserPreferences {
     pub default_bottom_open: bool,
     pub wheel_zoom: bool,
     pub recent_files: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_open_dir: Option<PathBuf>,
 }
 
 impl Default for UserPreferences {
@@ -81,6 +83,7 @@ impl Default for UserPreferences {
             default_bottom_open: true,
             wheel_zoom: true,
             recent_files: Vec::new(),
+            last_open_dir: None,
         }
     }
 }
@@ -90,6 +93,16 @@ impl UserPreferences {
         self.recent_files.retain(|existing| existing != &path);
         self.recent_files.insert(0, path);
         self.recent_files.truncate(MAX_RECENT_FILES);
+    }
+
+    // A background load finishing later must not change the last folder
+    // selected in either recording dialog. Older preferences have only recents.
+    pub(crate) fn recording_directory(&self) -> Option<&Path> {
+        self.last_open_dir
+            .as_deref()
+            .into_iter()
+            .chain(self.recent_files.iter().filter_map(|path| path.parent()))
+            .find(|path| path.is_absolute() && path.is_dir())
     }
 
     pub(crate) fn normalize(&mut self) {
@@ -213,6 +226,24 @@ mod tests {
         };
         prefs.normalize();
         assert_eq!(prefs.target_fps, 60);
+    }
+
+    #[test]
+    fn recording_directory_persists_independently_of_load_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut prefs = UserPreferences::default();
+        assert_eq!(prefs.recording_directory(), None);
+        prefs.record_recent_file(temp.path().join("recording.json"));
+        prefs.record_recent_file(temp.path().join("missing/other.json"));
+        assert_eq!(prefs.recording_directory(), Some(temp.path()));
+        let picked = temp.path().join("picked");
+        std::fs::create_dir(&picked).unwrap();
+        prefs.last_open_dir = Some(picked.clone());
+        let saved = serde_json::to_string(&prefs).unwrap();
+        let restored: UserPreferences = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.recording_directory(), Some(picked.as_path()));
+        std::fs::remove_dir(picked).unwrap();
+        assert_eq!(restored.recording_directory(), Some(temp.path()));
     }
 
     #[test]

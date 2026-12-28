@@ -1,3 +1,4 @@
+pub(crate) mod relocate;
 use super::{Instance, Package, PathState, archive, packages, platform};
 use crate::{ToolKind, canonical_path, is_executable, process::CancelToken};
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,15 @@ impl Scope {
     pub const ALL: [Self; 2] = [Self::User, Self::System];
 
     pub(super) fn root(self) -> io::Result<PathBuf> {
+        if self == Self::User
+            && let Some(path) = crate::storage::Location::UserTools.custom()
+        {
+            return Ok(path);
+        }
+        self.default_root()
+    }
+
+    pub(crate) fn default_root(self) -> io::Result<PathBuf> {
         platform::root(self)
     }
 }
@@ -154,14 +164,19 @@ fn inventory(
         let entry = entry?;
         let path = entry.path();
         let relative = path.strip_prefix(root).unwrap();
-        let file_type = entry.file_type()?;
-        if file_type.is_dir() {
+        let meta = entry.metadata()?;
+        if crate::paths::is_plain_dir(&meta) {
             directories.insert(relative.to_path_buf());
             inventory(root, &path, files, links, directories)?;
-        } else if file_type.is_symlink() {
+        } else if meta.is_symlink() {
             links.insert(relative.to_path_buf(), fs::read_link(path)?);
+        } else if !meta.is_file() || crate::paths::is_link(&meta) {
+            return Err(io::Error::other(format!(
+                "Invalid tool file: {}",
+                path.display()
+            )));
         } else if relative != Path::new(RECEIPT) {
-            files.insert(relative.to_path_buf(), entry.metadata()?.len());
+            files.insert(relative.to_path_buf(), meta.len());
         }
     }
     Ok(())
@@ -219,8 +234,13 @@ impl Receipt {
     }
 
     fn load(package: Package, dir: &Path) -> io::Result<Self> {
-        if !dir.is_symlink()
-            && !dir.join(RECEIPT).is_symlink()
+        if dir
+            .symlink_metadata()
+            .is_ok_and(|m| crate::paths::is_plain_dir(&m))
+            && dir
+                .join(RECEIPT)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && !crate::paths::is_link(&m))
             && let Ok(bytes) = fs::read(dir.join(RECEIPT))
             && let Ok(receipt) = serde_json::from_slice::<Self>(&bytes)
             && receipt.package == package.folder
@@ -385,7 +405,8 @@ impl Package {
     }
 
     pub fn instance(self, scope: Scope) -> Option<Instance> {
-        let directory = self.directory(scope).ok()?;
+        let root = scope.root().ok()?;
+        let directory = root.join(self.folder);
         let receipt = Receipt::load(self, &directory).ok()?;
         let healthy = receipt.healthy(self, &directory);
         Some(Instance {
@@ -393,7 +414,7 @@ impl Package {
             directory,
             healthy,
             version: receipt.version,
-            path: platform::path_state(self, scope).unwrap_or(PathState::Unavailable),
+            path: platform::path_state(self, scope, &root).unwrap_or(PathState::Unavailable),
         })
     }
 
@@ -419,6 +440,9 @@ impl Package {
     fn apply_local(self, scope: Scope, action: Action, cancel: &CancelToken) -> io::Result<()> {
         let root = scope.root()?;
         let _lock = lock(&root, self.folder)?;
+        if scope == Scope::User && scope.root()? != root {
+            return Err(io::Error::other("Tool location changed. Try again."));
+        }
         let dest = root.join(self.folder);
         let backup = root.join(format!(".{}.previous", self.folder));
         match action {
@@ -426,11 +450,13 @@ impl Package {
                 if enable && !self.instance(scope).is_some_and(|i| i.healthy) {
                     return Err(io::Error::other("Repair this installation first"));
                 }
-                platform::set_path(self, scope, enable)
+                platform::set_path(self, scope, &root, enable)
             }
             Action::Uninstall => {
                 recover(self, &dest, &backup)?;
-                uninstall(self, &root, || platform::set_path(self, scope, false))
+                uninstall(self, &root, || {
+                    platform::set_path(self, scope, &root, false)
+                })
             }
             Action::Install => {
                 cleanup_staging(&root, self)?;
@@ -452,7 +478,7 @@ impl Package {
     }
 }
 
-pub(super) struct InstallLock(File);
+pub(crate) struct InstallLock(File);
 
 impl Drop for InstallLock {
     fn drop(&mut self) {
@@ -462,7 +488,7 @@ impl Drop for InstallLock {
     }
 }
 
-pub(super) fn lock(root: &Path, id: &str) -> io::Result<InstallLock> {
+pub(crate) fn lock(root: &Path, id: &str) -> io::Result<InstallLock> {
     fs::create_dir_all(root)?;
     let file = File::options()
         .create(true)
@@ -936,5 +962,112 @@ mod tests {
                 io::ErrorKind::InvalidInput
             );
         }
+    }
+
+    #[test]
+    fn relocation_only_publishes_verified_packages_after_a_successful_save() -> io::Result<()> {
+        let package = package_for(Tracy).unwrap();
+        let temp = tempfile::tempdir()?;
+        let from = temp.path().join("current");
+        let to = temp.path().join("chosen");
+        let src = from.join(package.folder);
+        let dst = to.join(package.folder);
+        stage_suite(package, &src, "v1")?;
+        fs::create_dir_all(&dst)?;
+        fs::write(dst.join("private"), b"mine")?;
+        let migrate = || relocate::move_packages(&from, &to, vec![package], || Ok(()));
+        assert!(migrate().is_err());
+        assert_eq!(fs::read(dst.join("private"))?, b"mine");
+        fs::remove_file(dst.join("private"))?;
+        fs::remove_dir(&dst)?;
+        fs::write(src.join("private"), b"keep")?;
+        assert!(migrate().is_err());
+        assert_eq!(fs::read(src.join("private"))?, b"keep");
+        fs::remove_file(src.join("private"))?;
+        fs::write(src.join("runtime"), b"edited!")?;
+        assert!(migrate().is_err());
+        assert!(!dst.exists());
+        fs::write(src.join("runtime"), b"library")?;
+        let error = relocate::move_packages(&from, &to, vec![package], || {
+            Err(io::ErrorKind::PermissionDenied.into())
+        });
+        assert_eq!(error.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(!dst.exists());
+        assert!(Receipt::load(package, &src)?.healthy(package, &src));
+        fs::write(from.join("unrelated"), b"keep")?;
+        assert_eq!(migrate()?, crate::storage::Change::Applied);
+        assert!(Receipt::load(package, &dst)?.healthy(package, &dst));
+        assert!(!src.exists());
+        assert_eq!(fs::read(from.join("unrelated"))?, b"keep");
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn user_tool_location_tracks_owned_links_and_restore_default() -> io::Result<()> {
+        // Use the real path discovery code without changing HOME for parallel tests.
+        const CHILD: &str = "INSIGHTS_TEST_STORAGE_HOME";
+        let Some(home) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            let home = tempfile::tempdir()?;
+            let result = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", "downloads::install::tests::user_tool_location_tracks_owned_links_and_restore_default", "--nocapture"])
+                .env(CHILD, home.path()).env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path().join(".config"))
+                .env("XDG_DATA_HOME", home.path().join(".local/share"))
+                .env("XDG_CACHE_HOME", home.path().join(".cache"))
+                .env_remove("INSIGHTS_TRACY")
+                .output()?;
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return Ok(());
+        };
+        use crate::storage::{Change, Existing, Location::UserTools};
+        let package = package_for(Tracy).unwrap();
+        let system = Scope::System.root()?;
+        let from = Scope::User.root()?;
+        let to = home.join("custom");
+        let original = from.join(package.folder);
+        stage_suite(package, &original, "v1")?;
+        fs::remove_file(original.join(RECEIPT))?;
+        std::os::unix::fs::symlink("runtime", original.join("runtime-link"))?;
+        Receipt::write(package, &original, "v1".into(), &CancelToken::new())?;
+        platform::set_path(package, Scope::User, &from, true)?;
+        let link = home.join(".local/bin/tracy-profiler");
+        let target = |root: &Path| root.join(package.folder).join(package.file(Tracy).unwrap());
+        assert_eq!(fs::read_link(&link)?, target(&from));
+        crate::set_path(Tracy, Some(&target(&from)))?;
+        let external = home.join("external-export");
+        fs::copy(target(&from), &external)?;
+        crate::set_path(ToolKind::TracyExport, Some(&external))?;
+        let change = |mode| UserTools.change(Some(&from), Some(&to), mode);
+        assert_eq!(change(Existing::Ask)?, Change::NeedsChoice);
+        assert_eq!(fs::read_link(&link)?, target(&from));
+        assert!(
+            relocate::move_packages(&from, &to, vec![package], || Err(
+                io::ErrorKind::PermissionDenied.into()
+            ))
+            .is_err()
+        );
+        assert_eq!(fs::read_link(&link)?, target(&from));
+        assert_eq!(crate::saved_path(Tracy), Some(target(&from)));
+        assert_eq!(change(Existing::Move)?, Change::Applied);
+        assert_eq!(fs::read_link(&link)?, target(&to));
+        assert_eq!(crate::saved_path(Tracy), Some(target(&to)));
+        assert_eq!(crate::saved_path(ToolKind::TracyExport), Some(external));
+        assert_eq!(crate::discover(Tracy).unwrap().executable, target(&to));
+        assert_eq!(Scope::System.root()?, system);
+        assert_eq!(
+            UserTools.change(Some(&to), None, Existing::Move)?,
+            Change::Applied
+        );
+        assert_eq!(UserTools.custom(), None);
+        assert_eq!(crate::saved_path(Tracy), Some(target(&from)));
+        assert_eq!(fs::read_link(&link)?, target(&from));
+        assert_eq!(fs::read(original.join("runtime-link"))?, b"library");
+        assert_eq!(package.instance(Scope::User).unwrap().path, PathState::On);
+        Ok(())
     }
 }
