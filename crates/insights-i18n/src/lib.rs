@@ -1,4 +1,4 @@
-//! Presentation strings for the desktop, offline reports, and human-readable CLI output.
+//! Presentation strings for the desktop and human-readable CLI output.
 //!
 //! Powered by `rust-i18n` with external `locales/en.json` and `locales/zh-CN.json` catalogs.
 //! Trace data, command names, serialization, and persistent IDs stay locale-independent.
@@ -117,7 +117,7 @@ static EN_ENTRIES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
 static DYNAMIC_ZH_CN: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
     let mut map = HashMap::new();
     for (key, en) in EN_ENTRIES.iter() {
-        if key.starts_with("report.") || en.contains("%{") {
+        if en.contains("%{") {
             continue;
         }
         if let Cow::Borrowed(zh) = _rust_i18n_translate("zh-CN", key) {
@@ -189,20 +189,6 @@ pub fn format_key(key: &str, args: &[(&str, &dyn Display)]) -> String {
     out
 }
 
-/// Return all `report.*` labels for the active locale, keyed without the `report.` prefix,
-/// for embedding into self-contained offline HTML reports.
-pub fn report_catalog() -> BTreeMap<String, String> {
-    let tag = locale().tag();
-    EN_ENTRIES
-        .keys()
-        .filter_map(|key| {
-            let short = key.strip_prefix("report.")?;
-            let text = _rust_i18n_translate(tag, key);
-            Some((short.to_owned(), text.into_owned()))
-        })
-        .collect()
-}
-
 /// Look up a translation key in the active locale.
 #[macro_export]
 macro_rules! t {
@@ -246,22 +232,6 @@ mod tests {
             out.insert(after[..end].to_owned());
             rest = &after[end + 1..];
         }
-        // Also verify positional `{0}` placeholders used by report.js
-        let bytes = template.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'{' && (i == 0 || bytes[i - 1] != b'%') {
-                let start = i + 1;
-                let end = template[start..]
-                    .find('}')
-                    .map(|off| start + off)
-                    .unwrap_or_else(|| panic!("unclosed brace in {template:?}"));
-                out.insert(format!("{{{}}}", &template[start..end]));
-                i = end + 1;
-            } else {
-                i += 1;
-            }
-        }
         out
     }
 
@@ -280,29 +250,18 @@ mod tests {
     }
 
     #[test]
-    fn semantic_keys_formatting_and_report_catalog_switch_with_locale() {
+    fn semantic_keys_and_formatting_switch_with_locale() {
         let original = locale();
         set_locale(Locale::SimplifiedChinese);
         assert_eq!(t!("ui.common.settings"), "设置");
         assert_eq!(t_en!("ui.common.settings"), "Settings");
         assert_eq!(tf!("ui.inspector.frame_num", v = 112), "第 112 帧");
         assert_eq!(tr("periodic"), "周期性");
-        let zh_report = report_catalog();
-        assert_eq!(
-            zh_report.get("frame_p95").map(String::as_str),
-            Some("帧时间 P95")
-        );
 
         set_locale(Locale::English);
         assert_eq!(t!("ui.common.settings"), "Settings");
         assert_eq!(tf!("ui.inspector.frame_num", v = 112), "Frame #112");
         assert_eq!(tr("periodic"), "periodic");
-        let en_report = report_catalog();
-        assert_eq!(
-            en_report.get("frame_p95").map(String::as_str),
-            Some("Frame P95")
-        );
-        assert_eq!(en_report.len(), zh_report.len());
         set_locale(original);
     }
 
@@ -353,30 +312,24 @@ mod tests {
         }
     }
 
-    fn scan_macro_keys(content: &str, prefix: &str, is_js: bool) -> Vec<String> {
+    fn scan_macro_keys(content: &str, prefix: &str) -> Vec<String> {
         let bytes = content.as_bytes();
         let mut keys = Vec::new();
         let mut offset = 0;
         while let Some(rel) = content[offset..].find(prefix) {
             let pos = offset + rel;
-            let boundary_ok = pos == 0
-                || !(bytes[pos - 1].is_ascii_alphanumeric()
-                    || bytes[pos - 1] == b'_'
-                    || (is_js && bytes[pos - 1] == b'.'));
+            let boundary_ok =
+                pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_');
             let after_prefix = pos + prefix.len();
             offset = after_prefix;
             if !boundary_ok {
                 continue;
             }
             let trimmed = content[after_prefix..].trim_start();
-            let Some(quote) = trimmed.as_bytes().first().copied() else {
+            let Some(after_quote) = trimmed.strip_prefix('"') else {
                 continue;
             };
-            if quote != b'"' && !(is_js && quote == b'\'') {
-                continue;
-            }
-            let after_quote = &trimmed[1..];
-            if let Some(end) = after_quote.find(quote as char) {
+            if let Some(end) = after_quote.find('"') {
                 keys.push(after_quote[..end].to_string());
                 offset = content.len() - after_quote.len() + end + 1;
             }
@@ -395,7 +348,7 @@ mod tests {
         for file in files {
             let content = std::fs::read_to_string(&file).unwrap();
             for prefix in ["t!(", "t_en!(", "tf!(", "cmd_item!("] {
-                for key in scan_macro_keys(&content, prefix, false) {
+                for key in scan_macro_keys(&content, prefix) {
                     checked_rust_keys += 1;
                     assert!(
                         EN_ENTRIES.contains_key(&key),
@@ -409,19 +362,6 @@ mod tests {
             checked_rust_keys > 100,
             "expected to scan workspace i18n keys"
         );
-
-        let report_js =
-            std::fs::read_to_string(workspace.join("crates/insights-cli/assets/report.js"))
-                .unwrap();
-        let js_keys = scan_macro_keys(&report_js, "t(", true);
-        assert!(!js_keys.is_empty(), "expected to scan report.js i18n keys");
-        for short_key in js_keys {
-            let full_key = format!("report.{short_key}");
-            assert!(
-                EN_ENTRIES.contains_key(&full_key),
-                "unknown report.js i18n key {short_key:?}"
-            );
-        }
     }
 
     #[test]

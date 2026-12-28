@@ -39,3 +39,18 @@ pub fn cache_dir() -> Option<PathBuf> {
 pub fn canonical_path(path: &Path) -> io::Result<PathBuf> {
     dunce::canonicalize(path)
 }
+
+/// Windows junctions are directory reparse points, not necessarily symlinks.
+pub(crate) fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    meta.is_symlink()
+}
+
+pub(crate) fn is_plain_dir(meta: &std::fs::Metadata) -> bool {
+    meta.is_dir() && !is_link(meta)
+}

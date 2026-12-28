@@ -6,7 +6,7 @@ Start with the evidence you need, then choose the matching input format and view
 
 | Role | First question to answer | Shortest path |
 | --- | --- | --- |
-| Game developer | Where are the hitches, periodic spikes, or pacing drops? | PresentMon, MangoHud, or engine CSV → `insights analyze` → standalone HTML report |
+| Game developer | Where are the hitches, periodic spikes, or pacing drops? | PresentMon, MangoHud, or engine CSV → `insights analyze` |
 | JVM game developer | Which waits, GC pauses or stacks overlap the slow frame? | Open the frame trace and [add JFR on the same axis](guide.md#multiple-recordings-from-one-run) |
 | Rendering developer | Did a specific pass get slower, or did its call count grow? | Perfetto, Chrome Trace, Tracy, or `.rdc` replay → Compare → bind frame/pass → RenderDoc, PIX, Nsight, or RGP |
 | Engine developer | How do we disambiguate identically named passes across timelines and captures? | [Chrome Trace JSON extension](capture.md) → stable frame IDs, queues, pass IDs → bind call → share manifest |

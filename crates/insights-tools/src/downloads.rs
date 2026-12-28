@@ -17,7 +17,7 @@ use crate::{
     trace_processor,
 };
 pub use install::{Action, InstallProgress, Scope, run_worker};
-pub(crate) use install::{digest, fallback_executable};
+pub(crate) use install::{digest, fallback_executable, lock, relocate};
 use std::{fs, io, path::PathBuf};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -54,7 +54,7 @@ impl Drop for ActiveLoad {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum LoadTarget {
+pub(super) enum LoadTarget {
     Primary,
     Comparison,
     CompareBase,
@@ -74,15 +74,15 @@ pub(super) const LOAD_COUNT: usize = 3;
 /// Preserve the entire request across trace-processor installation. Sources
 /// supplied at startup belong only to the primary that requested them.
 pub(super) struct LoadRequest {
-    target: LoadTarget,
-    path: Option<PathBuf>,
-    no_cache: bool,
+    pub(super) target: LoadTarget,
+    pub(super) path: Option<PathBuf>,
+    pub(super) no_cache: bool,
     additional: Vec<AdditionalSource>,
     asset: Option<LinkedAsset>,
 }
 
 impl LoadRequest {
-    fn new(target: LoadTarget, path: Option<PathBuf>, no_cache: bool) -> Self {
+    pub(super) fn new(target: LoadTarget, path: Option<PathBuf>, no_cache: bool) -> Self {
         Self {
             target,
             path,
@@ -102,6 +102,25 @@ impl LoadRequest {
 
     fn reloads(&self, id: SourceId) -> bool {
         matches!(self.target, LoadTarget::Source { replace: Some(key), .. } if id == key)
+    }
+}
+
+pub(super) struct LoadFailure {
+    pub(super) request: LoadRequest,
+    pub(super) error: anyhow::Error,
+}
+
+impl LoadFailure {
+    pub(super) fn reason(&self) -> String {
+        match self
+            .error
+            .downcast_ref::<std::io::Error>()
+            .map(|error| error.kind())
+        {
+            Some(std::io::ErrorKind::NotFound) => t!("ui.load.file_not_found").into(),
+            Some(std::io::ErrorKind::PermissionDenied) => t!("ui.load.permission_denied").into(),
+            _ => self.error.root_cause().to_string(),
+        }
     }
 }
 
@@ -255,18 +274,34 @@ impl Workspace {
         self.start_load(request, cx);
     }
 
+    fn recording_dialog(&self) -> rfd::AsyncFileDialog {
+        let dialog = rfd::AsyncFileDialog::new().add_filter(
+            t!("ui.load.trace_or_manifest"),
+            insights_ingest::SUPPORTED_TRACE_EXTENSIONS,
+        );
+        match self.prefs.recording_directory() {
+            Some(path) => dialog.set_directory(path),
+            None => dialog,
+        }
+    }
+
+    fn remember_recording_directory(&mut self, file: &std::path::Path) {
+        if let Some(dir) = file.parent()
+            && self.prefs.last_open_dir.as_deref() != Some(dir)
+        {
+            self.prefs.last_open_dir = Some(dir.to_owned());
+            self.persist_preferences();
+        }
+    }
+
     pub(super) fn open_sources(&mut self, cx: &mut Context<Self>) {
+        let dialog = self.recording_dialog().set_title(t!("ui.sources.add"));
         cx.spawn(async move |this, cx| {
-            if let Some(files) = rfd::AsyncFileDialog::new()
-                .set_title(t!("ui.sources.add"))
-                .add_filter(
-                    t!("ui.load.trace_or_manifest"),
-                    insights_ingest::SUPPORTED_TRACE_EXTENSIONS,
-                )
-                .pick_files()
-                .await
-            {
+            if let Some(files) = dialog.pick_files().await {
                 let _ = this.update(cx, |ws, cx| {
+                    if let Some(file) = files.first() {
+                        ws.remember_recording_directory(file.path());
+                    }
                     let sources = files
                         .into_iter()
                         .map(|file| AdditionalSource {
@@ -445,17 +480,12 @@ impl Workspace {
             cx,
         );
     }
-    fn spawn_trace_load(&mut self, target: LoadTarget, cx: &mut Context<Self>) {
+    pub(super) fn spawn_trace_load(&mut self, target: LoadTarget, cx: &mut Context<Self>) {
+        let dialog = self.recording_dialog();
         cx.spawn(async move |this, cx| {
-            let picked = rfd::AsyncFileDialog::new()
-                .add_filter(
-                    t!("ui.load.trace_or_manifest"),
-                    insights_ingest::SUPPORTED_TRACE_EXTENSIONS,
-                )
-                .pick_file()
-                .await;
-            if let Some(handle) = picked {
+            if let Some(handle) = dialog.pick_file().await {
                 let _ = this.update(cx, |ws, cx| {
+                    ws.remember_recording_directory(handle.path());
                     ws.start_load(
                         LoadRequest::new(target, Some(handle.path().to_owned()), false),
                         cx,
@@ -472,15 +502,6 @@ impl Workspace {
             .find_map(|(side, load)| load.as_ref().map(|active| (side, active.label.as_str())))
     }
 
-    /// Whether any session load, trace-processor download or comparison work is
-    /// in flight. Pair work counts only while the Compare page is on screen,
-    /// matching what the status bar reports.
-    pub(super) fn is_busy(&self) -> bool {
-        self.active_load().is_some()
-            || self.downloads.iter().any(|row| row.running.is_some())
-            || (self.page == AppPage::Compare && (self.pair.loading || self.pair.locating))
-    }
-
     pub(crate) fn cancel_load(&mut self, side: usize, cx: &mut Context<Self>) {
         if self.active_loads.get(side).is_none_or(Option::is_none) {
             return;
@@ -495,7 +516,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn start_load(&mut self, request: LoadRequest, cx: &mut Context<Self>) {
+    pub(super) fn start_load(&mut self, request: LoadRequest, cx: &mut Context<Self>) {
         let side = request.slot();
         let path = request.path.clone();
         let target = request.target;
@@ -504,6 +525,7 @@ impl Workspace {
         // Superseding one side must not invalidate a retry on another side.
         self.active_loads[side] = None;
         if side != SOURCE_LOAD {
+            self.load_failures[side] = None;
             self.status_message = None;
             self.pending_tp_retries.retain(|r| r.slot() != side);
         }
@@ -594,6 +616,16 @@ impl Workspace {
                 } else if insights_ingest::perfetto::is_missing_trace_processor(&err) {
                     self.pending_tp_retries.push(request);
                     t!("ui.load.trace_processor_not_installed").to_owned()
+                } else if request.slot() != SOURCE_LOAD && request.path.is_some() {
+                    // A retry must retain the primary's dependent sources, including their offsets.
+                    // Additional recordings use their own queue and continue after an error.
+                    let side = request.slot();
+                    self.load_failures[side] = Some(LoadFailure {
+                        request,
+                        error: err,
+                    });
+                    cx.notify();
+                    return;
                 } else {
                     tf!("ui.load.could_not_load_trace", err = format!("{err:#}"))
                 };
@@ -607,7 +639,7 @@ impl Workspace {
             self.prefs.record_recent_file(path);
             self.persist_preferences();
         }
-        self.cache_stats = insights_tools::cache::decode_cache_stats();
+        self.refresh_storage(cx);
         let target = request.target;
         if let LoadTarget::Source { replace, offset_ns } = target {
             self.install_source(slot, offset_ns, replace, cx);
@@ -671,7 +703,7 @@ impl Workspace {
         self.panels
             .timeline
             .update(cx, |panel, cx| panel.sync_session(&self.base.session, cx));
-        self.cache_stats = insights_tools::cache::decode_cache_stats();
+        self.refresh_storage(cx);
         self.recompute_search_matches(cx);
         self.panels.notify_all(cx);
         App::notify(cx, self.settings.entity_id());
@@ -687,6 +719,7 @@ impl Workspace {
         for side in [BASE_LOAD, HEAD_LOAD] {
             self.load_generation[side] += 1;
             self.active_loads[side] = None;
+            self.load_failures[side] = None;
         }
         self.swap_pair(cx);
         if retain {

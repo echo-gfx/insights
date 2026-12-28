@@ -18,7 +18,7 @@ export PATH="$PWD/target/debug:$PATH"
 insights gui fixtures/tutorial/base.json --compare fixtures/tutorial/head.json
 ```
 
-打开后，点击下方「回归分析」中的 **GBuffer** 行。两条时间线会自动按各自代表调用的起点对齐，右侧检查器会显示两次录制各调用 3 次，单次平均耗时从 **9 ms 降至 5 ms**。完整操作请参考[图文入门教程](docs/getting-started.zh-CN.md)，涵盖周期性卡顿分析、复制调试上下文、导出离线报告以及关联真实的 RenderDoc 抓包。
+打开后，点击下方「回归分析」中的 **GBuffer** 行。两条时间线会自动按各自代表调用的起点对齐，右侧检查器会显示两次录制各调用 3 次，单次平均耗时从 **9 ms 降至 5 ms**。完整操作请参考[图文入门教程](docs/getting-started.zh-CN.md)，涵盖周期性卡顿分析、复制调试上下文以及关联真实的 RenderDoc 抓包。
 
 排查**同一次运行**的慢帧时，先打开帧时间线，按 `Ctrl+Alt+O` 添加其他录制。可以先试试[免装 JDK 的示例](docs/getting-started.zh-CN.md#查看同一帧内的-jfr-事件)，点选第 **71** 帧，查看 6 ms 的 GC 暂停、采样堆栈和与本帧重叠 3 ms 的线程停驻。
 
@@ -34,7 +34,7 @@ nix develop --no-write-lock-file
 
 ### 界面与命令行语言
 
-桌面端默认跟随系统语言，可在 **设置 → 外观 → 语言**（`Ctrl+,`）中随时切换「跟随系统」、English 或简体中文。命令行输出默认使用英文，可通过 `--lang zh-CN` 或 `--lang system` 切换（包括 `--lang zh-CN --help`）。JSON 字段名、标记路径与事件号始终保持原样。
+桌面端默认跟随系统语言，可在 **设置 → 常规 → 语言**（`Ctrl+,`）中随时切换「跟随系统」、English 或简体中文。命令行输出默认使用英文，可通过 `--lang zh-CN` 或 `--lang system` 切换（包括 `--lang zh-CN --help`）。JSON 字段名、标记路径与事件号始终保持原样。
 
 ## 从自己的数据开始
 
@@ -45,7 +45,7 @@ nix develop --no-write-lock-file
 | JVM 应用的 JFR 录制 | 确保 JDK `jfr` 命令可用后运行 `insights gui PATH`，在时间线上查看 GC、等待、锁、I/O、CPU 负载计数器和采样堆栈。 |
 | Perfetto、Chrome Trace、Tracy、RGP 或 SQLite 时间线 | 运行 `insights gui PATH`，用 `Ctrl+F` 搜索并点选时间片，按 `Ctrl+Shift+C` 复制调试上下文。 |
 | 时间线与原厂抓包（`.rdc`、`.rgp`、`.tracy` 等） | 在工作台中打开所在目录并点击「保存清单」，将抓包绑定到目标帧或 Pass；唯一匹配时按 `Ctrl+Enter` 直接拉起查看器。 |
-| 修改前后的两份录制 | 运行 `insights compare BASE HEAD --domain gpu --lang zh-CN`，或加 `--format html -o comparison.html` 导出离线报告。 |
+| 修改前后的两份录制 | 运行 `insights compare BASE HEAD --domain gpu --lang zh-CN`。 |
 
 运行 `insights doctor --lang zh-CN` 可检查内置读取器、本机已检测到的外部查看器以及 RenderDoc 重放后端。直接打开主 `.rdc` 文件时，Echo 会在隔离进程中调用本机 RenderDoc 重放（优先无头 Python `renderdoc` 模块，回退已安装的 `qrenderdoc`）并缓存 Pass 耗时、通用计数器与精确 EID，选中任意调用后按 `Ctrl+Enter` 即可直接在 `qrenderdoc` 中定位。作为清单附件关联的 `.rdc` 仅执行快速文件头扫描，不会自动重放。请仅对可信文件执行重放或打开操作。
 

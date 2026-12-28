@@ -1,5 +1,8 @@
 //! Shared file-fingerprint disk cache helpers for external CLI converters and replay backends.
 
+use crate::storage::Location;
+use std::collections::BTreeSet;
+#[cfg(test)]
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -47,13 +50,21 @@ impl FileFingerprint {
 
 /// Resolve a namespaced cache directory (`override_env` takes precedence when non-empty).
 pub fn namespace_dir(namespace: &str, override_env: Option<&str>) -> Option<PathBuf> {
-    if let Some(var) = override_env
-        && let Some(dir) = env::var_os(var)
-        && !dir.is_empty()
+    override_env
+        .and_then(crate::paths::non_empty_env)
+        .or_else(|| Some(Location::DecodeCache.directory()?.join(namespace)))
+}
+
+/// Keep large converter/replay outputs on the cache volume, including for
+/// uncached runs. A read-only or disconnected cache must not prevent decoding.
+pub fn staging_dir(namespace: &str, override_env: Option<&str>) -> io::Result<tempfile::TempDir> {
+    if let Some(dir) = namespace_dir(namespace, override_env)
+        && fs::create_dir_all(&dir).is_ok()
+        && let Ok(temp) = tempfile::tempdir_in(dir)
     {
-        return Some(PathBuf::from(dir));
+        return Ok(temp);
     }
-    Some(crate::cache_dir()?.join(namespace))
+    tempfile::tempdir()
 }
 
 /// Deterministic cache filename combining schema version, canonical path, fingerprint, and variant bytes.
@@ -165,7 +176,7 @@ where
         });
     }
 
-    let temp_dir = tempfile::tempdir()?;
+    let temp_dir = staging_dir(namespace, override_env)?;
     let staged = temp_dir.path().join(staged_name);
     build(&staged)?;
 
@@ -209,7 +220,7 @@ pub fn atomic_write_bytes(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Decode/replay cache namespaces safe to inspect and clear without removing downloaded tool binaries.
+/// Supported decode/replay cache directories. These never include downloaded tools.
 pub const DECODE_CACHE_NAMESPACES: &[&str] = &[
     "perfetto",
     "nsys",
@@ -223,6 +234,19 @@ pub const DECODE_CACHE_NAMESPACES: &[&str] = &[
     "rdc",
 ];
 
+fn format_override(namespace: &str) -> Option<PathBuf> {
+    // The PIX exporter and timing worker share a single override.
+    let format = if namespace == "pix-timing" {
+        "pix"
+    } else {
+        namespace
+    };
+    crate::paths::non_empty_env(&format!(
+        "INSIGHTS_{}_CACHE_DIR",
+        format.to_ascii_uppercase()
+    ))
+}
+
 /// Aggregate size summary for Echo Insights' on-disk decode and replay caches.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CacheStats {
@@ -231,63 +255,125 @@ pub struct CacheStats {
     pub root: Option<PathBuf>,
 }
 
-fn accumulate_dir_stats(dir: &Path, files: &mut usize, bytes: &mut u64) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
+// User-selected directories can contain unrelated files. Only flat, regular
+// files matching cache_key are ours, never subtrees or the legacy tools folder.
+fn is_cache_key(name: &str, extension: &str) -> bool {
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if let Ok(meta) = entry.metadata() {
-            if meta.is_file() {
-                *files += 1;
-                *bytes = bytes.saturating_add(meta.len());
-            } else if meta.is_dir() {
-                accumulate_dir_stats(&path, files, bytes);
+    let Some((version, hash)) = stem.strip_prefix('v').and_then(|s| s.split_once('-')) else {
+        return false;
+    };
+    ext == extension
+        && !version.is_empty()
+        && version.bytes().all(|b| b.is_ascii_digit())
+        && hash.len() == 32
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+#[derive(Clone, Copy)]
+enum Scan {
+    Root,
+    Effective,
+    Moving,
+}
+
+fn visit(
+    root: Option<&Path>,
+    scan: Scan,
+    mut action: impl FnMut(&Path, u64) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut seen = BTreeSet::new();
+    let mut first_error = None;
+    for &namespace in DECODE_CACHE_NAMESPACES {
+        let dir = match (scan, format_override(namespace)) {
+            (Scan::Moving, Some(_)) => continue,
+            (Scan::Effective, Some(override_dir)) => override_dir,
+            _ => match root {
+                Some(root) => root.join(namespace),
+                None => continue,
+            },
+        };
+        let extension = match namespace {
+            "perfetto" | "nsys" => "sqlite",
+            "pix" | "utrace" | "tracy" | "etl" => "csv",
+            _ => "json",
+        };
+        let mut scan_dir = || -> io::Result<()> {
+            if !crate::paths::is_plain_dir(&dir.symlink_metadata()?)
+                || !seen.insert((crate::canonical_path(&dir)?, extension))
+            {
+                return Ok(());
             }
+            for entry in fs::read_dir(&dir)? {
+                let entry = entry?;
+                if !entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|s| is_cache_key(s, extension))
+                {
+                    continue;
+                }
+                let meta = entry.metadata()?;
+                if meta.is_file() && !crate::paths::is_link(&meta) {
+                    action(&entry.path(), meta.len())?;
+                }
+            }
+            Ok(())
+        };
+        // One missing or unreadable override should not hide all other formats.
+        if let Err(e) = scan_dir()
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            first_error.get_or_insert(e);
         }
     }
+    first_error.map_or(Ok(()), Err)
 }
 
-/// Inspect decode/replay caches rooted under `root`, excluding downloaded tool binaries (`tools/`).
+fn inspect(root: Option<PathBuf>, scan: Scan, clear: bool) -> io::Result<CacheStats> {
+    let mut stats = CacheStats::default();
+    let result = visit(root.as_deref(), scan, |file, len| {
+        if clear {
+            fs::remove_file(file)?;
+        }
+        stats.files += 1;
+        stats.bytes = stats.bytes.saturating_add(len);
+        Ok(())
+    });
+    if clear {
+        result?;
+    }
+    stats.root = root;
+    Ok(stats)
+}
+
 pub fn stats_for_root(root: &Path) -> CacheStats {
-    let mut stats = CacheStats {
-        files: 0,
-        bytes: 0,
-        root: Some(root.to_path_buf()),
-    };
-    for ns in DECODE_CACHE_NAMESPACES {
-        accumulate_dir_stats(&root.join(ns), &mut stats.files, &mut stats.bytes);
-    }
-    stats
+    inspect(Some(root.to_owned()), Scan::Root, false).unwrap_or_default()
 }
 
-/// Inspect Echo Insights' default decode/replay caches (never counts `tools/` binaries).
+/// Include per-format overrides in both the GUI and CLI totals.
 pub fn decode_cache_stats() -> CacheStats {
-    match crate::cache_dir() {
-        Some(root) => stats_for_root(&root),
-        None => CacheStats::default(),
-    }
+    inspect(Location::DecodeCache.directory(), Scan::Effective, false).unwrap_or_default()
 }
 
-/// Remove all cached decode/replay artifacts under `root`, leaving `tools/` untouched.
-/// Returns the number of files and bytes reclaimed.
 pub fn clear_decode_caches_in(root: &Path) -> io::Result<CacheStats> {
-    let before = stats_for_root(root);
-    for ns in DECODE_CACHE_NAMESPACES {
-        let dir = root.join(ns);
-        if dir.is_dir() {
-            fs::remove_dir_all(&dir)?;
-        }
-    }
-    Ok(before)
+    inspect(Some(root.to_owned()), Scan::Root, true)
 }
 
-/// Remove all cached decode/replay artifacts from Echo Insights' default cache directory.
 pub fn clear_decode_caches() -> io::Result<CacheStats> {
-    let Some(root) = crate::cache_dir() else {
-        return Ok(CacheStats::default());
-    };
-    clear_decode_caches_in(&root)
+    inspect(Location::DecodeCache.directory(), Scan::Effective, true)
+}
+
+pub(crate) fn movable_files(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    visit(Some(root), Scan::Moving, |path, _| {
+        files.push(path.strip_prefix(root).unwrap().to_owned());
+        Ok(())
+    })?;
+    Ok(files)
 }
 
 /// Atomically promote an already-populated file in `temp_path` into `dest`
@@ -348,10 +434,41 @@ mod tests {
     fn decode_cache_stats_and_clear_preserve_managed_tools() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        atomic_write_bytes(&root.join("perfetto").join("a.sqlite"), b"123456").unwrap();
-        atomic_write_bytes(&root.join("etl").join("b.csv"), b"1234").unwrap();
+        atomic_write_bytes(
+            &root
+                .join("perfetto")
+                .join("v1-0123456789abcdef0123456789abcdef.sqlite"),
+            b"123456",
+        )
+        .unwrap();
+        atomic_write_bytes(
+            &root
+                .join("etl")
+                .join("v2-0123456789abcdef0123456789abcdef.csv"),
+            b"1234",
+        )
+        .unwrap();
         atomic_write_bytes(&root.join("tools").join("trace_processor_shell"), b"binary").unwrap();
 
+        let unrelated = [
+            "perfetto/recording.sqlite",
+            "perfetto/v1-0123456789abcdef0123456789abcdef.json",
+            "etl/nested/v2-0123456789abcdef0123456789abcdef.csv",
+            "etl/v1-sample.csv",
+        ];
+        for name in unrelated {
+            atomic_write_bytes(&root.join(name), b"keep").unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(root.join("perfetto"), root.join("nsys")).unwrap();
+            symlink(
+                root.join(unrelated[0]),
+                root.join("etl/v1-abcdef1234567890abcdef1234567890.csv"),
+            )
+            .unwrap();
+        }
         let stats = stats_for_root(root);
         assert_eq!(stats.files, 2);
         assert_eq!(stats.bytes, 10);
@@ -360,6 +477,14 @@ mod tests {
         assert_eq!(cleared.files, 2);
         assert_eq!(cleared.bytes, 10);
         assert_eq!(stats_for_root(root).files, 0);
+        for name in unrelated {
+            assert_eq!(fs::read(root.join(name)).unwrap(), b"keep");
+        }
+        #[cfg(unix)]
+        assert!(
+            root.join("etl/v1-abcdef1234567890abcdef1234567890.csv")
+                .is_symlink()
+        );
         assert!(root.join("tools").join("trace_processor_shell").is_file());
     }
 
@@ -429,6 +554,7 @@ mod tests {
             "out.csv",
             false,
             |staged| {
+                assert!(staged.starts_with(&cache_dir));
                 builds += 1;
                 fs::write(staged, b"fresh\n")
             },
@@ -437,6 +563,10 @@ mod tests {
         assert_eq!(builds, 2);
         assert_eq!(fs::read(third.path()).unwrap(), b"fresh\n");
 
+        let temp_path = third.path().to_owned();
+        drop(third);
+        assert!(!temp_path.exists());
+        assert_eq!(fs::read_dir(&cache_dir).unwrap().count(), 1);
         // SAFETY: clean up unique test-only env var.
         unsafe { env::remove_var(env_var) };
     }

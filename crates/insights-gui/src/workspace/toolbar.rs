@@ -3,17 +3,19 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Icon, Sizable, TitleBar, WindowExt,
+    Disableable, Icon, Sizable, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
     input::Input,
+    kbd::Kbd,
     theme::{ActiveTheme, Theme},
 };
 use gpui_kit::{
     Context, Focusable, IntoElement, Pixels, TestSupportExt, Window, div, prelude::*, px,
 };
-use insights_i18n::t;
+use insights_i18n::{t, tf};
 
 use super::{AppPage, TimelineTarget, Workspace};
+use crate::actions::{FocusSearch, ShowCommands, WORKSPACE_CONTEXT};
 use crate::style::{self, RAIL_WIDTH, SEARCH, TITLE_BUTTON, icon_button};
 
 #[derive(Debug, Clone, Copy)]
@@ -60,13 +62,20 @@ fn panel_button(
         })
 }
 
-fn shortcut(label: &'static str, theme: &Theme) -> impl IntoElement + use<> {
+pub(super) fn shortcut(
+    action: &dyn gpui_kit::Action,
+    window: &Window,
+    theme: &Theme,
+) -> impl IntoElement + use<> {
     div()
         .flex_shrink_0()
         .whitespace_nowrap()
         .text_size(style::DETAIL)
         .text_color(theme.muted_foreground)
-        .child(label)
+        .children(
+            Kbd::binding_for_action(action, Some(WORKSPACE_CONTEXT), window)
+                .map(|key| key.appearance(false)),
+        )
 }
 
 /// Stops pointer-press propagation in the bubble phase so Win32 `WM_NCLBUTTONDOWN`
@@ -252,7 +261,7 @@ impl Workspace {
                                     .text_color(theme.muted_foreground)
                                     .child(t!("ui.common.search_commands")),
                             )
-                            .child(shortcut("Ctrl Shift P", theme)),
+                            .child(shortcut(&ShowCommands, window, theme)),
                     )
                     .on_click(open),
             )
@@ -281,12 +290,11 @@ impl Workspace {
                 )
                 .when(!has_query && !focused, |input| {
                     // Keep the shortcut inside the input's focus target.
-                    input.suffix(
-                        div()
-                            .id("search-shortcut")
-                            .test_support()
-                            .child(shortcut("Ctrl F", theme)),
-                    )
+                    input.suffix(div().id("search-shortcut").test_support().child(shortcut(
+                        &FocusSearch,
+                        window,
+                        theme,
+                    )))
                 }),
             TITLE_BUTTON,
         );
@@ -321,6 +329,7 @@ impl Workspace {
             .child(div().min_w_0().flex_1().child(input))
             .when(has_query, |bar| {
                 let count = self.search_count();
+                let empty = count == 0 && self.search_task.is_none();
                 let (label, hint) = self.search_labels(count, layout.compact);
                 let nav = |id, icon, tip| {
                     icon_button(id, icon, tip).size(px(if layout.compact { 20. } else { 22. }))
@@ -335,7 +344,7 @@ impl Workspace {
                         .text_ellipsis_middle()
                         .text_size(style::DETAIL)
                         .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(if count == 0 && self.search_task.is_none() {
+                        .text_color(if empty {
                             cx.theme().warning
                         } else {
                             theme.muted_foreground
@@ -351,6 +360,7 @@ impl Workspace {
                         IconName::ChevronUp,
                         t!("ui.toolbar.previous_match_shift_enter_shift_f3"),
                     )
+                    .disabled(empty)
                     .on_click(cx.listener(|ws, _, _, cx| ws.step_search(-1, cx))),
                 )
                 .child(
@@ -359,6 +369,7 @@ impl Workspace {
                         IconName::ChevronDown,
                         t!("ui.toolbar.next_match_enter_f3"),
                     )
+                    .disabled(empty)
                     .on_click(cx.listener(|ws, _, _, cx| ws.step_search(1, cx))),
                 )
                 .child(
@@ -392,23 +403,38 @@ impl Workspace {
 
     /// Keep the current side and position legible even when counting millions
     /// of slices. The tooltip always gives the exact position and total.
-    fn search_labels(&self, count: usize, compact: bool) -> (String, String) {
+    pub(super) fn search_labels(&self, count: usize, compact: bool) -> (String, String) {
         if self.search_task.is_some() {
             return (
                 t!("ui.toolbar.searching").into(),
                 t!("ui.toolbar.searching").into(),
             );
         }
-        let position = self.search_cursor.map_or(0, |i| i + 1);
-        let (side, initial) = match self.search_cursor {
-            Some(i) if self.page == AppPage::Compare => {
-                if matches!(self.search_hit(i), Some((TimelineTarget::Compare(0), _))) {
-                    (t!("ui.toolbar.base"), "B ")
-                } else {
-                    (t!("ui.toolbar.head"), "H ")
-                }
-            }
-            _ => ("", ""),
+        if count == 0 {
+            let label = t!("ui.toolbar.no_matches");
+            return (label.into(), label.into());
+        }
+        let Some(cursor) = self.search_cursor else {
+            let hint = tf!("ui.toolbar.jump_to_match", count = count);
+            let label = if count >= 1_000 || (compact && count >= 100) {
+                crate::session::format_count(count as u64)
+            } else if count == 1 {
+                t!("ui.toolbar.one_match").into()
+            } else {
+                tf!("ui.toolbar.matches", count = count)
+            };
+            return (label, hint);
+        };
+        let position = cursor + 1;
+        let (side, initial) = if self.page != AppPage::Compare {
+            ("", "")
+        } else if matches!(
+            self.search_hit(cursor),
+            Some((TimelineTarget::Compare(0), _))
+        ) {
+            (t!("ui.toolbar.base"), "B ")
+        } else {
+            (t!("ui.toolbar.head"), "H ")
         };
         let full = format!("{side}{position}/{count}");
         let limit = if compact { 10 } else { 15 };
@@ -418,8 +444,6 @@ impl Workspace {
             let short = format!("{initial}{position}/{count}");
             if short.len() <= limit {
                 short
-            } else if position == 0 {
-                count.to_string()
             } else {
                 format!("{initial}#{position}")
             }

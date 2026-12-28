@@ -155,7 +155,7 @@ fn language_flag_applies_to_help_and_rejects_unknown_locale() {
 }
 
 #[test]
-fn tutorial_reports_localize_presentation_and_keep_json_stable() {
+fn tutorial_output_localizes_markdown_and_keeps_json_stable() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
     let pacing = "pacing.manifest.json";
     let en = json_cmd(&fixtures, &["analyze", pacing], 0);
@@ -172,12 +172,10 @@ fn tutorial_reports_localize_presentation_and_keep_json_stable() {
     assert!(text.contains("对照帧 #109"));
     assert!(text.contains("DrawCalls +118.00 count"));
     assert!(text.contains("GpuClock -420.00 MHz"));
-    let html = output(&["analyze", pacing, "--format", "html", "--lang", "zh-CN"]);
-    assert!(html.contains(r#"<html lang="zh-CN">"#));
-    assert!(html.contains(r#""kind":"周期性""#));
-    assert!(html.contains("不足 100 帧"));
-    assert!(html.contains(r#""frame_p95":"帧时间 P95""#));
-    assert!(output(&["analyze", pacing, "--format", "html"]).contains(r#"<html lang="en">"#));
+    assert!(text.contains("周期性"));
+    assert!(text.contains("不足 100 帧"));
+    let limited = json_cmd(&fixtures, &["analyze", pacing, "--top", "1"], 0);
+    assert_eq!(limited["episodes"].as_array().unwrap().len(), 1);
 
     let (base, head) = ("tutorial/base.json", "tutorial/head.json");
     let c = json_cmd(&fixtures, &["compare", base, head, "--domain", "gpu"], 0);
@@ -194,9 +192,30 @@ fn tutorial_reports_localize_presentation_and_keep_json_stable() {
     let table = output(&["compare", base, head, "--lang", "zh-CN"]);
     assert!(table.contains("均值变化 ms"));
     assert!(table.contains("GPU | GBuffer | 9.000 | 5.000 | -4.000"));
-    let compare_html = output(&["compare", base, head, "--format", "html", "--lang", "zh-CN"]);
-    assert!(compare_html.contains(r#"<html lang="zh-CN">"#));
-    assert!(compare_html.contains("录制对比 · 基准 → 对比"));
+    assert!(table.contains("录制对比 · 基准 → 对比"));
+}
+
+#[test]
+fn rejects_removed_output_options_before_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    for command in [
+        &["analyze", "trace.json"][..],
+        &["compare", "base.json", "head.json"],
+        &["doctor"],
+        &["links", "."],
+    ] {
+        let mut args = command.to_vec();
+        args.extend(["--format", "html", "-o", "result.html"]);
+        let out = invoke(temp.path(), &args, 1);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("invalid value 'html'"));
+        assert!(!temp.path().join("result.html").exists());
+    }
+    let out = invoke(
+        temp.path(),
+        &["compare", "base.json", "head.json", "--top", "1"],
+        1,
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--top"));
 }
 
 #[test]
@@ -267,7 +286,7 @@ fn reports_never_replace_inputs_or_linked_captures() {
 }
 
 #[test]
-fn chrome_trace_diagnostics_bindings_and_offline_report() {
+fn chrome_trace_diagnostics_and_bindings() {
     let t = tempfile::tempdir().unwrap();
     let d = t.path();
     let mut events = vec![
@@ -287,7 +306,7 @@ fn chrome_trace_diagnostics_bindings_and_offline_report() {
         if i == 3 {
             events.push(json!({"ph":"i","s":"p","pid":1,"tid":1,"name":"Create","cat":"insights.resource","ts":us(time + 7000),"args":{"resource_id":1,"bytes":1024,"created":true}}));
         }
-        events.push(json!({"ph":"C","pid":1,"tid":1,"name":"</script><img src=x>","ts":us(time),"args":{"value":i as f64,"unit":"count"}}));
+        events.push(json!({"ph":"C","pid":1,"tid":1,"name":"DrawCalls","ts":us(time),"args":{"value":i as f64,"unit":"count"}}));
         events.push(json!({"ph":"X","pid":1,"tid":2,"cat":"gpu","name":"Draw","ts":us(time + 10000),"dur":us(duration - 15000),"args":{"domain":"gpu","pass_id":9,"frame_id":i,"submit_id":i}}));
     }
     let trace = json!({
@@ -399,23 +418,6 @@ fn chrome_trace_diagnostics_bindings_and_offline_report() {
             .iter()
             .any(|v| v["resolution"]["kind"] == "manual" && v["binding"]["event_id"] == 90)
     );
-    invoke(
-        d,
-        &[
-            "compare",
-            "trace.json",
-            ".",
-            "--format",
-            "html",
-            "--output",
-            "report.html",
-        ],
-        0,
-    );
-    let html = fs::read_to_string(d.join("report.html")).unwrap();
-    assert!(!html.contains("</script><img src=x>"));
-    assert!(html.contains("\\u003c/script\\u003e"));
-    assert!(!html.contains("https://"));
     invoke(
         d,
         &[
@@ -600,7 +602,7 @@ class OpenCaptureFile:
 }
 
 #[test]
-fn html_report_noscript_and_links_do_not_double_escape() {
+fn markdown_escapes_marker_names_and_link_paths_once() {
     let t = tempfile::tempdir().unwrap();
     let d = t.path();
     fs::write(
@@ -627,37 +629,10 @@ fn html_report_noscript_and_links_do_not_double_escape() {
     )
     .unwrap();
 
-    let report_out = Command::new(env!("CARGO_BIN_EXE_insights"))
-        .current_dir(d)
-        .args(["analyze", "trace.json", "--format", "html"])
-        .output()
-        .unwrap();
-    assert!(report_out.status.success());
-    let report_html = String::from_utf8(report_out.stdout).unwrap();
-    let noscript = report_html
-        .split("<noscript><pre>")
-        .nth(1)
-        .and_then(|s| s.split("</pre></noscript>").next())
-        .expect("noscript fallback present");
-    assert!(noscript.contains("Pass&lt;A&amp;B&gt;"), "{noscript}");
-    assert!(!noscript.contains("&amp;lt;"), "double-escaped: {noscript}");
-    assert!(
-        !noscript.contains("&amp;amp;"),
-        "double-escaped: {noscript}"
-    );
-
-    let links_out = Command::new(env!("CARGO_BIN_EXE_insights"))
-        .current_dir(d)
-        .args(["links", "insights.manifest.json", "--format", "html"])
-        .output()
-        .unwrap();
-    assert!(links_out.status.success());
-    let links_html = String::from_utf8(links_out.stdout).unwrap();
-    assert!(links_html.contains("a&amp;b.rdc"), "{links_html}");
-    assert!(
-        !links_html.contains("&amp;amp;"),
-        "double-escaped links HTML: {links_html}"
-    );
+    let analysis = invoke(d, &["analyze", "trace.json"], 0);
+    assert!(String::from_utf8_lossy(&analysis.stdout).contains("Pass&lt;A&amp;B&gt;"));
+    let links = invoke(d, &["links", "insights.manifest.json"], 0);
+    assert!(String::from_utf8_lossy(&links.stdout).contains("a&amp;b.rdc"));
 }
 
 #[test]
@@ -670,7 +645,9 @@ fn doctor_reports_new_tools_and_clears_decode_cache() {
     fs::create_dir_all(app_cache.join("perfetto")).unwrap();
     fs::create_dir_all(app_cache.join("tools")).unwrap();
     fs::write(
-        app_cache.join("perfetto").join("v1-sample.sqlite"),
+        app_cache
+            .join("perfetto")
+            .join("v1-0123456789abcdef0123456789abcdef.sqlite"),
         b"cached-db",
     )
     .unwrap();
@@ -683,9 +660,23 @@ fn doctor_reports_new_tools_and_clears_decode_cache() {
     let run_doctor = |extra: &[&str]| -> Value {
         let mut args = vec!["doctor", "--format", "json"];
         args.extend_from_slice(extra);
-        let out = Command::new(env!("CARGO_BIN_EXE_insights"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_insights"));
+        // --clear-cache must never reach an override inherited from the host.
+        for (var, _) in std::env::vars_os() {
+            if var
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .ends_with("_CACHE_DIR")
+            {
+                command.env_remove(var);
+            }
+        }
+        let out = command
+            .env("INSIGHTS_PIX_CACHE_DIR", d.join("overrides"))
+            .env("INSIGHTS_ETL_CACHE_DIR", d.join("overrides"))
             .current_dir(d)
             .env("XDG_CACHE_HOME", &cache_root)
+            .env("XDG_CONFIG_HOME", d.join("cfg"))
             .env("LOCALAPPDATA", &cache_root)
             .args(&args)
             .output()
@@ -723,6 +714,47 @@ fn doctor_reports_new_tools_and_clears_decode_cache() {
             .is_file(),
         "--clear-cache must preserve managed tool binaries"
     );
+
+    // The desktop's storage preference is shared with doctor. The two PIX
+    // formats and ETL may share one flat override without duplicate counts.
+    let config = d.join("cfg/echo-insights");
+    let chosen = d.join("custom decode");
+    let overrides = d.join("overrides");
+    for dir in [
+        &config,
+        &chosen.join("rdc"),
+        &chosen.join("pix"),
+        &overrides,
+    ] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(
+        config.join("storage.json"),
+        json!({ "cache": chosen }).to_string(),
+    )
+    .unwrap();
+    let key = "v2-0123456789abcdef0123456789abcdef";
+    let active = [
+        chosen.join(format!("rdc/{key}.json")),
+        overrides.join(format!("{key}.csv")),
+        overrides.join(format!("{key}.json")),
+    ];
+    let retained = [
+        chosen.join(format!("pix/{key}.csv")),
+        app_cache.join(format!("perfetto/{key}.sqlite")),
+        overrides.join("other.csv"),
+    ];
+    for path in active.iter().chain(&retained) {
+        fs::write(path, b"data").unwrap();
+    }
+    let report = run_doctor(&[]);
+    assert_eq!(
+        report["decode_cache"],
+        json!({ "path": chosen, "files": 3, "bytes": 12 })
+    );
+    assert_eq!(run_doctor(&["--clear-cache"])["decode_cache"]["files"], 0);
+    assert!(active.iter().all(|p| !p.exists()));
+    assert!(retained.iter().all(|p| p.is_file()));
 }
 
 #[test]

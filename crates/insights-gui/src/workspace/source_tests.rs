@@ -45,6 +45,55 @@ fn load_tutorial(ws: &Entity<Workspace>, cx: &mut VisualTestContext, offset_ns: 
 }
 
 #[gpui_kit::test]
+fn session_menu_tracks_the_active_jfr_source_with_a_loaded_comparison(cx: &mut TestAppContext) {
+    let (ws, mut cx) = mount(cx, true);
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.add_sources(vec![related("runtime.jfr.json", Some(0))], cx)
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            let id = ws.source_views().nth(1).unwrap().id;
+            ws.activate_source(id, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let label = window.find("session-menu").label().unwrap().to_owned();
+        assert!(label.contains("runtime.jfr.json"), "{label}");
+        window.click("session-menu", cx);
+    });
+    advance_frame(&mut cx, 200);
+    cx.update(|window, cx| {
+        assert!(window.find("session-add-source").visible());
+        assert!(window.find("session-compare").visible());
+        window.click("session-info", cx);
+    });
+    advance_frame(&mut cx, 200);
+    cx.update(|window, _| {
+        let details = window.within("session-details");
+        assert!(
+            details
+                .find_by_label(t!("ui.session_menu.file"))
+                .value()
+                .unwrap()
+                .ends_with("runtime.jfr.json")
+        );
+        assert_eq!(
+            details.find_by_label(t!("ui.sources.events")).value(),
+            Some("4")
+        );
+        assert_eq!(
+            details.find_by_label(t!("ui.sources.samples")).value(),
+            Some("1")
+        );
+        assert!(details.try_find_by_label(t!("ui.common.frames")).is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn linked_recording_keeps_stream_selection_on_reload(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let d = tmp.path();
@@ -1131,6 +1180,37 @@ fn measuring_through_a_blank_margin_preserves_coverage_on_the_other_timeline(
             (-16_000_000, 12_000_000)
         );
         assert_eq!(ws.selected_slice.as_ref().unwrap().name, "Monitor wait");
+    });
+}
+
+#[gpui_kit::test]
+fn retrying_a_missing_file_restores_its_sources_and_offsets(cx: &mut TestAppContext) {
+    let (ws, mut cx) = mount(cx, false);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("frame.json");
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.load_primary(
+                path.clone(),
+                vec![related("runtime.jfr.json", Some(-8))],
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    ws.read_with(&cx, |ws, _| {
+        assert_eq!(ws.primary_slot().label(), "secret-base.pftrace");
+        assert!(!ws.has_sources());
+    });
+    std::fs::copy(fixture("base.json"), path).unwrap();
+    cx.update(|window, cx| window.click(("load-retry", 0usize), cx));
+    cx.run_until_parked();
+    ws.read_with(&cx, |ws, _| {
+        assert_eq!(ws.primary_slot().label(), "frame.json");
+        let added = ws.source_views().nth(1).unwrap();
+        assert_eq!(added.slot.label(), "runtime.jfr.json");
+        assert_eq!(added.mapping.to_axis(0), -8);
+        assert!(ws.load_failures[0].is_none());
     });
 }
 

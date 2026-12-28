@@ -5,9 +5,10 @@ use std::{
     io,
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
+        fs::MetadataExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 use windows_sys::{
     Win32::{
@@ -21,8 +22,8 @@ use windows_sys::{
         },
         UI::{
             Shell::{
-                FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_System, SEE_MASK_NOASYNC,
-                SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW,
+                FOLDERID_LocalAppData, FOLDERID_System, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
+                SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW,
             },
             WindowsAndMessaging::{
                 HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
@@ -178,11 +179,25 @@ fn known_folder(id: &windows_sys::core::GUID) -> io::Result<PathBuf> {
 }
 
 pub(super) fn root(scope: Scope) -> io::Result<PathBuf> {
-    let base = match scope {
-        Scope::User => known_folder(&FOLDERID_LocalAppData)?,
-        Scope::System => known_folder(&FOLDERID_ProgramFiles)?,
-    };
-    Ok(base.join(r"Echo Insights\tools"))
+    let user = known_folder(&FOLDERID_LocalAppData)?.join(r"Echo Insights\tools");
+    if scope == Scope::User {
+        return Ok(user);
+    }
+    let tools = crate::canonical_path(&std::env::current_exe()?)?.with_file_name("tools");
+    if tools.as_os_str().eq_ignore_ascii_case(user.as_os_str()) {
+        return Err(io::Error::other(
+            "Shared tools would overlap the current user's tools",
+        ));
+    }
+    // Never follow a junction or symlink under the executable for elevated writes.
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    match tools.symlink_metadata() {
+        Ok(meta) if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 => {
+            Err(io::Error::other("Invalid shared tools directory"))
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(tools),
+    }
 }
 
 pub(super) fn system_curl() -> io::Result<PathBuf> {
@@ -196,9 +211,8 @@ fn registry(scope: Scope) -> (&'static RegKey, &'static str) {
     }
 }
 
-fn path_entry(package: Package, scope: Scope) -> io::Result<String> {
-    let dir = package
-        .directory(scope)?
+fn path_entry(directory: PathBuf) -> io::Result<String> {
+    let dir = directory
         .into_os_string()
         .into_string()
         .map_err(|_| io::Error::other("Invalid tool directory"))?;
@@ -208,14 +222,13 @@ fn path_entry(package: Package, scope: Scope) -> io::Result<String> {
     Ok(dir)
 }
 
-pub(super) fn path_state(package: Package, scope: Scope) -> io::Result<PathState> {
+pub(super) fn path_state(package: Package, scope: Scope, root: &Path) -> io::Result<PathState> {
+    let Ok(dir) = path_entry(root.join(package.folder)) else {
+        return Ok(PathState::Unavailable);
+    };
     let (hive, key) = registry(scope);
     let (path, _) = read_path(&hive.open_subkey(key)?)?;
-    Ok(state(
-        &path,
-        &path_entry(package, scope)?,
-        hive.open_subkey(OWNED).ok().as_ref(),
-    ))
+    Ok(state(&path, &dir, hive.open_subkey(OWNED).ok().as_ref()))
 }
 
 fn cancel_event(package: Package, pid: u32) -> io::Result<OwnedHandle> {
@@ -296,17 +309,23 @@ pub(super) fn elevate(package: Package, action: Action, cancel: &CancelToken) ->
     Ok(())
 }
 
-pub(super) fn set_path(package: Package, scope: Scope, enable: bool) -> io::Result<()> {
+pub(super) fn set_path(
+    package: Package,
+    scope: Scope,
+    root: &Path,
+    enable: bool,
+) -> io::Result<()> {
     let (hive, key) = registry(scope);
-    if !enable && path_state(package, scope)? != PathState::On {
+    if !enable && path_state(package, scope, root)? != PathState::On {
         return Ok(());
     }
+    let dir = path_entry(root.join(package.folder))?;
     // Different suites update one PATH value. Serialize read-modify-write
     // across both desktop and elevated worker processes for this scope.
-    let _lock = super::install::lock(&scope.root()?, "terminal")?;
+    let _lock = super::install::lock(root, "terminal")?;
     let env = hive.open_subkey_with_flags(key, KEY_READ | KEY_SET_VALUE)?;
     let (owner, _) = hive.create_subkey(OWNED)?;
-    update(&env, &owner, &path_entry(package, scope)?, enable)?;
+    update(&env, &owner, &dir, enable)?;
     if owner
         .query_info()
         .is_ok_and(|info| info.values == 0 && info.sub_keys == 0)
@@ -331,6 +350,21 @@ pub(super) fn set_path(package: Package, scope: Scope, enable: bool) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_tools_follow_the_running_executable() -> io::Result<()> {
+        let package = super::super::package_for(crate::ToolKind::Tracy).unwrap();
+        let exe = crate::canonical_path(&std::env::current_exe()?)?;
+        assert_eq!(
+            package.directory(Scope::System)?,
+            exe.parent().unwrap().join(r"tools\tracy")
+        );
+        assert_eq!(
+            root(Scope::User)?.join(package.folder),
+            known_folder(&FOLDERID_LocalAppData)?.join(r"Echo Insights\tools\tracy")
+        );
+        Ok(())
+    }
 
     #[test]
     fn toggles_preserve_live_path_and_only_undo_owned_entries() -> io::Result<()> {

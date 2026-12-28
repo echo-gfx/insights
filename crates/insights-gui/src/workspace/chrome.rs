@@ -3,18 +3,20 @@
 use std::path::Path;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme;
-use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::component::{Icon, Placement, Sizable};
 use gpui_kit::{
-    Anchor, AnimationExt, ClickEvent, Context, Div, ExternalPaths, FontWeight, IntoElement, div,
-    prelude::*, px,
+    Action, Anchor, ClickEvent, Context, Div, ExternalPaths, FontWeight, IntoElement, Role,
+    TestSupportExt, Window, div, prelude::*, px,
 };
 use insights_i18n::{t, tf, tr};
 
+use crate::actions::{GoCompare, GoSettings, GoWorkspace, WORKSPACE_CONTEXT};
 use crate::session::{format_count, format_duration, format_source};
 use crate::style;
 use crate::views::SettingsSection;
@@ -22,96 +24,224 @@ use crate::views::SettingsSection;
 use super::{AppPage, Workspace};
 
 impl Workspace {
-    pub(super) fn render_activity_rail(&self, expansion: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn load_error_bar(
+        &self,
+        side: usize,
+        failure: &super::load::LoadFailure,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let path = failure.request.path.as_deref().expect("failed file load");
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        let title = tf!("ui.load.cannot_open", name = name);
+        let details = format!("{}\n{:#}", path.display(), failure.error);
+        let target = failure.request.target;
+        div()
+            .id(("load-error", side))
+            .h(px(36.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px(style::INSET)
+            .text_size(style::TEXT)
+            .text_color(theme.foreground)
+            .bg(theme.danger.opacity(0.08))
+            .border_b_1()
+            .border_color(theme.danger.opacity(0.2))
+            .child(
+                Icon::new(IconName::CircleAlert)
+                    .size_4()
+                    .text_color(theme.danger),
+            )
+            .child(
+                div()
+                    .id("load-error-details")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .max_w(gpui_kit::relative(0.58))
+                            .overflow_hidden()
+                            .text_ellipsis_middle()
+                            .whitespace_nowrap()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_color(theme.muted_foreground)
+                            .child(failure.reason()),
+                    )
+                    .tooltip(move |window, cx| {
+                        style::tooltip(details.clone(), cx.theme())
+                            .max_w(px(540.))
+                            .build(window, cx)
+                    }),
+            )
+            .child(
+                style::button(("load-retry", side))
+                    .ghost()
+                    .label(t!("ui.load.retry"))
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        if let Some(failure) = ws.load_failures[side].take() {
+                            ws.start_load(failure.request, cx);
+                        }
+                    })),
+            )
+            .child(
+                style::button(("load-choose", side))
+                    .secondary()
+                    .label(t!("ui.load.choose_another"))
+                    .on_click(cx.listener(move |ws, _, _, cx| ws.spawn_trace_load(target, cx))),
+            )
+            .child(
+                style::button(("load-dismiss", side))
+                    .ghost()
+                    .size(style::CONTROL)
+                    .p_0()
+                    .icon(IconName::X)
+                    .accessibility_label(t!("ui.load.dismiss"))
+                    .tooltip(t!("ui.load.dismiss"))
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        ws.load_failures[side] = None;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    pub(super) fn render_activity_rail(
+        &self,
+        expansion: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let selection = [AppPage::Workspace, AppPage::Compare, AppPage::Settings].map(|page| {
+            style::control_progress(
+                (page as usize, "rail-selection"),
+                self.page == page,
+                window,
+                cx,
+            )
+        });
         let theme = cx.theme();
         let width = style::RAIL_WIDTH + (style::SIDEBAR_WIDTH - style::RAIL_WIDTH) * expansion;
         let item =
-            |id: &'static str, page: AppPage, icon, title: &'static str, hint: &'static str| {
+            |id: &'static str, page: AppPage, icon, title: &'static str, action: &dyn Action| {
                 let active = page == self.page;
-                let marked = page == AppPage::Compare && self.comparison.is_some();
+                let progress = selection[page as usize];
                 let icon = div()
                     .debug_selector(|| format!("{id}-icon"))
-                    .relative()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(32.))
+                    .size(style::RAIL_WIDTH - style::RAIL_ITEM_MARGIN * 2)
                     .flex_shrink_0()
-                    .child(Icon::new(icon).size(px(18.)))
-                    .when(marked, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .right(px(3.))
-                                .top(px(3.))
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(theme.table_active_border),
-                        )
+                    .text_color(
+                        theme
+                            .muted_foreground
+                            .blend(theme.sidebar_primary.opacity(progress)),
+                    )
+                    .child(Icon::new(icon).size(px(18.)));
+                // The whole row accepts clicks. Only the inset content paints pointer feedback.
+                let row = div()
+                    .id("rail-content")
+                    .flex()
+                    .items_center()
+                    .w(width - style::RAIL_ITEM_MARGIN * 2)
+                    .overflow_hidden()
+                    .rounded(theme.radius_lg)
+                    .group_hover(id, |s| s.bg(theme.accent))
+                    .group_active(id, |s| s.bg(theme.sidebar_accent))
+                    .child(icon)
+                    .when(expansion > 0., |el| {
+                        // Reveal a fixed layout so the shortcuts don't slide as the rail opens.
+                        let labels = div()
+                            .flex()
+                            .flex_shrink_0()
+                            .w(style::SIDEBAR_WIDTH - style::RAIL_WIDTH)
+                            .items_center()
+                            .justify_between()
+                            .pl_1()
+                            .pr_1p5()
+                            .gap_1()
+                            .whitespace_nowrap()
+                            .opacity(expansion)
+                            .child(
+                                div()
+                                    .debug_selector(|| format!("{id}-title"))
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .text_size(style::TEXT)
+                                    .when(active, |el| el.font_weight(FontWeight::MEDIUM))
+                                    .child(title),
+                            );
+                        let key = Kbd::binding_for_action(action, Some(WORKSPACE_CONTEXT), window);
+                        el.child(labels.when_some(key, |el, key| {
+                            el.child(
+                                div()
+                                    .debug_selector(|| format!("{id}-shortcut"))
+                                    .flex_shrink_0()
+                                    .text_size(style::DETAIL)
+                                    .text_color(theme.muted_foreground)
+                                    .child(key.appearance(false)),
+                            )
+                        }))
                     });
+                let button = Button::new(id)
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .foreground(
+                                theme
+                                    .muted_foreground
+                                    .blend(theme.foreground.opacity(progress)),
+                            )
+                            .hover_foreground(theme.foreground),
+                    )
+                    .size_full()
+                    .p_0()
+                    .aria_selected(active)
+                    .accessibility_label(title)
+                    .when(expansion == 0., |button| {
+                        button
+                            .tooltip_with_action(title, action, Some(WORKSPACE_CONTEXT))
+                            .tooltip_placement(Placement::Right)
+                    })
+                    .child(row)
+                    .on_click(cx.listener(move |ws, _, window, cx| match page {
+                        AppPage::Settings => {
+                            ws.open_settings(SettingsSection::Preferences, window, cx)
+                        }
+                        page => ws.navigate(page, window, cx),
+                    }));
                 div()
                     .group(id)
                     .relative()
                     .flex_shrink_0()
                     .w(width)
                     .h(px(40.))
-                    .child(
-                        Button::new(id)
-                            .ghost()
-                            .size_full()
-                            .p_0()
-                            .bg(gpui_kit::transparent_black())
-                            .aria_selected(active)
-                            .accessibility_label(hint)
-                            .tooltip(hint)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .w(width - style::RAIL_ITEM_MARGIN * 2)
-                                    .overflow_hidden()
-                                    .rounded(style::SURFACE_RADIUS)
-                                    .text_color(theme.muted_foreground)
-                                    .when(active, |el| el.text_color(theme.foreground))
-                                    .when(!active, |el| {
-                                        el.group_hover(id, |s| {
-                                            s.bg(theme.accent).text_color(theme.foreground)
-                                        })
-                                    })
-                                    .child(icon)
-                                    .when(expansion > 0., |el| {
-                                        el.child(
-                                            div()
-                                                .debug_selector(|| format!("{id}-title"))
-                                                .flex_shrink_0()
-                                                .ml_1()
-                                                .whitespace_nowrap()
-                                                .text_size(style::TEXT)
-                                                .opacity(expansion)
-                                                .child(title),
-                                        )
-                                    }),
-                            )
-                            .on_click(cx.listener(move |ws, _, window, cx| match page {
-                                AppPage::Settings => {
-                                    ws.open_settings(SettingsSection::Preferences, window, cx)
-                                }
-                                page => ws.navigate(page, window, cx),
-                            })),
-                    )
-                    .when(active, |el| {
+                    .child(button)
+                    .when(progress > 0., |el| {
                         el.child(
                             div()
                                 .absolute()
                                 .left(px(1.))
+                                .top(px(10.))
                                 .w(px(2.))
-                                .rounded(px(1.5))
-                                .bg(theme.table_active_border)
-                                .with_animation(
-                                    ("rail-indicator", self.page as usize),
-                                    style::enter_animation(theme),
-                                    |bar, t| bar.top(px(20. - 9. * t)).h(px(18. * t)),
-                                ),
+                                .h(px(20.))
+                                .rounded(px(1.))
+                                .bg(theme.sidebar_primary.opacity(progress)),
                         )
                     })
             };
@@ -123,9 +253,8 @@ impl Workspace {
             .flex()
             .flex_col()
             .items_center()
-            .py_1p5()
-            .gap_1()
-            .bg(theme.title_bar)
+            .py_1()
+            .bg(theme.sidebar)
             // Overlay the separator so it cannot shift the icon center by half a pixel.
             .child(
                 div()
@@ -134,21 +263,21 @@ impl Workspace {
                     .bottom_0()
                     .right_0()
                     .w(px(1.))
-                    .bg(theme.border),
+                    .bg(theme.sidebar_border),
             )
             .child(item(
                 "rail-timeline",
                 AppPage::Workspace,
                 IconName::SquareActivity,
                 t!("ui.common.timeline"),
-                t!("ui.workspace.timeline_ctrl_1"),
+                &GoWorkspace,
             ))
             .child(item(
                 "rail-compare",
                 AppPage::Compare,
                 IconName::GitCompare,
                 tr("Compare"),
-                t!("ui.workspace.compare_ctrl_2"),
+                &GoCompare,
             ))
             .child(div().flex_1())
             .child(item(
@@ -156,7 +285,7 @@ impl Workspace {
                 AppPage::Settings,
                 IconName::Settings,
                 t!("ui.common.settings"),
-                t!("ui.workspace.settings_ctrl"),
+                &GoSettings,
             ))
     }
 
@@ -341,29 +470,49 @@ impl Workspace {
         let active_load = self
             .active_load()
             .map(|(side, label)| (side, label.to_owned()));
-        let busy = self.is_busy();
-        let context_text = if let Some(msg) = self
-            .status_message
-            .clone()
-            .or_else(|| active_load.as_ref().map(|(_, label)| label.clone()))
-            // Evaluate this against the current slot so the warning goes
-            // away on a successful retry, removal or switch of source.
-            .or_else(|| {
-                match self.page {
-                    AppPage::Workspace => slot.viewer_warning(),
-                    AppPage::Compare => slot
-                        .viewer_warning()
-                        .or_else(|| self.comparison.as_ref()?.viewer_warning()),
-                    AppPage::Settings => None,
-                }
-                .map(str::to_owned)
-            }) {
-            msg
+        // The tools page already shows a single check indicator and per-download progress.
+        let tools_visible =
+            self.page == AppPage::Settings && self.settings.read(cx).showing_tools();
+        let active_tool = self.downloads.iter().find(|row| {
+            !tools_visible && matches!(row.running, Some((super::ToolAction::Manage(..), _)))
+        });
+        let checks = self.update_checks.as_ref().filter(|_| !tools_visible);
+        let busy = active_load.is_some()
+            || (compare && (self.pair.loading || self.pair.locating))
+            || active_tool.is_some()
+            || checks.is_some_and(|c| c.show_spinner);
+        let context_text = if let Some((_, label)) = &active_load {
+            label.clone()
+        } else if let Some(row) = active_tool
+            && let Some(activity) = row.activity()
+        {
+            format!("{} · {activity}", row.status.package.name)
+        } else if let Some(checks) = checks {
+            format!(
+                "{}  {} / {}",
+                t!("ui.settings.checking"),
+                checks.done,
+                checks.total
+            )
+        } else if let Some(msg) = &self.status_message {
+            msg.clone()
+        } else if let Some(warning) = match self.page {
+            AppPage::Workspace => slot.viewer_warning(),
+            AppPage::Compare => slot
+                .viewer_warning()
+                .or_else(|| self.comparison.as_ref()?.viewer_warning()),
+            AppPage::Settings => None,
+        } {
+            warning.to_owned()
         } else if compare {
             if self.pair.loading {
                 t!("ui.workspace.computing_comparison").into()
             } else if self.pair.locating {
                 t!("ui.workspace.locating_representative_slices").into()
+            } else if self.pair.pending[0].is_some() {
+                t!("ui.compare.pick_head").into()
+            } else if self.pair.pending[1].is_some() {
+                t!("ui.compare.pick_base").into()
             } else if self.pair.scope.is_some() {
                 t!("ui.workspace.shared_selection").into()
             } else if self.pair.anchors.is_none() {
@@ -373,7 +522,7 @@ impl Workspace {
             } else {
                 t!("ui.workspace.full_captures_marker_start").into()
             }
-        } else if !self.has_loaded_session {
+        } else if self.page == AppPage::Settings || !self.has_loaded_session {
             t!("ui.workspace.ready").into()
         } else {
             format!(
@@ -473,6 +622,10 @@ impl Workspace {
                     })
                     .child(
                         div()
+                            .id("workspace-status")
+                            .test_support()
+                            .role(Role::Status)
+                            .aria_label(context_text.clone())
                             .min_w_0()
                             .text_ellipsis()
                             .overflow_hidden()
@@ -490,47 +643,22 @@ impl Workspace {
                                 })),
                         )
                     })
-                    .when_some(
-                        self.downloads.iter().find(|row| {
-                            !self.pending_tp_retries.is_empty()
-                                && row.status.package.kind
-                                    == insights_tools::ToolKind::TraceProcessor
-                        }),
-                        |this, row| {
-                            use insights_tools::downloads::{Action, Scope};
-                            let package = row.status.package;
-                            let install = package.downloadable()
-                                && row.error.is_none()
-                                && row.saved_path(package.kind).is_none()
-                                && package.kind.environment_path().is_none()
-                                && row.status.instances.is_empty()
-                                && row.running.is_none();
-                            this.child(
-                                Button::new("download-trace-processor-btn")
+                    .when(
+                        !tools_visible && !self.pending_tp_retries.is_empty(),
+                        |el| {
+                            el.child(
+                                Button::new("configure-perfetto")
                                     .primary()
                                     .xsmall()
-                                    .label(if install {
-                                        t!("ui.load.download_trace_processor")
-                                    } else {
-                                        t!("ui.settings.external_tools")
-                                    })
-                                    .on_click(cx.listener(move |ws, _, window, cx| {
-                                        if install {
-                                            ws.manage_tool(
-                                                package,
-                                                super::ToolAction::Manage(
-                                                    Scope::User,
-                                                    Action::Install,
-                                                ),
-                                                cx,
-                                            );
-                                        } else {
-                                            ws.open_settings(
-                                                super::SettingsSection::Tool(package.kind),
-                                                window,
-                                                cx,
-                                            );
-                                        }
+                                    .label(t!("ui.load.configure_perfetto"))
+                                    .on_click(cx.listener(|ws, _, window, cx| {
+                                        ws.open_settings(
+                                            SettingsSection::Tool(
+                                                insights_tools::ToolKind::TraceProcessor,
+                                            ),
+                                            window,
+                                            cx,
+                                        );
                                     })),
                             )
                         },
@@ -553,42 +681,53 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .font_family(theme.mono_font_family.clone())
-                            .whitespace_nowrap()
-                            .child(if compare && let Some(head) = &self.comparison {
-                                tf!(
-                                    "ui.workspace.base_f_head_f",
-                                    p0 = slot.session.frames.len(),
-                                    p1 = format_duration(duration_ns, time_unit),
-                                    p2 = head.session.frames.len(),
-                                    p3 = format_duration(
-                                        head.session.end_ns.saturating_sub(head.session.start_ns)
-                                            as f64,
-                                        time_unit
-                                    )
-                                )
-                            } else if let Some((events, samples)) = slot.jfr_counts() {
-                                let counters: usize =
-                                    slot.session.counters.iter().map(|c| c.samples.len()).sum();
-                                tf!(
-                                    "ui.sources.totals",
-                                    spans = format_count(events as u64),
-                                    samples = format_count(samples as u64),
-                                    counters = format_count(counters as u64)
-                                )
-                            } else if self.has_loaded_session {
-                                tf!(
-                                    "ui.workspace.slices_tracks_frames",
-                                    p0 = format_count(slot.session.total_slice_count() as u64),
-                                    p1 = slot.session.tracks.len(),
-                                    p2 = slot.session.frames.len(),
-                                    fps_text = fps_text
-                                )
-                            } else {
-                                t!("ui.workspace.ctrl_shift_p_commands").to_owned()
-                            }),
+                    .when(
+                        self.page != AppPage::Settings && self.has_loaded_session,
+                        |row| {
+                            row.child(
+                                div()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .whitespace_nowrap()
+                                    .child(if compare && let Some(head) = &self.comparison {
+                                        tf!(
+                                            "ui.workspace.base_f_head_f",
+                                            p0 = slot.session.frames.len(),
+                                            p1 = format_duration(duration_ns, time_unit),
+                                            p2 = head.session.frames.len(),
+                                            p3 = format_duration(
+                                                head.session
+                                                    .end_ns
+                                                    .saturating_sub(head.session.start_ns)
+                                                    as f64,
+                                                time_unit
+                                            )
+                                        )
+                                    } else if let Some((events, samples)) = slot.jfr_counts() {
+                                        let counters: usize = slot
+                                            .session
+                                            .counters
+                                            .iter()
+                                            .map(|c| c.samples.len())
+                                            .sum();
+                                        tf!(
+                                            "ui.sources.totals",
+                                            spans = format_count(events as u64),
+                                            samples = format_count(samples as u64),
+                                            counters = format_count(counters as u64)
+                                        )
+                                    } else {
+                                        tf!(
+                                            "ui.workspace.slices_tracks_frames",
+                                            p0 = format_count(
+                                                slot.session.total_slice_count() as u64
+                                            ),
+                                            p1 = slot.session.tracks.len(),
+                                            p2 = slot.session.frames.len(),
+                                            fps_text = fps_text
+                                        )
+                                    }),
+                            )
+                        },
                     )
                     .child(
                         Popover::new("shortcuts-popover")
@@ -651,7 +790,7 @@ impl Workspace {
                                         .debug_selector(|| "shortcuts-help".into())
                                         .p_2()
                                         .child(content),
-                                    px(10.),
+                                    px(4.),
                                     t,
                                 )
                             }),

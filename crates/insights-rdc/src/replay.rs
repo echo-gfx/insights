@@ -305,7 +305,7 @@ fn run_backend(
     options: &ReplayOptions,
 ) -> Result<ReplayCapture> {
     let canonical = insights_tools::canonical_path(path)?;
-    let temp_dir = tempfile::tempdir()?;
+    let temp_dir = insights_tools::cache::staging_dir("rdc", Some("INSIGHTS_RDC_CACHE_DIR"))?;
     let out_path = temp_dir.path().join("replay.json");
     let stderr_path = temp_dir.path().join("stderr.log");
     let request = json!({

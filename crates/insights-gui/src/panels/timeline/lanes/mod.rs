@@ -10,7 +10,7 @@ mod plan;
 
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::theme::ActiveTheme;
-use gpui_kit::{Context, Hsla, IntoElement, div, prelude::*, px};
+use gpui_kit::{Context, Hsla, IntoElement, TestSupportExt, div, prelude::*, px};
 use insights_model::{TraceSession, TrackId};
 use insights_query::{DrawPrimitive, comparison::Instance};
 
@@ -223,6 +223,7 @@ impl TimelinePanel {
             .child(
                 div()
                     .id("timeline-scroll")
+                    .test_support()
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.track_scroll)

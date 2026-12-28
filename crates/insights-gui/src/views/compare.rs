@@ -4,18 +4,18 @@ use crate::{
     panels::inspector::{annotations_section, instance_section},
     session::{format_count, format_duration},
     style::{self, panel_label},
-    workspace::{TimelineTarget, Workspace},
+    workspace::{TimelineTarget, Workspace, session_name, slot_path},
 };
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Disableable, Sizable,
-    button::{Button, ButtonVariants},
+    Disableable, Icon,
+    button::ButtonVariants,
+    menu::{DropdownMenu, PopupMenuItem},
     scroll::ScrollableElement,
     theme::ActiveTheme,
 };
 use gpui_kit::{
-    App, Context, FocusHandle, Focusable, IntoElement, Render, WeakEntity, Window, div, prelude::*,
-    px,
+    Anchor, App, Context, FocusHandle, Focusable, IntoElement, Render, Role, TestSupportExt,
+    WeakEntity, Window, assets::IconName, div, prelude::*, px,
 };
 use insights_i18n::{t, tr};
 use insights_model::SourceFormat;
@@ -69,44 +69,54 @@ impl Render for ComparePage {
             } else {
                 ws.comparison.is_some()
             };
+            let title = [t!("ui.common.base"), t!("ui.common.head")][side];
             let name = if loaded {
-                slot.label()
+                session_name(slot, ready.then(|| ws.slot(Some(1 - side))))
             } else {
                 t!("ui.common.open_trace").into()
             };
-            let title = [t!("ui.common.base"), t!("ui.common.head")][side];
-            div()
-                .id(("open-slot", side))
-                .flex()
-                .gap_1p5()
-                .items_center()
-                .min_w_0()
-                .max_w(px(if compact { 116. } else { 242. }))
-                .flex_shrink_0()
-                .cursor_pointer()
-                .px_1p5()
-                .py_1()
-                .rounded(theme.radius)
-                .hover(|s| s.bg(theme.accent))
-                .child(
-                    div()
-                        .text_color(if side == 0 {
-                            theme.muted_foreground
-                        } else {
-                            theme.primary
-                        })
-                        .child(title),
-                )
-                .when(width >= 570. || !ready, |el| {
+            let hint = if loaded {
+                slot_path(slot)
+            } else {
+                name.clone()
+            };
+            // Only the two recording buttons can shrink. Leave enough room
+            // for a recognizable name even when one path is much longer.
+            let show_side = !ready || width >= 480.;
+            style::button(("open-slot", side))
+                .ghost()
+                .flex_initial()
+                .min_w(px(if show_side { 80. } else { 48. }))
+                .px_1()
+                .accessibility_label(format!("{title} · {name}"))
+                .tooltip(hint)
+                .when(show_side, |el| {
                     el.child(
                         div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(name),
+                            .flex_shrink_0()
+                            .text_size(style::TEXT)
+                            .text_color(if side == 0 {
+                                theme.muted_foreground
+                            } else {
+                                theme.primary
+                            })
+                            .child(title),
                     )
                 })
+                .child(
+                    div()
+                        .id(("compare-filename", side))
+                        .test_support()
+                        .role(Role::Label)
+                        .aria_label(name.clone())
+                        .text_size(style::TEXT)
+                        .max_w(px(228.))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis_middle()
+                        .whitespace_nowrap()
+                        .child(name),
+                )
                 .on_click(move |_, window, cx| {
                     let _ = workspace.update(cx, |ws, cx| {
                         if side == 0 {
@@ -133,39 +143,102 @@ impl Render for ComparePage {
                         .text_color(theme.muted_foreground)
                         .child(t!("ui.compare.choose_two_traces_to_compare_markers")),
                 )
-                .child(div().flex().gap_3().child(open(0)).child(open(1)))
+                .child(
+                    div()
+                        .flex()
+                        .max_w_full()
+                        .gap_3()
+                        .child(open(0))
+                        .child(open(1)),
+                )
                 .into_any_element();
         }
-        let control = |id: &'static str,
-                       label: &'static str,
-                       tip: &'static str,
-                       enabled: bool,
-                       action: fn(&mut Workspace, &mut Context<Workspace>)| {
-            let workspace = self.workspace.clone();
-            Button::new(id)
-                .rounded(style::BUTTON_RADIUS)
-                .ghost()
-                .xsmall()
-                .label(label)
-                .tooltip(tip)
-                .disabled(!enabled)
-                .on_click(move |_, _, cx| {
-                    let _ = workspace.update(cx, action);
-                })
-        };
-        let reference = if pair.locating {
-            t!("ui.compare.locating")
+        let swap = self.workspace.clone();
+        let link = self.workspace.clone();
+        let scope = self.workspace.clone();
+        let alignment = self.workspace.clone();
+        let (label, hint) = if pair.pending[0].is_some() {
+            (t!("ui.compare.align_partial"), t!("ui.compare.pick_head"))
+        } else if pair.pending[1].is_some() {
+            (t!("ui.compare.align_partial"), t!("ui.compare.pick_base"))
+        } else if pair.locating {
+            (t!("ui.compare.locating"), t!("ui.compare.locating"))
         } else if pair.locked {
-            t!("ui.compare.manual_locked")
+            (
+                t!("ui.compare.align_manual"),
+                t!("ui.compare.manual_locked"),
+            )
         } else if pair.anchors.is_some() {
-            t!("ui.compare.marker_start")
+            (t!("ui.compare.align_auto"), t!("ui.compare.marker_start"))
         } else {
-            t!("ui.compare.independent")
+            (
+                t!("ui.compare.independent"),
+                t!("ui.compare.return_to_alignment_by"),
+            )
         };
         let show_pin = pair.locked && !pair.locating && pair.pending == [None; 2];
+        let pending = pair.pending;
+        let has_slice = pair.instances.each_ref().map(Option::is_some);
+        let can_align_frames = [ws.slot(Some(0)), ws.slot(Some(1))]
+            .iter()
+            .all(|slot| slot.session.frames.len() > slot.session.metadata.warmup_frames);
+        let alignment_menu = style::button("alignment")
+            .ghost()
+            .px_1p5()
+            .label(label)
+            .tooltip(hint)
+            .accessibility_label(format!("{label} · {hint}"))
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                for (side, (label, description)) in [
+                    (
+                        t!("ui.compare.set_base"),
+                        t!("ui.compare.use_the_selected_base_slice_start_as"),
+                    ),
+                    (
+                        t!("ui.compare.set_head"),
+                        t!("ui.compare.use_the_selected_head_slice_start_as"),
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let ws = alignment.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .accessibility_label(description)
+                            .checked(pending[side].is_some())
+                            .disabled(!has_slice[side] && pending[side].is_none())
+                            .on_click(move |_, _, cx| {
+                                let _ = ws.update(cx, |ws, cx| ws.toggle_anchor(side, cx));
+                            }),
+                    );
+                }
+                let slowest = alignment.clone();
+                let auto = alignment.clone();
+                menu.separator()
+                    .item(
+                        PopupMenuItem::new(t!("ui.compare.align_slowest"))
+                            .accessibility_label(t!(
+                                "ui.compare.align_each_capture_at_the_start_of"
+                            ))
+                            .disabled(!can_align_frames)
+                            .on_click(move |_, _, cx| {
+                                let _ = slowest.update(cx, |ws, cx| ws.align_slowest_frame(cx));
+                            }),
+                    )
+                    .item(PopupMenuItem::new(t!("ui.compare.restore_auto")).on_click(
+                        move |_, _, cx| {
+                            let _ = auto.update(cx, |ws, cx| ws.reset_alignment(cx));
+                        },
+                    ))
+            });
         let toolbar = div()
             .id("compare-controls")
-            .h(px(30.))
+            // In a short split, give the timelines the spare padding around controls.
+            .h(gpui_kit::relative(0.10))
+            .min_h(style::CONTROL)
+            .max_h(px(30.))
             .px_1p5()
             .flex_shrink_0()
             .flex()
@@ -176,92 +249,72 @@ impl Render for ComparePage {
             .border_b_1()
             .border_color(theme.border)
             .child(open(0))
-            .child(control(
-                "swap",
-                "⇄",
-                t!("ui.common.swap_base_and_head"),
-                true,
-                Workspace::swap_comparison,
-            ))
+            .child(
+                style::button("swap")
+                    .ghost()
+                    .size(style::CONTROL)
+                    .p_0()
+                    .icon(IconName::ArrowRightLeft)
+                    .accessibility_label(t!("ui.common.swap_base_and_head"))
+                    .tooltip(t!("ui.common.swap_base_and_head"))
+                    .on_click(move |_, _, cx| {
+                        let _ = swap.update(cx, |ws, cx| ws.swap_comparison(cx));
+                    }),
+            )
             .child(open(1))
-            .child(div().flex_1())
+            .child(div().flex_1().min_w_0())
+            .child(
+                style::button("toggle-link")
+                    .ghost()
+                    .px_1p5()
+                    .toggled(pair.linked)
+                    .when(pair.linked, |b| {
+                        b.text_color(theme.primary).bg(theme.primary.opacity(0.13))
+                    })
+                    .label(if pair.linked {
+                        t!("ui.compare.linked")
+                    } else {
+                        t!("ui.compare.link")
+                    })
+                    .tooltip(t!("ui.compare.link_pan_zoom_cursor_and"))
+                    .disabled(pair.anchors.is_none())
+                    .on_click(move |_, _, cx| {
+                        let _ = link.update(cx, |ws, cx| ws.toggle_link(cx));
+                    }),
+            )
             .when(show_pin, |el| {
                 let workspace = self.workspace.clone();
                 el.child(
-                    Button::new("pair-reference")
-                        .xsmall()
+                    style::button("pair-reference")
                         .ghost()
-                        .compact()
+                        .size(style::CONTROL)
+                        .p_0()
                         .icon(IconName::Pin)
-                        .when(!compact, |b| b.label(reference))
+                        .accessibility_label(t!("ui.sources.show_reference"))
                         .tooltip(t!("ui.sources.show_reference"))
                         .on_click(move |_, _, cx| {
                             let _ = workspace.update(cx, |ws, cx| ws.show_pair_reference(cx));
                         }),
                 )
             })
-            .when(!compact && !show_pin, |el| {
-                el.child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .mr_1()
-                        .whitespace_nowrap()
-                        .child(reference),
-                )
-            })
-            .child(control(
-                "toggle-link",
-                if pair.linked {
-                    t!("ui.compare.linked")
-                } else {
-                    t!("ui.compare.link")
-                },
-                t!("ui.compare.link_pan_zoom_cursor_and"),
-                pair.anchors.is_some(),
-                Workspace::toggle_link,
-            ))
-            .child(control(
-                "anchor-base",
-                if pair.pending[0].is_some() {
-                    t!("ui.compare.base_checked")
-                } else {
-                    t!("ui.compare.set_base")
-                },
-                t!("ui.compare.use_the_selected_base_slice_start_as"),
-                pair.instances[0].is_some(),
-                |ws, cx| ws.set_anchor(0, cx),
-            ))
-            .child(control(
-                "anchor-head",
-                if pair.pending[1].is_some() {
-                    t!("ui.compare.head_checked")
-                } else {
-                    t!("ui.compare.set_head")
-                },
-                t!("ui.compare.use_the_selected_head_slice_start_as"),
-                pair.instances[1].is_some(),
-                |ws, cx| ws.set_anchor(1, cx),
-            ))
-            .child(control(
-                "auto-align",
-                t!("ui.common.auto"),
-                t!("ui.compare.return_to_alignment_by"),
-                true,
-                Workspace::reset_alignment,
-            ))
-            .child(control(
-                "scope",
-                if pair.scope.is_some() {
-                    t!("ui.compare.full_captures")
-                } else if compact {
-                    t!("ui.compare.use_range")
-                } else {
-                    t!("ui.compare.compare_selection")
-                },
-                t!("ui.compare.shift_drag_to_measure_then_compare"),
-                pair.anchors.is_some() || pair.scope.is_some(),
-                Workspace::compare_selection,
-            ));
+            .child(alignment_menu)
+            .child(
+                style::button("scope")
+                    .ghost()
+                    .px_1p5()
+                    .label(if pair.scope.is_some() {
+                        t!("ui.compare.full_captures")
+                    } else if compact {
+                        t!("ui.compare.use_range")
+                    } else {
+                        t!("ui.compare.compare_selection")
+                    })
+                    .tooltip(t!("ui.compare.shift_drag_to_measure_then_compare"))
+                    .disabled(pair.anchors.is_none() && pair.scope.is_none())
+                    .on_click(move |_, _, cx| {
+                        let _ = scope.update(cx, |ws, cx| ws.compare_selection(cx));
+                    }),
+            );
         content = content.child(toolbar);
         for (i, timeline) in pair.timelines.iter().enumerate() {
             content = content.child(
@@ -315,24 +368,7 @@ impl Render for CompareInspector {
                 .children(values.map(|s| style::value_cell(theme, s)))
         };
         if let Some(head) = &ws.comparison {
-            let align = self.workspace.clone();
-            let slowest = style::button("align-worst-frame")
-                .secondary()
-                .label(t!("ui.compare.align_slowest"))
-                .disabled(head.session.frames.is_empty() || ws.base.session.frames.is_empty())
-                .tooltip(t!("ui.compare.align_each_capture_at_the_start_of"))
-                .on_click(move |_, _, cx| {
-                    let _ = align.update(cx, |ws, cx| ws.align_slowest_frame(cx));
-                });
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(panel_label(theme, t!("ui.common.comparison")))
-                    .child(slowest)
-                    .mb_1(),
-            );
+            body = body.child(panel_label(theme, t!("ui.common.comparison")).mb_1());
             for note in &pair.warnings {
                 body = body.child(
                     div()
@@ -403,13 +439,28 @@ impl Render for CompareInspector {
                 items = items
                     .child(
                         div()
+                            .id(("capture-name", i))
                             .pt_2()
                             .text_color(theme.muted_foreground)
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis_middle()
                             .child(format!(
                                 "{}  ·  {}",
                                 [t!("ui.common.base"), t!("ui.common.head")][i],
-                                slot.label()
-                            )),
+                                session_name(
+                                    slot,
+                                    ws.comparison.as_ref().map(|_| ws.slot(Some(1 - i)))
+                                )
+                            ))
+                            .tooltip({
+                                let full = slot_path(slot);
+                                move |window, cx| {
+                                    style::tooltip(full.clone(), cx.theme())
+                                        .max_w(px(450.))
+                                        .build(window, cx)
+                                }
+                            }),
                     )
                     .when_some(
                         pair.instances[i].as_ref().filter(|s| s.sample && i != side),
@@ -512,20 +563,27 @@ impl Render for CompareInspector {
             .child(line(t!("ui.common.calls"), calls))
             .child(
                 div()
+                    .id("instance-info")
                     .pt_3()
                     .pb_1()
-                    .child(panel_label(theme, t!("ui.compare.instances"))),
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(panel_label(theme, t!("ui.compare.instances")))
+                    .child(
+                        Icon::new(IconName::Info)
+                            .size_3()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .tooltip(move |window, cx| {
+                        style::tooltip(note, cx.theme())
+                            .max_w(px(300.))
+                            .build(window, cx)
+                    }),
             )
             .child(line(t!("common.duration"), durations))
             .child(line(t!("common.frame"), frame_ids))
-            .child(line(t!("ui.compare.offset"), offsets))
-            .child(
-                div()
-                    .mt_2()
-                    .text_size(style::DETAIL)
-                    .text_color(theme.muted_foreground)
-                    .child(note),
-            );
+            .child(line(t!("ui.compare.offset"), offsets));
         body.when_some(event, |el, details| el.child(details))
             .child(evidence())
             .into_any_element()

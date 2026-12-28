@@ -1,15 +1,16 @@
 //! Shared metrics and primitives for the workbench chrome and property lists.
 //! Data marks, ruler ticks and hit targets in the timeline have their own scale.
 use gpui_kit::assets::IconName;
+use gpui_kit::base::{Transition, TransitionId, transition};
 use gpui_kit::component::{
-    Icon, Sizable,
+    ActiveTheme, Icon, Sizable,
     button::{Button, ButtonVariants},
     theme::Theme,
     tooltip::Tooltip,
 };
 use gpui_kit::{
-    AnimationExt, AnyElement, Div, ElementId, FontWeight, Hsla, Pixels, SharedString, div,
-    prelude::*, px,
+    AnimationExt, AnyElement, App, Div, ElementId, FontWeight, Hsla, Pixels, RenderOnce,
+    SharedString, Window, div, prelude::*, px, radians,
 };
 
 pub(crate) const TEXT: Pixels = px(12.);
@@ -19,18 +20,64 @@ pub(crate) const SEARCH: Pixels = px(28.);
 pub(crate) const TITLE_HEIGHT: Pixels = px(36.);
 pub(crate) const TITLE_BUTTON: Pixels = px(26.);
 pub(crate) const RAIL_WIDTH: Pixels = px(44.);
-pub(crate) const SIDEBAR_WIDTH: Pixels = px(144.);
-/// Horizontal margin between a rail item's edge and its highlight row.
-pub(crate) const RAIL_ITEM_MARGIN: Pixels = px(6.);
+pub(crate) const SIDEBAR_WIDTH: Pixels = px(160.);
+/// Horizontal inset for the rail icon and title.
+pub(crate) const RAIL_ITEM_MARGIN: Pixels = px(5.);
 pub(crate) const BUTTON_RADIUS: Pixels = px(5.);
 pub(crate) const SURFACE_RADIUS: Pixels = px(8.);
 pub(crate) const ROW: Pixels = px(28.);
 pub(crate) const GROUP_GAP: Pixels = px(12.);
 pub(crate) const INSET: Pixels = px(12.);
 
+/// Sample the current state when a control changes direction mid-transition.
+pub(crate) fn control_progress(
+    id: impl Into<TransitionId>,
+    active: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let motion = &cx.theme().motion;
+    transition(
+        id,
+        if active { 1_f32 } else { 0. },
+        Transition::new(motion.duration_fast).easing(motion.easing_move.clone()),
+        window,
+        cx,
+    )
+}
+
+#[derive(IntoElement)]
+pub(crate) struct DisclosureIcon {
+    id: TransitionId,
+    expanded: bool,
+}
+
+impl DisclosureIcon {
+    pub(crate) fn new(id: impl Into<TransitionId>, expanded: bool) -> Self {
+        Self {
+            id: id.into(),
+            expanded,
+        }
+    }
+}
+
+impl RenderOnce for DisclosureIcon {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let progress = control_progress(self.id, self.expanded, window, cx);
+        disclosure_icon(progress, cx.theme().muted_foreground)
+    }
+}
+
+pub(crate) fn disclosure_icon(progress: f32, color: Hsla) -> Icon {
+    Icon::new(IconName::ChevronRight)
+        .size_3()
+        .rotate(radians(std::f32::consts::FRAC_PI_2 * progress))
+        .text_color(color)
+}
+
 pub(crate) fn enter_animation(theme: &Theme) -> gpui_kit::Animation {
     let easing = theme.motion.easing_enter.clone();
-    gpui_kit::Animation::new(theme.motion.duration_normal).with_easing(move |t| easing.sample(t))
+    gpui_kit::Animation::new(theme.motion.duration_fast).with_easing(move |t| easing.sample(t))
 }
 
 pub(crate) fn popup<E: IntoElement + Styled + 'static>(

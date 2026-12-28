@@ -865,21 +865,27 @@ impl Render for TimelinePanel {
                     div()
                         .absolute()
                         .left(px(x))
-                        .top(px(if has_frames {
-                            frame_strip::COMPACT_HEIGHT
-                        } else {
-                            0.
-                        }))
+                        .top_0()
                         .bottom_0()
                         .w(px(1.))
-                        .bg(theme.warning.opacity(0.85))
+                        .flex()
+                        .flex_col()
+                        .when(has_frames, |guide| {
+                            guide.child(frame_strip::strip_container(self.compact))
+                        })
                         .child(
                             div()
-                                .absolute()
-                                .left(px(-3.))
-                                .w(px(7.))
-                                .h(px(4.))
-                                .bg(theme.warning),
+                                .relative()
+                                .flex_1()
+                                .bg(theme.warning.opacity(0.85))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(-3.))
+                                        .w(px(7.))
+                                        .h(px(4.))
+                                        .bg(theme.warning),
+                                ),
                         ),
                 )
             })

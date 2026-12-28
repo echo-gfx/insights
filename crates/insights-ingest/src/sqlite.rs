@@ -220,7 +220,8 @@ fn read_pix_via_isolated_worker(
         return pix_payload_to_session(payload);
     }
 
-    let temp_dir = tempfile::tempdir().context("create temp dir for isolated PIX worker")?;
+    let temp_dir = cache::staging_dir("pix-timing", Some("INSIGHTS_PIX_CACHE_DIR"))
+        .context("create temp dir for isolated PIX worker")?;
     let out_json = temp_dir.path().join("pix_timing.json");
     let mut cmd = Command::new(worker_exe);
     cmd.arg(INTERNAL_PIX_WORKER_ARG)

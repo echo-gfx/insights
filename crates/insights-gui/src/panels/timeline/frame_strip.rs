@@ -22,7 +22,18 @@ use super::{FrameStripDrag, TimelinePanel};
 
 /// Frame overview strip height at the top of the timeline.
 const FRAME_STRIP_HEIGHT: f32 = 46.0;
-pub(super) const COMPACT_HEIGHT: f32 = 28.;
+/// Use the same height for the reference guide's top inset.
+pub(super) fn strip_container(compact: bool) -> gpui_kit::Div {
+    div()
+        .h(px(FRAME_STRIP_HEIGHT))
+        .flex_shrink_0()
+        .when(compact, |strip| {
+            strip
+                .h(gpui_kit::relative(0.22))
+                .min_h(crate::style::CONTROL)
+                .max_h(px(28.))
+        })
+}
 
 pub(super) struct FrameCache {
     budget: u64,
@@ -207,15 +218,9 @@ impl TimelinePanel {
                     .child(fps_label),
             );
 
-        div()
+        strip_container(compact)
             .flex()
             .items_center()
-            .h(px(if compact {
-                COMPACT_HEIGHT
-            } else {
-                FRAME_STRIP_HEIGHT
-            }))
-            .flex_shrink_0()
             .bg(strip_bg)
             .border_b_1()
             .border_color(theme.border)
@@ -448,7 +453,7 @@ impl TimelinePanel {
                                 let top = view_bounds.origin.y;
                                 let width = f32::from(view_bounds.size.width).max(1.0);
                                 let height = f32::from(view_bounds.size.height).max(1.0);
-                                let pad_y = 4.0_f32;
+                                let pad_y = if compact { 2. } else { 4. };
                                 let usable_h = (height - pad_y * 2.0).max(4.0);
 
                                 for (x0, x1, h_ratio, color) in bars.iter() {
@@ -693,6 +698,7 @@ impl TimelinePanel {
                             Button::new("timeline-toggle-collapse-all")
                                 .ghost()
                                 .compact()
+                                .when(compact, |b| b.small())
                                 .icon(IconName::Layers)
                                 .tooltip(if any_expanded {
                                     t!("ui.timeline.collapse_all_nested_depths")
@@ -708,6 +714,7 @@ impl TimelinePanel {
                         Button::new("timeline-zoom-out")
                             .ghost()
                             .compact()
+                            .when(compact, |b| b.small())
                             .icon(IconName::ZoomOut)
                             .tooltip(t!("ui.timeline.zoom_out_s_ctrl"))
                             .on_click(cx.listener(|this, _, _, cx| this.zoom(1.4, cx))),
@@ -716,6 +723,7 @@ impl TimelinePanel {
                         Button::new("timeline-zoom-in")
                             .ghost()
                             .compact()
+                            .when(compact, |b| b.small())
                             .icon(IconName::ZoomIn)
                             .tooltip(t!("ui.timeline.zoom_in_w_ctrl"))
                             .on_click(cx.listener(|this, _, _, cx| this.zoom(0.7, cx))),
@@ -724,6 +732,7 @@ impl TimelinePanel {
                         Button::new("timeline-zoom-reset")
                             .ghost()
                             .compact()
+                            .when(compact, |b| b.small())
                             .icon(IconName::Maximize2)
                             .tooltip(t!("ui.timeline.fit_full_range_f_ctrl_0"))
                             .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),

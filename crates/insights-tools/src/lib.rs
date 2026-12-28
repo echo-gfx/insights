@@ -4,6 +4,7 @@ pub mod cache;
 pub mod downloads;
 pub mod paths;
 pub mod process;
+pub mod storage;
 pub mod trace_processor;
 
 use std::env;
