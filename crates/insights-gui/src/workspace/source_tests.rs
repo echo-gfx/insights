@@ -1184,6 +1184,37 @@ fn measuring_through_a_blank_margin_preserves_coverage_on_the_other_timeline(
 }
 
 #[gpui_kit::test]
+fn retrying_a_missing_file_restores_its_sources_and_offsets(cx: &mut TestAppContext) {
+    let (ws, mut cx) = mount(cx, false);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("frame.json");
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.load_primary(
+                path.clone(),
+                vec![related("runtime.jfr.json", Some(-8))],
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    ws.read_with(&cx, |ws, _| {
+        assert_eq!(ws.primary_slot().label(), "secret-base.pftrace");
+        assert!(!ws.has_sources());
+    });
+    std::fs::copy(fixture("base.json"), path).unwrap();
+    cx.update(|window, cx| window.click(("load-retry", 0usize), cx));
+    cx.run_until_parked();
+    ws.read_with(&cx, |ws, _| {
+        assert_eq!(ws.primary_slot().label(), "frame.json");
+        let added = ws.source_views().nth(1).unwrap();
+        assert_eq!(added.slot.label(), "runtime.jfr.json");
+        assert_eq!(added.mapping.to_axis(0), -8);
+        assert!(ws.load_failures[0].is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn retry_keeps_the_dependent_sources_of_the_correct_primary(cx: &mut TestAppContext) {
     let (ws, mut cx) = mount(cx, false);
     cx.update(|_, cx| {

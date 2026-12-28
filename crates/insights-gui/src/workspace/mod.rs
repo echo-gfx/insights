@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use crate::actions::*;
 use crate::panels::WorkbenchPanels;
-use crate::session::LoadedSession;
+use crate::session::{LoadedSession, format_file_size};
 use crate::theme::{ThemePreference, UserPreferences, save_preferences};
 use crate::views::{ComparePage, SettingsPage, SettingsSection};
 use gpui_kit::base::{Transition, transition};
@@ -49,7 +49,7 @@ pub(crate) use search::SearchMatches;
 pub(crate) use session_menu::{session_name, slot_path};
 pub(crate) use source_stack::SourceStack;
 pub(crate) use sources::{SourceId, TimelineTarget};
-pub(crate) use tools::{ToolAction, ToolRow};
+pub(crate) use tools::{PathSource, ToolAction, ToolComponent, ToolRow};
 
 /// Loads the initial sessions (or empty Welcome state when `source` is `None`)
 /// and creates the workspace entity with its panels and views.
@@ -172,6 +172,7 @@ pub(crate) struct Workspace {
     commands_open: bool,
     load_generation: [u64; load::LOAD_COUNT],
     active_loads: [Option<ActiveLoad>; load::LOAD_COUNT],
+    load_failures: [Option<load::LoadFailure>; 2],
     focus_generation: u64,
     search_generation: u64,
     #[cfg(feature = "ui-perf")]
@@ -208,6 +209,7 @@ pub(crate) struct Workspace {
     pub(crate) status_message: Option<String>,
     pending_tp_retries: Vec<load::LoadRequest>,
     pub(crate) downloads: Vec<ToolRow>,
+    pub(crate) update_checks: Option<tools::UpdateChecks>,
     pub(crate) cache_stats: insights_tools::cache::CacheStats,
     compare: Entity<ComparePage>,
     settings: Entity<SettingsPage>,
@@ -277,6 +279,7 @@ impl Workspace {
             comparison,
             pair,
             sources: Default::default(),
+            downloads: ToolRow::scan(&bridge_tools),
             bridge_tools,
             evidence: Default::default(),
             compare_inspector: cx.new(|cx| CompareInspector::new(workspace.clone(), cx)),
@@ -287,6 +290,7 @@ impl Workspace {
             command: cx.new(|cx| CommandState::new(window, cx)),
             load_generation: [0; load::LOAD_COUNT],
             active_loads: Default::default(),
+            load_failures: Default::default(),
             focus_generation: 0,
             search_generation: 0,
             #[cfg(feature = "ui-perf")]
@@ -308,7 +312,7 @@ impl Workspace {
             _subscriptions: vec![search_sub, appearance_sub],
             status_message: None,
             pending_tp_retries: Vec::new(),
-            downloads: ToolRow::scan(),
+            update_checks: None,
             cache_stats: insights_tools::cache::decode_cache_stats(),
             compare: cx.new(|cx| ComparePage::new(workspace.clone(), window, cx)),
             settings: cx.new(|cx| SettingsPage::new(workspace, cx)),
@@ -693,8 +697,7 @@ impl Workspace {
                 self.cache_stats = insights_tools::cache::decode_cache_stats();
                 self.status_message = Some(tf!(
                     "ui.settings.cleared_decode_cache",
-                    files = cleared.files,
-                    mb = format!("{:.2}", cleared.bytes as f64 / (1024.0 * 1024.0))
+                    size = format_file_size(cleared.bytes)
                 ));
             }
             Err(err) => {
@@ -820,6 +823,16 @@ impl Render for Workspace {
                 this.run_command(*action, window, cx)
             }))
             .child(self.render_toolbar(window, cx))
+            .children(
+                self.load_failures
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(side, failure)| {
+                        failure
+                            .as_ref()
+                            .map(|failure| self.load_error_bar(side, failure, cx))
+                    }),
+            )
             .child(
                 div()
                     .flex_1()

@@ -24,6 +24,103 @@ use crate::views::SettingsSection;
 use super::{AppPage, Workspace};
 
 impl Workspace {
+    pub(super) fn load_error_bar(
+        &self,
+        side: usize,
+        failure: &super::load::LoadFailure,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let path = failure.request.path.as_deref().expect("failed file load");
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        let title = tf!("ui.load.cannot_open", name = name);
+        let details = format!("{}\n{:#}", path.display(), failure.error);
+        let target = failure.request.target;
+        div()
+            .id(("load-error", side))
+            .h(px(36.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px(style::INSET)
+            .text_size(style::TEXT)
+            .text_color(theme.foreground)
+            .bg(theme.danger.opacity(0.08))
+            .border_b_1()
+            .border_color(theme.danger.opacity(0.2))
+            .child(
+                Icon::new(IconName::CircleAlert)
+                    .size_4()
+                    .text_color(theme.danger),
+            )
+            .child(
+                div()
+                    .id("load-error-details")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .max_w(gpui_kit::relative(0.58))
+                            .overflow_hidden()
+                            .text_ellipsis_middle()
+                            .whitespace_nowrap()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_color(theme.muted_foreground)
+                            .child(failure.reason()),
+                    )
+                    .tooltip(move |window, cx| {
+                        style::tooltip(details.clone(), cx.theme())
+                            .max_w(px(540.))
+                            .build(window, cx)
+                    }),
+            )
+            .child(
+                style::button(("load-retry", side))
+                    .ghost()
+                    .label(t!("ui.load.retry"))
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        if let Some(failure) = ws.load_failures[side].take() {
+                            ws.start_load(failure.request, cx);
+                        }
+                    })),
+            )
+            .child(
+                style::button(("load-choose", side))
+                    .secondary()
+                    .label(t!("ui.load.choose_another"))
+                    .on_click(cx.listener(move |ws, _, _, cx| ws.spawn_trace_load(target, cx))),
+            )
+            .child(
+                style::button(("load-dismiss", side))
+                    .ghost()
+                    .size(style::CONTROL)
+                    .p_0()
+                    .icon(IconName::X)
+                    .accessibility_label(t!("ui.load.dismiss"))
+                    .tooltip(t!("ui.load.dismiss"))
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        ws.load_failures[side] = None;
+                        cx.notify();
+                    })),
+            )
+    }
+
     pub(super) fn render_activity_rail(
         &self,
         expansion: f32,
@@ -373,24 +470,40 @@ impl Workspace {
         let active_load = self
             .active_load()
             .map(|(side, label)| (side, label.to_owned()));
-        let busy = self.is_busy();
-        let context_text = if let Some(msg) = self
-            .status_message
-            .clone()
-            .or_else(|| active_load.as_ref().map(|(_, label)| label.clone()))
-            // Evaluate this against the current slot so the warning goes
-            // away on a successful retry, removal or switch of source.
-            .or_else(|| {
-                match self.page {
-                    AppPage::Workspace => slot.viewer_warning(),
-                    AppPage::Compare => slot
-                        .viewer_warning()
-                        .or_else(|| self.comparison.as_ref()?.viewer_warning()),
-                    AppPage::Settings => None,
-                }
-                .map(str::to_owned)
-            }) {
-            msg
+        // The tools page already shows a single check indicator and per-download progress.
+        let tools_visible =
+            self.page == AppPage::Settings && self.settings.read(cx).showing_tools();
+        let active_tool = self.downloads.iter().find(|row| {
+            !tools_visible && matches!(row.running, Some((super::ToolAction::Manage(..), _)))
+        });
+        let checks = self.update_checks.as_ref().filter(|_| !tools_visible);
+        let busy = active_load.is_some()
+            || (compare && (self.pair.loading || self.pair.locating))
+            || active_tool.is_some()
+            || checks.is_some_and(|c| c.show_spinner);
+        let context_text = if let Some((_, label)) = &active_load {
+            label.clone()
+        } else if let Some(row) = active_tool
+            && let Some(activity) = row.activity()
+        {
+            format!("{} · {activity}", row.status.package.name)
+        } else if let Some(checks) = checks {
+            format!(
+                "{}  {} / {}",
+                t!("ui.settings.checking"),
+                checks.done,
+                checks.total
+            )
+        } else if let Some(msg) = &self.status_message {
+            msg.clone()
+        } else if let Some(warning) = match self.page {
+            AppPage::Workspace => slot.viewer_warning(),
+            AppPage::Compare => slot
+                .viewer_warning()
+                .or_else(|| self.comparison.as_ref()?.viewer_warning()),
+            AppPage::Settings => None,
+        } {
+            warning.to_owned()
         } else if compare {
             if self.pair.loading {
                 t!("ui.workspace.computing_comparison").into()
@@ -530,47 +643,22 @@ impl Workspace {
                                 })),
                         )
                     })
-                    .when_some(
-                        self.downloads.iter().find(|row| {
-                            !self.pending_tp_retries.is_empty()
-                                && row.status.package.kind
-                                    == insights_tools::ToolKind::TraceProcessor
-                        }),
-                        |this, row| {
-                            use insights_tools::downloads::{Action, Scope};
-                            let package = row.status.package;
-                            let install = package.downloadable()
-                                && row.error.is_none()
-                                && row.saved_path(package.kind).is_none()
-                                && package.kind.environment_path().is_none()
-                                && row.status.instances.is_empty()
-                                && row.running.is_none();
-                            this.child(
-                                Button::new("download-trace-processor-btn")
+                    .when(
+                        !tools_visible && !self.pending_tp_retries.is_empty(),
+                        |el| {
+                            el.child(
+                                Button::new("configure-perfetto")
                                     .primary()
                                     .xsmall()
-                                    .label(if install {
-                                        t!("ui.load.download_trace_processor")
-                                    } else {
-                                        t!("ui.settings.external_tools")
-                                    })
-                                    .on_click(cx.listener(move |ws, _, window, cx| {
-                                        if install {
-                                            ws.manage_tool(
-                                                package,
-                                                super::ToolAction::Manage(
-                                                    Scope::User,
-                                                    Action::Install,
-                                                ),
-                                                cx,
-                                            );
-                                        } else {
-                                            ws.open_settings(
-                                                super::SettingsSection::Tool(package.kind),
-                                                window,
-                                                cx,
-                                            );
-                                        }
+                                    .label(t!("ui.load.configure_perfetto"))
+                                    .on_click(cx.listener(|ws, _, window, cx| {
+                                        ws.open_settings(
+                                            SettingsSection::Tool(
+                                                insights_tools::ToolKind::TraceProcessor,
+                                            ),
+                                            window,
+                                            cx,
+                                        );
                                     })),
                             )
                         },

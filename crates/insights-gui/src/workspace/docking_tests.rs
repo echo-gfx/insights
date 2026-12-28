@@ -1120,6 +1120,7 @@ fn session_menu_keeps_details_keyboard_accessible_and_closes_in_place(cx: &mut T
     cx.update(|window, _| {
         let rescan = window.find("settings-rescan-tools");
         assert_eq!(rescan.focused(), Some(true));
+        assert_eq!(rescan.bounds().size, size(style::CONTROL, style::CONTROL));
     });
 }
 
@@ -1129,7 +1130,7 @@ fn language_switch_keeps_recordings_and_english_command_search(cx: &mut TestAppC
     use insights_i18n::Language;
     let (ws, mut cx) = mount(cx, true);
     cx.simulate_keystrokes("ctrl-,");
-    cx.update(|window, cx| window.click(("pref-language", 2usize), cx));
+    cx.update(|window, cx| window.click(("pref-language", 0usize), cx));
     cx.run_until_parked();
     assert_eq!(
         ws.read_with(&cx, |ws, _| ws.prefs.language),
@@ -1152,7 +1153,164 @@ fn language_switch_keeps_recordings_and_english_command_search(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn settings_center_sections_and_scroll_to_the_window_edge(cx: &mut TestAppContext) {
+fn settings_tabs_have_one_tab_stop_and_a_reversible_indicator(cx: &mut TestAppContext) {
+    use gpui_kit::{Role, test::TestWindowExt};
+    let (_, mut cx) = mount(cx, false);
+    cx.simulate_keystrokes("ctrl-,");
+    let indicator = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.find("settings-indicator").bounds().center().x)
+    };
+    let general = indicator(&mut cx);
+    let tools = cx.update(|window, _| {
+        let tab = window.find("settings-general");
+        assert_eq!(tab.role(), Some(Role::Tab));
+        assert_eq!(tab.selected(), Some(true));
+        assert_eq!(tab.focused(), Some(true));
+        assert_eq!(general, tab.bounds().center().x);
+        window.find("settings-tools").bounds().center().x
+    });
+    cx.simulate_keystrokes("right");
+    advance_frame(&mut cx, 30);
+    let partial = indicator(&mut cx);
+    assert!(general < partial && partial < tools);
+    cx.simulate_keystrokes("left");
+    assert_eq!(indicator(&mut cx), partial);
+    advance_frame(&mut cx, 180);
+    assert_eq!(indicator(&mut cx), general);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.simulate_keystrokes("end");
+    assert_eq!(indicator(&mut cx), tools);
+    cx.simulate_keystrokes("tab");
+    cx.update(|window, _| {
+        assert_eq!(window.find("settings-rescan-tools").focused(), Some(true));
+    });
+    cx.simulate_keystrokes("shift-tab home tab");
+    cx.update(|window, _| {
+        assert_eq!(window.find(("pref-theme", 0usize)).focused(), Some(true));
+    });
+}
+
+#[gpui_kit::test]
+fn discovered_paths_are_copyable_but_have_no_uninstall_action(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, false);
+    let path = "/opt/tools/perfetto/bin/trace_processor_shell";
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.downloads[0].status.instances.clear();
+            for part in &mut ws.downloads[0].components {
+                part.source = PathSource::Auto;
+                part.invalid = false;
+                part.path = Some(if part.kind == ToolKind::TraceProcessor {
+                    path.into()
+                } else {
+                    "/opt/tools/perfetto/bin/perfetto".into()
+                });
+            }
+            ws.open_settings(SettingsSection::Tool(ToolKind::TraceProcessor), window, cx);
+        });
+    });
+    advance_frame(&mut cx, 200);
+    cx.simulate_keystrokes("tab");
+    cx.update(|window, cx| {
+        let path_label = window.find("path-INSIGHTS_TRACE_PROCESSOR");
+        assert_eq!(path_label.label(), Some(path));
+        assert_eq!(path_label.focused(), Some(true));
+        assert!(window.find("focused-tool-path").visible());
+        assert!(window.try_find("perfetto-User-remove").is_none());
+        assert!(window.try_find("perfetto-System-remove").is_none());
+        assert!(window.try_find(("tool-primary", 0usize)).is_none());
+        assert!(window.find("folder-INSIGHTS_TRACE_PROCESSOR").visible());
+        window.click("copy-INSIGHTS_TRACE_PROCESSOR", cx);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(path)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn settings_jobs_survive_tab_changes_and_check_cancellation_is_scoped(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    use insights_tools::{
+        downloads::{Action, InstallProgress, Scope},
+        process::CancelToken,
+    };
+    let (ws, mut cx) = mount(cx, false);
+    let tokens = [CancelToken::new(), CancelToken::new(), CancelToken::new()];
+    cx.simulate_resize(size(px(720.), px(460.)));
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.sidebar_expanded = true;
+            let mut checks = tools::UpdateChecks::new(cx);
+            checks.total = 2;
+            ws.update_checks = Some(checks);
+            ws.downloads[0].running = Some((ToolAction::Check, tokens[0].clone()));
+            ws.downloads[1].running = Some((ToolAction::Check, tokens[1].clone()));
+            ws.downloads[2].running = Some((
+                ToolAction::Manage(Scope::User, Action::Install),
+                tokens[2].clone(),
+            ));
+            ws.downloads[2].progress = Some(InstallProgress::Downloading(47));
+            ws.open_settings(SettingsSection::ExternalTools, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    advance_frame(&mut cx, 100);
+    cx.update(|window, _| {
+        assert!(window.try_find("tool-check-spinner").is_none());
+        assert!(window.try_find(("tool-progress", 0usize)).is_none());
+        assert!(window.find(("tool-progress", 2usize)).visible());
+        let count = window.find("tool-check-count").bounds();
+        assert!(count.left() > window.find("settings-tools").bounds().right());
+        assert!(count.right() <= window.find("settings-rescan-tools").bounds().left());
+    });
+    cx.simulate_keystrokes("ctrl-,");
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find("workspace-status").label(),
+            Some("RenderDoc · 47%")
+        );
+    });
+    cx.simulate_keystrokes("right");
+    advance_frame(&mut cx, 200);
+    cx.update(|window, cx| {
+        assert!(window.find("tool-check-spinner").visible());
+        assert!(window.find(("tool-progress", 2usize)).visible());
+        assert_eq!(
+            window.find("workspace-status").label(),
+            Some(t!("ui.workspace.ready"))
+        );
+        window.click(("tool-cancel", 0usize), cx);
+        assert!(tokens[0].is_cancelled());
+        assert!(!tokens[1].is_cancelled());
+        window.click("settings-check-updates", cx);
+        assert!(tokens[1].is_cancelled());
+        assert!(!tokens[2].is_cancelled());
+    });
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.downloads[2].progress = Some(InstallProgress::Verifying);
+            App::notify(cx, ws.settings.entity_id());
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        assert!(window.try_find(("tool-progress", 2usize)).is_none());
+    });
+    cx.simulate_keystrokes("ctrl-1");
+    cx.update(|window, _| {
+        let expected = format!("RenderDoc · {}", t!("ui.settings.verifying"));
+        assert_eq!(
+            window.find("workspace-status").label(),
+            Some(expected.as_str())
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn settings_center_both_tabs_and_fit_collapsed_tools(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
     let (ws, mut cx) = mount(cx, false);
     cx.simulate_keystrokes("ctrl-,");
     let scroll = ws.read_with(&cx, |ws, cx| ws.settings.read(cx).scroll_handle().clone());
@@ -1162,13 +1320,33 @@ fn settings_center_sections_and_scroll_to_the_window_edge(cx: &mut TestAppContex
         let bounds = scroll.bounds();
         assert_eq!(bounds.left(), rail);
         assert_eq!(bounds.right(), px(width));
-        for i in 0..3 {
-            let section = scroll.bounds_for_item(i).unwrap();
+        let general = scroll.bounds_for_item(0).unwrap();
+        assert_eq!(general.center().x, bounds.center().x);
+        assert!(general.left() >= rail + px(20.));
+        assert!(general.size.width <= px(1040.));
+        cx.update(|window, _| {
+            assert!(window.find("settings-clear-cache").bounds().bottom() <= bounds.bottom());
+            assert!(window.find("frame-budget").bounds().right() <= general.right());
+            assert!(window.try_find("settings-rescan-tools").is_none());
+        });
+        cx.simulate_keystrokes("right");
+        advance_frame(&mut cx, 200);
+        let (tools, count) = ws.read_with(&cx, |ws, cx| {
+            (
+                ws.settings.read(cx).scroll_handle().clone(),
+                ws.downloads.len(),
+            )
+        });
+        assert_eq!(tools.offset().y, px(0.));
+        for index in 0..count {
+            let section = tools.bounds_for_item(index).unwrap();
             assert_eq!(section.center().x, bounds.center().x);
-            assert!(section.left() >= rail + px(20.));
-            assert!(section.size.width <= px(1040.));
+            assert_eq!(section.size.width, general.size.width);
+            if index < 8 {
+                assert!(section.bottom() <= tools.bounds().bottom());
+            }
         }
-        cx.simulate_keystrokes("ctrl-b");
+        cx.simulate_keystrokes("home ctrl-b");
     }
 }
 
@@ -1250,18 +1428,22 @@ fn settings_jump_to_component_and_manage_both_installations(cx: &mut TestAppCont
                     },
                 })
                 .collect();
-            row.overrides = vec![(
-                ToolKind::TraceProcessor,
-                "/custom/trace_processor_shell".into(),
-            )];
+            row.components[0].source = PathSource::Saved;
+            row.components[0].path = Some("/custom/trace_processor_shell".into());
             ws.open_settings(SettingsSection::Tool(ToolKind::Perfetto), window, cx);
         });
     });
     cx.run_until_parked();
     cx.update(|window, _| {
         assert_eq!(window.find(("tool-expand", 0usize)).focused(), Some(true));
-        let primary = window.find(("tool-primary", 0usize));
-        assert!(primary.visible() && primary.bounds().right() <= px(720.));
+        // There is no ambiguous one-click action for a dual installation.
+        assert!(window.try_find(("tool-primary", 0usize)).is_none());
+        for scope in ["User", "System"] {
+            for op in ["install", "folder", "remove"] {
+                let button = window.find(format!("perfetto-{scope}-{op}"));
+                assert!(button.visible() && button.bounds().right() <= px(700.));
+            }
+        }
         let undo = window.find("perfetto-User-terminal");
         assert_eq!(undo.checked(), Some(true));
         assert_ne!(undo.disabled(), Some(true));
@@ -1273,6 +1455,186 @@ fn settings_jump_to_component_and_manage_both_installations(cx: &mut TestAppCont
             assert!(button.visible() && button.bounds().right() <= px(720.));
         }
     });
+}
+
+#[gpui_kit::test]
+fn managing_installed_tools_confirms_the_selected_scope_before_replacing_files(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt;
+    use insights_tools::downloads::{Instance, PathState, Scope};
+    let (ws, mut cx) = mount(cx, false);
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.downloads[0].status.instances = Scope::ALL
+                .into_iter()
+                .map(|scope| Instance {
+                    scope,
+                    version: "v60.0".into(),
+                    directory: format!("/example/{scope:?}/perfetto").into(),
+                    healthy: true,
+                    path: PathState::Off,
+                })
+                .collect();
+            ws.open_settings(SettingsSection::Tool(ToolKind::Perfetto), window, cx);
+        });
+    });
+    advance_frame(&mut cx, 200);
+    for (id, scope) in [
+        ("perfetto-User-install", t!("ui.settings.current_user")),
+        ("perfetto-System-remove", t!("ui.settings.all_users")),
+    ] {
+        cx.update(|window, cx| window.click(id, cx));
+        let (question, _) = cx.pending_prompt().unwrap();
+        assert!(
+            question.contains("Perfetto") && question.contains(scope),
+            "{question}"
+        );
+        cx.simulate_prompt_answer(t!("ui.load.cancel"));
+        cx.run_until_parked();
+        ws.read_with(&cx, |ws, _| {
+            assert!(ws.downloads[0].running.is_none());
+            assert_eq!(ws.downloads[0].status.instances.len(), 2);
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn tool_disclosure_reverses_and_respects_reduced_motion(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, false);
+    cx.simulate_keystrokes("ctrl-, right");
+    cx.run_until_parked();
+    let scroll = ws.read_with(&cx, |ws, cx| ws.settings.read(cx).scroll_handle().clone());
+    let height = || scroll.bounds_for_item(0).unwrap().size.height;
+    let closed = height();
+    let button = ("tool-expand", 0usize);
+    cx.update(|window, cx| {
+        assert_eq!(window.find(button).expanded(), Some(false));
+        // The empty area after the name is part of the disclosure trigger.
+        window.click(button, cx);
+    });
+    advance_frame(&mut cx, 32);
+    let partial = height();
+    assert!(partial > closed);
+    cx.update(|window, cx| {
+        assert_eq!(window.find(button).expanded(), Some(true));
+        assert_eq!(window.find(button).focused(), Some(true));
+        window.press("space", cx);
+    });
+    assert_eq!(height(), partial);
+    advance_frame(&mut cx, 200);
+    assert_eq!(height(), closed);
+    cx.update(|window, cx| {
+        assert!(window.try_find("choose-INSIGHTS_PERFETTO").is_none());
+        window.press("enter", cx);
+    });
+    advance_frame(&mut cx, 200);
+    let expanded = height();
+    assert!(expanded > partial);
+    cx.update(|window, cx| {
+        assert!(window.find("choose-INSIGHTS_PERFETTO").visible());
+        cx.set_reduce_motion(true);
+        window.click(button, cx);
+    });
+    assert_eq!(height(), closed);
+    cx.update(|window, cx| window.click(button, cx));
+    assert_eq!(height(), expanded);
+}
+
+#[gpui_kit::test]
+fn tool_install_is_inline_and_disclosure_scroll_stops_on_focus_change(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    use insights_tools::{
+        downloads::{Action, Scope},
+        process::CancelToken,
+    };
+    let (ws, mut cx) = mount(cx, false);
+    cx.simulate_resize(size(px(720.), px(460.)));
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.downloads[0].status.instances.clear();
+            ws.downloads[0].components[0].path = Some("/opt/perfetto/trace_processor_shell".into());
+            ws.downloads[0].components[1].path = None;
+            // Only Perfetto could be checked. All other supported suites are busy.
+            for row in &mut ws.downloads[1..] {
+                if row.status.package.update_checkable() {
+                    row.running = Some((
+                        ToolAction::Manage(Scope::User, Action::Install),
+                        CancelToken::new(),
+                    ));
+                }
+            }
+            ws.open_settings(SettingsSection::ExternalTools, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let (scroll, last, last_component) = ws.read_with(&cx, |ws, cx| {
+        let suite = ws.downloads.last().unwrap().status.package;
+        (
+            ws.settings.read(cx).scroll_handle().clone(),
+            ws.downloads.len() - 1,
+            suite.components.last().unwrap().environment_variable(),
+        )
+    });
+    let trigger = ("tool-expand", 0usize);
+    cx.update(|window, cx| {
+        let install = ("tool-primary", 0usize);
+        assert!(window.find(trigger).bounds().right() < window.find(install).bounds().left());
+        window.click(install, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        assert!(window.try_find("popup-menu").is_none());
+        assert_eq!(window.find(("scope-user", 0usize)).checked(), Some(true));
+        assert_eq!(window.find(("scope-user", 0usize)).focused(), Some(true));
+        assert_eq!(window.find(trigger).expanded(), Some(false));
+    });
+    cx.simulate_keystrokes("right");
+    cx.update(|window, _| {
+        assert_eq!(window.find(("scope-system", 0usize)).checked(), Some(true));
+        assert_eq!(window.find(("scope-system", 0usize)).focused(), Some(true));
+        assert_eq!(window.find("settings-check-updates").disabled(), Some(true));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, _| {
+        assert!(window.try_find(("scope-install", 0usize)).is_none());
+        assert_ne!(window.find("settings-check-updates").disabled(), Some(true));
+        assert_eq!(window.find(trigger).focused(), Some(true));
+    });
+    assert!(ws.read_with(&cx, |ws, _| ws.downloads[0].running.is_none()));
+    cx.update(|window, cx| window.click(trigger, cx));
+    advance_frame(&mut cx, 24);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        assert_eq!(window.find(("tool-primary", 0usize)).focused(), Some(true));
+    });
+    cx.update(|_, cx| {
+        scroll.scroll_to_bottom();
+        App::notify(cx, ws.read(cx).settings.entity_id());
+    });
+    cx.run_until_parked();
+    let bottom = scroll.offset().y;
+    advance_frame(&mut cx, 200);
+    assert_eq!(scroll.offset().y, bottom);
+    // Expansion changed the content height after focus moved. Scroll to the new end.
+    cx.update(|_, cx| {
+        scroll.scroll_to_bottom();
+        App::notify(cx, ws.read(cx).settings.entity_id());
+    });
+    cx.run_until_parked();
+    let next = ("tool-expand", last);
+    cx.update(|window, cx| window.click(next, cx));
+    advance_frame(&mut cx, 200);
+    cx.update(|window, _| {
+        assert_eq!(window.find(trigger).expanded(), Some(false));
+        assert_eq!(window.find(next).expanded(), Some(true));
+        assert_eq!(window.find(next).focused(), Some(true));
+        assert!(window.find(format!("choose-{last_component}")).visible());
+    });
+    let suite = scroll.bounds_for_item(last).unwrap();
+    assert!(suite.bottom() + scroll.offset().y <= scroll.bounds().bottom());
 }
 
 #[gpui_kit::test]
@@ -1289,9 +1651,9 @@ fn settings_tool_links_scroll_once_and_follow_keyboard_focus(cx: &mut TestAppCon
         ws.settings.read(cx).scroll_handle().clone()
     });
     let jump = scroll.offset().y;
-    assert!(jump < px(0.));
+    assert_eq!(jump, px(0.));
     assert_eq!(
-        scroll.bounds_for_item(1).unwrap().top() + jump,
+        scroll.bounds_for_item(0).unwrap().top() + jump,
         scroll.bounds().top()
     );
     cx.update(|window, _| {
@@ -1308,7 +1670,7 @@ fn settings_tool_links_scroll_once_and_follow_keyboard_focus(cx: &mut TestAppCon
     }));
     let last_idx = ws.read_with(&cx, |ws, _| ws.downloads.len() - 1);
     cx.update(|window, cx| window.click(("tool-expand", 0usize), cx));
-    cx.run_until_parked();
+    advance_frame(&mut cx, 200);
     for _ in 0..(ToolKind::ALL.len() * 4) {
         if cx.update(|window, _| window.find(("tool-expand", last_idx)).focused() == Some(true)) {
             break;
@@ -1329,7 +1691,14 @@ fn settings_tool_links_scroll_once_and_follow_keyboard_focus(cx: &mut TestAppCon
     assert_eq!(scroll.offset().y, bottom);
     cx.simulate_keystrokes("ctrl-,");
     cx.run_until_parked();
-    assert_eq!(scroll.offset().y, px(0.));
+    assert_eq!(scroll.offset().y, bottom);
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    assert_eq!(scroll.offset().y, bottom);
+    cx.update(|window, _| {
+        assert_eq!(window.find(("tool-expand", 0usize)).expanded(), Some(true));
+        assert_eq!(window.find("settings-tools").focused(), Some(true));
+    });
     cx.simulate_keystrokes("ctrl-2");
     ws.read_with(&cx, |ws, _| {
         assert_eq!(ws.page, AppPage::Compare);
@@ -1485,7 +1854,7 @@ fn external_tool_navigation_preserves_the_current_comparison(cx: &mut TestAppCon
     cx.run_until_parked();
     ws.read_with(&cx, |ws, cx| {
         assert_eq!(ws.page, AppPage::Settings);
-        assert!(ws.settings.read(cx).scroll_handle().offset().y < px(0.));
+        assert!(ws.settings.read(cx).showing_tools());
     });
     cx.simulate_keystrokes("ctrl-2");
     cx.run_until_parked();
@@ -1786,6 +2155,144 @@ fn scoped_samples_keep_the_reference_and_auto_restores_full_capture_alignment(
         assert!(!ws.pair.rows.is_empty());
         assert!(!ws.pair.locked && ws.pair.linked);
         assert_eq!(ws.pair.anchors, Some(anchors));
+    });
+}
+
+#[gpui_kit::test]
+fn failed_loads_keep_both_sessions_and_retry_only_the_requested_side(cx: &mut TestAppContext) {
+    use super::super::load::{LoadRequest, LoadTarget};
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, true);
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base.json");
+    let head = dir.path().join("head.json");
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.add_sources(
+                vec![crate::AdditionalSource {
+                    path: Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../fixtures/tutorial/runtime.jfr.json"),
+                    offset_ns: Some(0),
+                }],
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-2");
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.start_load(
+                LoadRequest::new(LoadTarget::CompareBase, Some(base.clone()), true),
+                cx,
+            );
+            ws.start_load(
+                LoadRequest::new(LoadTarget::Comparison, Some(head), false),
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    ws.read_with(&cx, |ws, _| {
+        assert_eq!(ws.base.label(), "secret-base.pftrace");
+        assert_eq!(
+            ws.comparison.as_ref().unwrap().label(),
+            "secret-head.pftrace"
+        );
+        assert!(ws.load_failures.iter().all(Option::is_some));
+        assert!(ws.load_failures[0].as_ref().unwrap().request.no_cache);
+    });
+    std::fs::write(
+        &base,
+        include_str!("../../../../fixtures/tutorial/base.json"),
+    )
+    .unwrap();
+    cx.update(|window, cx| window.click(("load-retry", 0usize), cx));
+    cx.run_until_parked();
+    ws.read_with(&cx, |ws, _| {
+        assert_eq!(ws.base.label(), "base.json");
+        assert_eq!(ws.page, AppPage::Compare);
+        assert_eq!(ws.primary_slot().label(), "secret-base.pftrace");
+        assert_eq!(
+            ws.source_views().nth(1).unwrap().slot.label(),
+            "runtime.jfr.json"
+        );
+        assert!(ws.load_failures[0].is_none());
+        assert!(ws.load_failures[1].is_some());
+    });
+    cx.update(|window, cx| window.click(("load-dismiss", 1usize), cx));
+    ws.read_with(&cx, |ws, _| {
+        assert!(ws.load_failures.iter().all(Option::is_none));
+        assert_eq!(
+            ws.comparison.as_ref().unwrap().label(),
+            "secret-head.pftrace"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn missing_trace_processor_opens_its_settings_without_starting_an_install(cx: &mut TestAppContext) {
+    use super::super::load::{LoadRequest, LoadTarget};
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, true);
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.finish_load(
+                LoadRequest::new(
+                    LoadTarget::Comparison,
+                    Some("capture.pftrace".into()),
+                    false,
+                ),
+                Err(insights_tools::trace_processor::TraceProcessorMissing::current().into()),
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("configure-perfetto", cx));
+    advance_frame(&mut cx, 200);
+    cx.update(|window, _| {
+        assert!(window.try_find("configure-perfetto").is_none());
+        assert_eq!(window.find(("tool-expand", 0usize)).focused(), Some(true));
+        assert!(window.find("choose-INSIGHTS_TRACE_PROCESSOR").visible());
+    });
+    ws.read_with(&cx, |ws, _| {
+        assert_eq!(ws.page, AppPage::Settings);
+        assert_eq!(ws.pending_tp_retries.len(), 1);
+        assert_eq!(ws.pending_tp_retries[0].target, LoadTarget::Comparison);
+        assert!(ws.downloads.iter().all(|row| row.running.is_none()));
+    });
+}
+
+#[gpui_kit::test]
+fn trace_processor_install_retries_both_comparison_sides(cx: &mut TestAppContext) {
+    use super::super::load::{LoadRequest, LoadTarget};
+    let (ws, mut cx) = mount(cx, true);
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/tutorial/base.json");
+    let head = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/tutorial/head.json");
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            for request in [
+                LoadRequest::new(LoadTarget::CompareBase, Some(base), true),
+                LoadRequest::new(LoadTarget::Comparison, Some(head), false),
+            ] {
+                ws.finish_load(
+                    request,
+                    Err(insights_tools::trace_processor::TraceProcessorMissing::current().into()),
+                    cx,
+                );
+            }
+            ws.retry_loads(cx);
+            assert!(ws.pending_tp_retries.is_empty());
+            assert!(ws.active_loads[..2].iter().all(Option::is_some));
+            assert!(ws.active_loads[super::super::load::SOURCE_LOAD].is_none());
+        });
+    });
+    cx.run_until_parked();
+    ws.read_with(&cx, |ws, _| {
+        assert_eq!(ws.base.label(), "base.json");
+        assert_eq!(ws.comparison.as_ref().unwrap().label(), "head.json");
+        assert!(ws.active_loads.iter().all(Option::is_none));
     });
 }
 
