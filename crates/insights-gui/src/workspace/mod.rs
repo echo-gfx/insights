@@ -1,5 +1,6 @@
 //! Window shell, shared actions, session selection and docked workspaces.
 use insights_i18n::{t, tf};
+mod axis;
 mod chrome;
 mod commands;
 mod docking;
@@ -8,6 +9,9 @@ mod load;
 mod pair;
 mod search;
 mod session_menu;
+mod source_evidence;
+mod source_stack;
+mod sources;
 mod toolbar;
 mod tools;
 
@@ -30,7 +34,7 @@ use gpui_kit::{
     App, Context, Entity, ExternalPaths, FocusHandle, Focusable, IntoElement, Render, Subscription,
     Window, div, prelude::*, px,
 };
-use insights_model::{StringId, TraceSession, TrackDomain, TrackId};
+use insights_model::{TimeAlignment, TimeMapping, TraceSession, TrackDomain, TrackId};
 use insights_query::{
     MarkerSummary,
     comparison::{Instance, representative},
@@ -43,6 +47,9 @@ use crate::views::CompareInspector;
 use docking::Layouts;
 pub(crate) use load::{ActiveLoad, GpuGaps, SessionSlot};
 use pair::PairState;
+pub(crate) use search::SearchMatches;
+pub(crate) use source_stack::SourceStack;
+pub(crate) use sources::{SourceId, TimelineTarget};
 pub(crate) use tools::{ToolAction, ToolRow};
 
 /// Loads the initial sessions (or empty Welcome state when `source` is `None`)
@@ -52,6 +59,7 @@ pub(crate) fn build_workspace(
     cx: &mut App,
     source: Option<&Path>,
     compare: Option<&Path>,
+    additional: Vec<crate::AdditionalSource>,
     prefs: UserPreferences,
 ) -> Entity<Workspace> {
     let workspace = cx.new(|cx| {
@@ -70,7 +78,7 @@ pub(crate) fn build_workspace(
     workspace.update(cx, |ws, cx| {
         ws.initialize(window, cx);
         if let Some(path) = source {
-            ws.load_path(path.to_owned(), false, cx);
+            ws.load_primary(path.to_owned(), additional, cx);
         }
         if let Some(path) = compare {
             ws.page = AppPage::Compare;
@@ -106,6 +114,7 @@ pub(crate) struct SelectedSlice {
     pub(crate) name: String,
     pub(crate) start_ns: u64,
     pub(crate) dur_ns: u64,
+    pub(crate) sample: bool,
     pub(crate) marker_path: Vec<String>,
 }
 
@@ -128,6 +137,7 @@ impl SelectedSlice {
             name,
             start_ns: slice.start_ns,
             dur_ns: slice.dur_ns,
+            sample: session.is_sample_track(track),
         })
     }
     pub(crate) fn key(&self) -> MarkerKey {
@@ -140,6 +150,12 @@ impl SelectedSlice {
     pub(crate) fn end_ns(&self) -> u64 {
         self.start_ns.saturating_add(self.dur_ns)
     }
+
+    /// A second duration is useful only when a window cuts a timed event.
+    pub(crate) fn clipped_duration(&self, (lo, hi): (u64, u64)) -> Option<u64> {
+        let overlap = self.end_ns().min(hi).saturating_sub(self.start_ns.max(lo));
+        (!self.sample && overlap < self.dur_ns).then_some(overlap)
+    }
 }
 
 pub(crate) struct Workspace {
@@ -148,14 +164,15 @@ pub(crate) struct Workspace {
     pub(crate) base: SessionSlot,
     pub(crate) comparison: Option<SessionSlot>,
     pub(crate) pair: PairState,
+    sources: sources::Sources,
     pub(crate) regressions: Entity<SummaryPanel>,
     pub(crate) compare_inspector: Entity<CompareInspector>,
     layouts: Option<Layouts>,
     title_inset: gpui_kit::Pixels,
     command: Entity<CommandState>,
     commands_open: bool,
-    load_generation: [u64; 2],
-    active_loads: [Option<ActiveLoad>; 2],
+    load_generation: [u64; load::LOAD_COUNT],
+    active_loads: [Option<ActiveLoad>; load::LOAD_COUNT],
     focus_generation: u64,
     search_generation: u64,
     #[cfg(feature = "ui-perf")]
@@ -183,15 +200,14 @@ pub(crate) struct Workspace {
     /// Lowercased active slice search query (empty when inactive).
     pub(crate) search_query: String,
     // Interner IDs and timestamps are local to one capture.
-    pub(crate) search_matching_ids: [Arc<HashSet<StringId>>; 2],
-    search_matches: [Vec<Instance>; 2],
+    search_matches: Vec<Arc<SearchMatches>>,
     search_task: Option<gpui_kit::Task<()>>,
     pending_search_step: Option<isize>,
     /// Current jump index inside `search_matches`.
     pub(crate) search_cursor: Option<usize>,
     _subscriptions: Vec<Subscription>,
     pub(crate) status_message: Option<String>,
-    pub(crate) pending_tp_retry: Option<(load::LoadTarget, PathBuf, bool)>,
+    pending_tp_retries: Vec<load::LoadRequest>,
     pub(crate) downloads: Vec<ToolRow>,
     pub(crate) cache_stats: insights_tools::cache::CacheStats,
     compare: Entity<ComparePage>,
@@ -261,6 +277,7 @@ impl Workspace {
             base,
             comparison,
             pair,
+            sources: Default::default(),
             bridge_tools,
             evidence: Default::default(),
             compare_inspector: cx.new(|cx| CompareInspector::new(workspace.clone(), cx)),
@@ -269,7 +286,7 @@ impl Workspace {
             title_inset: px(0.),
             commands_open: false,
             command: cx.new(|cx| CommandState::new(window, cx)),
-            load_generation: [0; 2],
+            load_generation: [0; load::LOAD_COUNT],
             active_loads: Default::default(),
             focus_generation: 0,
             search_generation: 0,
@@ -285,14 +302,13 @@ impl Workspace {
             sidebar_expanded: false,
             search_input,
             search_query: String::new(),
-            search_matching_ids: Default::default(),
             search_task: None,
             pending_search_step: None,
             search_matches: Default::default(),
             search_cursor: None,
             _subscriptions: vec![search_sub, appearance_sub],
             status_message: None,
-            pending_tp_retry: None,
+            pending_tp_retries: Vec::new(),
             downloads: ToolRow::scan(),
             cache_stats: insights_tools::cache::decode_cache_stats(),
             compare: cx.new(|cx| ComparePage::new(workspace.clone(), window, cx)),
@@ -304,50 +320,78 @@ impl Workspace {
     fn initialize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.init_layouts(window, cx);
         self.init_pair(cx);
+        self._subscriptions
+            .push(Self::subscribe_source(&self.panels.timeline, cx));
+        // A resize or a completed load can unmount the focused dock panel.
+        // Keep workspace shortcuts reachable after that panel disappears.
+        self._subscriptions
+            .push(cx.on_focus_lost(window, |ws, window, cx| {
+                if let Some(target) = window.focus_lost_restore_target(cx)
+                    && ws.focus.contains(&target, window)
+                {
+                    target.focus(window, cx);
+                }
+            }));
         self.focus.focus(window, cx);
     }
     pub(crate) fn timeline(&self) -> Entity<TimelinePanel> {
         if self.page == AppPage::Compare && self.comparison.is_some() {
             self.pair.timelines[self.pair.active].clone()
         } else {
-            self.panels.timeline.clone()
+            self.source_timeline()
         }
     }
 
     /// Returns marker summaries for the active scope (time-range clipped if set, otherwise full session).
     pub(crate) fn active_markers(&self) -> Arc<Vec<MarkerSummary>> {
-        if self.active_time_range.is_some() {
+        if self.sources.scope.is_some() {
             self.scoped_markers.clone().unwrap_or_default()
         } else {
-            self.base.markers.clone()
+            self.active_slot().markers.clone()
         }
     }
 
     pub(crate) fn clear_time_range(&mut self, cx: &mut Context<Self>) {
-        self.panels
-            .timeline
-            .update(cx, |panel, cx| panel.clear_measure(cx));
+        for source in self.source_views() {
+            source
+                .timeline
+                .update(cx, |panel, cx| panel.clear_measure(cx));
+        }
         self.set_active_time_range(None, cx);
     }
 
     /// Scopes Summary and Call Tree aggregations to `range` (or clears the scope when `None`).
-    pub(crate) fn set_active_time_range(
-        &mut self,
-        range: Option<(u64, u64)>,
-        cx: &mut Context<Self>,
-    ) {
+    fn set_active_time_range(&mut self, range: Option<(i128, i128)>, cx: &mut Context<Self>) {
         let normalized = range.and_then(|(a, b)| {
             let lo = a.min(b);
             let hi = a.max(b);
             (hi > lo).then_some((lo, hi))
         });
-        if self.active_time_range == normalized {
+        let mapping = self.active_source().mapping;
+        let axis = normalized.map(|(a, b)| (mapping.to_axis(a), mapping.to_axis(b)));
+        let owner = axis.map(|_| self.sources.active);
+        if self.sources.scope == axis && self.sources.scope_owner == owner {
             return;
         }
-        self.active_time_range = normalized;
+        self.sources.scope = axis;
+        self.sources.scope_owner = owner;
+        if self.sources.filter_search {
+            self.sources.filter_search = axis.is_some();
+            self.recompute_search_matches(cx);
+        }
+        self.refresh_source_scope(cx);
+    }
+
+    fn refresh_active_scope(&mut self, cx: &mut Context<Self>) {
+        let range = self
+            .sources
+            .scope
+            .and_then(|axis| self.active_source().local_range(axis));
+        self.active_time_range = range;
         self.scoped_markers = None;
-        if let Some(range) = normalized {
-            let session = self.base.session.clone();
+        self.focus_generation += 1;
+        if let Some(range) = range {
+            let session = self.active_slot().session.clone();
             let task = cx.background_executor().spawn(async move {
                 let rows = summarize_markers_in_range(&session, Some(range), None);
                 (session, rows)
@@ -356,7 +400,7 @@ impl Workspace {
                 let (session, rows) = task.await;
                 let _ = this.update(cx, |ws, cx| {
                     if ws.active_time_range == Some(range)
-                        && Arc::ptr_eq(&session, &ws.base.session)
+                        && Arc::ptr_eq(&session, &ws.active_slot().session)
                     {
                         ws.scoped_markers = Some(Arc::new(rows));
                         ws.panels.notify_all(cx);
@@ -367,6 +411,7 @@ impl Workspace {
             .detach();
         }
         App::notify(cx, self.panels.inspector.entity_id());
+        App::notify(cx, self.panels.stack.entity_id());
         App::notify(cx, self.panels.summary.entity_id());
         App::notify(cx, self.panels.call_tree.entity_id());
         App::notify(cx, self.panels.bottom_up.entity_id());
@@ -397,13 +442,20 @@ impl Workspace {
         if self.page == AppPage::Settings && page != self.page {
             self.focus.focus(window, cx);
         }
+        self.show_page(page, cx);
+        cx.notify();
+    }
+
+    fn show_page(&mut self, page: AppPage, cx: &mut Context<Self>) {
         if self.page != page {
+            self.page = page;
             self.focus_generation += 1;
             self.search_cursor = None;
             self.pending_search_step = None;
+            if !self.search_query.is_empty() && self.analysis_visible() {
+                self.recompute_search_matches(cx);
+            }
         }
-        self.page = page;
-        cx.notify();
     }
 
     fn open_settings(
@@ -428,7 +480,7 @@ impl Workspace {
     }
     pub(crate) fn select_slice_instance(&mut self, slice: SelectedSlice, cx: &mut Context<Self>) {
         self.focus_generation += 1;
-        self.selection = Some(slice.key());
+        self.selection = (!slice.sample).then(|| slice.key());
         self.selected_slice = Some(slice);
         self.panels.notify_all(cx);
         cx.notify();
@@ -449,7 +501,7 @@ impl Workspace {
         let key = MarkerKey { domain, path };
         self.select_marker(key.clone(), cx);
         let generation = self.focus_generation;
-        let session = self.base.session.clone();
+        let session = self.active_slot().session.clone();
         let range = self.active_time_range;
         let job = cx.background_executor().spawn(async move {
             let hit = representative(&session, domain, &key.path, None, range)?;
@@ -467,10 +519,10 @@ impl Workspace {
         .detach();
     }
     fn focus_instance(&mut self, slice: SelectedSlice, cx: &mut Context<Self>) {
-        self.page = AppPage::Workspace;
-        self.panels.timeline.update(cx, |panel, cx| {
-            panel.reveal(&self.base.session, &slice);
-            panel.focus_range(slice.start_ns, slice.end_ns(), cx);
+        self.show_page(AppPage::Workspace, cx);
+        self.source_timeline().update(cx, |panel, cx| {
+            panel.reveal(&self.active_slot().session, &slice);
+            panel.focus_slice(&slice, cx);
         });
         self.select_slice_instance(slice, cx);
     }
@@ -482,7 +534,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(slice) = SelectedSlice::from_hit(
-            &self.base.session,
+            &self.active_slot().session,
             Instance {
                 track_id,
                 depth,
@@ -574,7 +626,11 @@ impl Workspace {
         if !self.analysis_visible() {
             return;
         }
-        if !self.search_query.is_empty() || self.search_count() > 0 {
+        if self.page == AppPage::Workspace && self.sources.editor.is_some() {
+            self.close_offset(window, cx);
+            return;
+        }
+        if !self.search_query.is_empty() || self.search_filter() == Some(true) {
             self.clear_search(window, cx);
             return;
         }
@@ -584,8 +640,10 @@ impl Workspace {
             }
             return;
         }
-        let has_measure = self.panels.timeline.read(cx).has_measure();
-        if has_measure || self.active_time_range.is_some() {
+        let has_measure = self
+            .source_views()
+            .any(|s| s.timeline.read(cx).has_measure());
+        if has_measure || self.sources.scope.is_some() {
             self.clear_time_range(cx);
             return;
         }
@@ -656,6 +714,7 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.dismiss_stale_inspector(window, cx);
         let window_width = f32::from(window.viewport_size().width);
         let motion = &cx.theme().motion;
         let expansion = transition(
@@ -702,6 +761,7 @@ impl Render for Workspace {
                     this.open_trace(true, window, cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &AddSource, _, cx| this.open_sources(cx)))
             .on_action(cx.listener(|this, _: &OpenCompareBase, window, cx| {
                 this.open_compare_base(window, cx)
             }))

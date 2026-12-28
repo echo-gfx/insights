@@ -67,6 +67,30 @@ Press `F` to fit the trace, then click the middle **GBuffer (10.00 ms)** slice o
 
 The Inspector reports **10.00 ms** for **This instance**, and **3 calls** averaging **9.00 ms** in the marker summary. Press `Ctrl+Shift+C` to copy the debug context for that exact call—confirm that it includes frame **71**, `Graphics Queue`, `GBuffer`, and pass ID **2**.
 
+### Inspect the same frame in JFR
+
+The [synthetic JFR export](../fixtures/tutorial/runtime.jfr.json) shares time zero with `base.json`. Open both with an explicit zero offset. This example runs without a JDK.
+
+```sh
+insights gui fixtures/tutorial/base.json --add-source fixtures/tutorial/runtime.jfr.json --offset-ns 0
+```
+
+1. Click **#71** in the Inspector's slowest frames list. Both timelines highlight the same **20 ms** window, from 18 to 38 ms. You can also measure any window with `Shift+Drag`.
+2. Under **Events in selection**, click the **GC pause**. It covers **6 ms** of the **9 ms** collection cycle. Adding those durations would count the pause twice.
+3. Click **Thread park**. The event runs from 35 to 43 ms. The Inspector shows **8 ms** in full and **3 ms** inside this frame. Summary, Call Tree and Bottom-Up follow the active recording and use the clipped duration.
+4. Click **demo.Renderer.buildDraws** to see the stack sampled at 19 ms. The sample has no measured duration. The copy icon copies the stack, and `Ctrl+Shift+C` copies the selection with the original frame number and axis times.
+5. Click the copy icon beside **Events in selection** to copy the evidence from both files. Check that the park spans 35–43 ms and overlaps the selected frame by only 3 ms.
+6. Press `Ctrl+F` and search for `buildDraws`. Click the funnel at the left of the search box to narrow the four matches to the two in frame 71. Press `Enter` to visit the primary call at 18 ms and `F3` to visit the JFR sample at 19 ms. Both jumps keep the frame in view.
+7. Click **demo.Scene.render** in the call stack to search for the caller. The same sample matches through its stack, and the frame filter stays on. Press `Esc` once to clear the search and again to clear the selection.
+
+![Frame 71 on the shared axis with a JFR GC pause, thread park and sampled stack](images/sources.en.png)
+
+For real recordings from the same run, open `engine.tracy`, then use **+** or `Ctrl+Alt+O` to add `profile.jfr`. A raw `.jfr` requires the [JDK exporter](tools.md#jdk-flight-recorder). **Starts · uncalibrated** means the clocks still need a common reference. Select a known event in Tracy, click **Pin reference**, select the same instant in JFR and click **Align here**.
+
+The gold line marks the reference on both timelines. Click the reference time in the Tracy header to return to it without changing the zoom. Clearing the pin keeps the offset. You can also click the offset in milliseconds and enter a signed value. Positive values move JFR later. Check the [clock requirements](guide.md#multiple-recordings-from-one-run) before drawing conclusions. Overlap alone cannot establish the cause of a hitch.
+
+The Inspector flags spans and samples that could cross the selection boundary within the clock error. Select a hit to check whether it is affected. In a [live capture](validation.md#live-capture-check-on-linux), a sample just 7.314 µs inside the frame fell outside it when aligned to an approximate reference.
+
 ## 4. Compare before and after
 
 From the open `base.json` window, press `Ctrl+Shift+O` and choose [head.json](../fixtures/tutorial/head.json)—or launch the pair directly from the terminal:
@@ -87,6 +111,8 @@ In **Regressions** at the bottom, leave **Mean** selected and click **GPU / GBuf
 | Mean frame time | 19 ms | 15 ms |
 
 Call count stayed identical while mean duration dropped by **4 ms per call**. Clicking a regression row selects the call closest to the chosen statistic on each side and aligns their start times, which is why the two panes focus frames 72 and 92 respectively. Switch the metric selector to **P95** to verify 10 ms vs. 6 ms.
+
+To keep these two calls aligned while inspecting other rows, click **Set Base** and **Set Head**. Click the pin in the Compare toolbar to return to the gold reference lines. **Auto** resumes alignment by representative call. The reference in your multi-source workspace stays unchanged.
 
 > With only three frames per recording, this sample is meant for learning the workflow; collect a larger sample before drawing hardware conclusions.
 

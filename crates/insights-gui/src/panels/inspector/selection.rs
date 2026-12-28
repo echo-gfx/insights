@@ -2,10 +2,13 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::theme::Theme;
-use gpui_kit::{AnyElement, FontWeight, IntoElement, WeakEntity, div, prelude::*, px};
+use gpui_kit::component::theme::{ActiveTheme, Theme};
+use gpui_kit::{
+    AnyElement, ClipboardItem, FontWeight, IntoElement, TestSupportExt, WeakEntity, div,
+    prelude::*, px,
+};
 use insights_i18n::{t, tf, tr};
-use insights_model::{AnnotationValue, FlowKind, TraceSession};
+use insights_model::{AnnotationValue, FlowKind, SourceFormat, TraceSession};
 use insights_query::{MarkerSummary, flows_for_slice};
 
 use crate::session::{format_count, format_duration};
@@ -19,7 +22,10 @@ pub(super) struct SelectionParams<'a> {
     pub theme: &'a Theme,
     pub session: &'a TraceSession,
     pub frame_count: usize,
+    pub shared_origin: Option<i128>,
+    pub clipped_duration: Option<u64>,
     pub selected_slice: Option<SelectedSlice>,
+    pub search_query: &'a str,
     pub selected_marker: Option<&'a MarkerSummary>,
     pub linked_section: AnyElement,
     pub time_unit: TimeUnit,
@@ -31,12 +37,15 @@ impl InspectorPanel {
             theme,
             session,
             frame_count,
+            shared_origin,
+            clipped_duration,
             selected_slice,
+            search_query,
             selected_marker,
             linked_section,
             time_unit,
         } = params;
-        let world_start = session.start_ns;
+        let jfr = session.source_format == SourceFormat::Jfr;
         let focus_ws = self.workspace.clone();
         let focus_slice = selected_slice.clone();
         let focus_path = selected_marker
@@ -52,9 +61,16 @@ impl InspectorPanel {
             .or_else(|| selected_slice.as_ref().map(|s| s.marker_path.join(" / ")))
             .unwrap_or_default();
 
-        let annotations_card = selected_slice
-            .as_ref()
-            .and_then(|slice| annotations_section(theme, session, slice));
+        let mut annotations_card = selected_slice.as_ref().and_then(|slice| {
+            annotations_section(
+                theme,
+                session,
+                slice,
+                time_unit,
+                &self.workspace,
+                search_query,
+            )
+        });
         let flows_card = selected_slice
             .as_ref()
             .and_then(|slice| flows_section(theme, session, slice, time_unit, &self.workspace));
@@ -84,7 +100,11 @@ impl InspectorPanel {
                             .child(title_leaf),
                     )
                     .when_some(focus_path, |this, path| {
-                        let label = if focus_slice.is_some() {
+                        let label = if focus_slice.as_ref().is_some_and(|s| s.sample) {
+                            t!("ui.sources.focus_sample")
+                        } else if jfr && focus_slice.is_some() {
+                            t!("ui.sources.focus_event")
+                        } else if focus_slice.is_some() {
                             t!("ui.inspector.focus_instance")
                         } else {
                             t!("ui.inspector.focus_slowest")
@@ -98,8 +118,8 @@ impl InspectorPanel {
                                     .on_click(move |_, _, cx| {
                                         let _ = focus_ws.update(cx, |ws, cx| {
                                             if let Some(ref s) = focus_slice {
-                                                ws.panels.timeline.update(cx, |panel, cx| {
-                                                    panel.focus_range(s.start_ns, s.end_ns(), cx)
+                                                ws.source_timeline().update(cx, |panel, cx| {
+                                                    panel.focus_slice(s, cx)
                                                 });
                                             } else if let Some(key) = &ws.selection {
                                                 ws.focus_marker(key.domain, path.clone(), cx);
@@ -115,9 +135,14 @@ impl InspectorPanel {
                     theme,
                     &slice,
                     selected_marker,
-                    world_start,
+                    session,
+                    shared_origin,
+                    clipped_duration,
                     time_unit,
                 ))
+            })
+            .when(jfr, |this| {
+                this.when_some(annotations_card.take(), |el, card| el.child(card))
             })
             .when_some(selected_marker, |this, marker| {
                 this.child(marker_summary_section(
@@ -125,6 +150,7 @@ impl InspectorPanel {
                     marker,
                     frame_count,
                     time_unit,
+                    jfr,
                 ))
             })
             .child(section(theme, t!("ui.inspector.debug_context")).child(linked_section))
@@ -134,15 +160,20 @@ impl InspectorPanel {
     }
 }
 
-fn instance_section(
+pub(crate) fn instance_section(
     theme: &Theme,
     slice: &SelectedSlice,
     marker: Option<&MarkerSummary>,
-    world_start: u64,
+    session: &TraceSession,
+    shared_origin: Option<i128>,
+    clipped_duration: Option<u64>,
     time_unit: TimeUnit,
 ) -> impl IntoElement + use<> {
+    let world_start = session.start_ns;
     let vs_mean = marker.and_then(|m| {
-        if m.stats.mean_ns <= 0.0 {
+        // Scoped statistics use clipped durations. Comparing the whole
+        // instance to that mean would incorrectly flag boundary events.
+        if clipped_duration.is_some() || m.stats.mean_ns <= 0.0 {
             return None;
         }
         let pct = (slice.dur_ns as f64 - m.stats.mean_ns) / m.stats.mean_ns * 100.0;
@@ -164,25 +195,74 @@ fn instance_section(
             false,
         )
         .into_any_element(),
-        kv_row(
-            theme,
-            t!("ui.inspector.depth"),
-            slice.depth.to_string(),
-            None,
+    ];
+    if !slice.sample {
+        rows.push(
+            kv_row(
+                theme,
+                t!("ui.inspector.depth"),
+                slice.depth.to_string(),
+                None,
+                false,
+            )
+            .into_any_element(),
+        );
+    }
+    // The ruler and cursor use the shared clock. Show the capture-local clock
+    // alongside it when the source has moved relative to the primary.
+    let shifted = shared_origin.filter(|origin| *origin != i128::from(world_start));
+    let mut time_row = |label, ns: i128, last| {
+        rows.push(
+            kv_row(
+                theme,
+                label,
+                format_duration(ns as f64, time_unit),
+                None,
+                last,
+            )
+            .into_any_element(),
+        );
+    };
+    if let Some(origin) = shifted {
+        time_row(
+            if slice.sample {
+                t!("ui.sources.axis_time")
+            } else {
+                t!("ui.sources.axis_start")
+            },
+            i128::from(slice.start_ns) - origin,
             false,
-        )
-        .into_any_element(),
+        );
+        if !slice.sample {
+            time_row(
+                t!("ui.sources.axis_end"),
+                i128::from(slice.end_ns()) - origin,
+                false,
+            );
+        }
+    }
+    time_row(
+        if slice.sample {
+            t!("ui.sources.sample_time")
+        } else if shifted.is_some() {
+            t!("ui.sources.local_start")
+        } else {
+            t!("ui.inspector.start")
+        },
+        i128::from(slice.start_ns) - i128::from(world_start),
+        slice.sample,
+    );
+    if slice.sample {
+        return section(theme, t!("ui.sources.sample_details")).child(kv_group(theme, rows));
+    }
+    rows.extend([
         kv_row(
             theme,
-            t!("ui.inspector.start"),
-            format_duration(slice.start_ns.saturating_sub(world_start) as f64, time_unit),
-            None,
-            false,
-        )
-        .into_any_element(),
-        kv_row(
-            theme,
-            t!("ui.inspector.end"),
+            if shifted.is_some() {
+                t!("ui.sources.local_end")
+            } else {
+                t!("ui.inspector.end")
+            },
             format_duration(slice.end_ns().saturating_sub(world_start) as f64, time_unit),
             None,
             false,
@@ -193,16 +273,33 @@ fn instance_section(
             t!("common.duration"),
             format_duration(slice.dur_ns as f64, time_unit),
             Some(theme.primary),
-            vs_mean.is_none(),
+            vs_mean.is_none() && clipped_duration.is_none(),
         )
         .into_any_element(),
-    ];
+    ]);
+    if let Some(ns) = clipped_duration {
+        rows.push(
+            kv_row(
+                theme,
+                t!("ui.sources.in_selection"),
+                format_duration(ns as f64, time_unit),
+                Some(theme.cyan),
+                true,
+            )
+            .into_any_element(),
+        );
+    }
     if let Some((text, color)) = vs_mean {
         rows.push(
             kv_row(theme, t!("ui.inspector.vs_mean"), text, Some(color), true).into_any_element(),
         );
     }
-    section(theme, t!("ui.inspector.this_instance")).child(kv_group(theme, rows))
+    let title = if session.source_format == SourceFormat::Jfr {
+        t!("ui.sources.event_details")
+    } else {
+        t!("ui.inspector.this_instance")
+    };
+    section(theme, title).child(kv_group(theme, rows))
 }
 
 fn marker_summary_section(
@@ -210,6 +307,7 @@ fn marker_summary_section(
     marker: &MarkerSummary,
     frame_count: usize,
     time_unit: TimeUnit,
+    jfr: bool,
 ) -> impl IntoElement + use<> {
     let stats = marker.stats;
     let inclusive = marker.inclusive_time_ns.max(1) as f64;
@@ -227,7 +325,11 @@ fn marker_summary_section(
         .into_any_element(),
         kv_row(
             theme,
-            t!("ui.common.calls"),
+            if jfr {
+                t!("ui.sources.events")
+            } else {
+                t!("ui.common.calls")
+            },
             format_count(stats.call_count),
             None,
             false,
@@ -324,61 +426,71 @@ fn marker_summary_section(
         .into_any_element(),
     ]);
 
-    section(theme, t!("ui.inspector.marker_summary"))
-        .child(
-            div()
-                .py_1()
-                .border_t_1()
-                .border_color(theme.table_row_border)
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .text_xs()
-                        .child(div().text_color(theme.cyan).child(tf!(
-                            "ui.inspector.self_pct",
-                            self_pct = format!("{:.0}", self_pct)
-                        )))
-                        .child(div().text_color(theme.muted_foreground).child(tf!(
-                            "ui.inspector.children_pct",
-                            v = format!("{:.0}", 100.0 - self_pct)
-                        ))),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(6.))
-                        .rounded(theme.radius)
-                        .bg(theme.muted)
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .w(gpui_kit::relative(self_pct as f32 / 100.0))
-                                .h_full()
-                                .bg(theme.cyan),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format_duration(marker.self_time_ns as f64, time_unit))
-                        .child(format_duration(children_total as f64, time_unit)),
-                ),
-        )
-        .child(kv_group(theme, rows))
+    section(
+        theme,
+        if jfr {
+            t!("ui.sources.event_summary")
+        } else {
+            t!("ui.inspector.marker_summary")
+        },
+    )
+    .child(
+        div()
+            .py_1()
+            .border_t_1()
+            .border_color(theme.table_row_border)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .text_xs()
+                    .child(div().text_color(theme.cyan).child(tf!(
+                        "ui.inspector.self_pct",
+                        self_pct = format!("{:.0}", self_pct)
+                    )))
+                    .child(div().text_color(theme.muted_foreground).child(tf!(
+                        "ui.inspector.children_pct",
+                        v = format!("{:.0}", 100.0 - self_pct)
+                    ))),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(6.))
+                    .rounded(theme.radius)
+                    .bg(theme.muted)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .w(gpui_kit::relative(self_pct as f32 / 100.0))
+                            .h_full()
+                            .bg(theme.cyan),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format_duration(marker.self_time_ns as f64, time_unit))
+                    .child(format_duration(children_total as f64, time_unit)),
+            ),
+    )
+    .child(kv_group(theme, rows))
 }
 
-fn annotations_section(
+pub(crate) fn annotations_section(
     theme: &Theme,
     session: &TraceSession,
     slice: &SelectedSlice,
+    time_unit: TimeUnit,
+    workspace: &WeakEntity<Workspace>,
+    search_query: &str,
 ) -> Option<AnyElement> {
     let track = session.tracks.iter().find(|t| t.id == slice.track_id)?;
     let anns = track.annotations_for(slice.depth, slice.slice_index);
@@ -390,15 +502,62 @@ fn annotations_section(
         .iter()
         .enumerate()
         .map(|(idx, ann)| {
-            let key = session.strings.get(ann.key_id).unwrap_or("key").to_owned();
+            let mut key = session.strings.get(ann.key_id).unwrap_or("key");
             let value = match &ann.value {
                 AnnotationValue::Bool(v) => v.to_string(),
                 AnnotationValue::Int(v) => v.to_string(),
+                AnnotationValue::Uint(v)
+                    if session.source_format == SourceFormat::Jfr && key.ends_with("_ns") =>
+                {
+                    key = match key {
+                        "time_ns" => t!("ui.sources.requested_sleep"),
+                        "timeout_ns" => t!("ui.sources.timeout"),
+                        "sum_of_pauses_ns" => t!("ui.sources.sum_of_pauses"),
+                        "longest_pause_ns" => t!("ui.sources.gc_pause"),
+                        _ => key,
+                    };
+                    format_duration(*v as f64, time_unit)
+                }
                 AnnotationValue::Uint(v) => format_count(*v),
                 AnnotationValue::Double(v) => format!("{v:.3}"),
                 AnnotationValue::String(sid) => session.strings.get(*sid).unwrap_or("").to_owned(),
             };
-            kv_row(theme, key, value, None, idx + 1 == count).into_any_element()
+            if session.source_format == SourceFormat::Jfr {
+                if key == "stack" {
+                    return jfr_stack(theme, &value, workspace, search_query);
+                }
+                let label = match key {
+                    "sample_kind" => t!("ui.sources.kind"),
+                    "osThreadId" => t!("ui.sources.os_thread_id"),
+                    "previousOwner" => t!("ui.sources.previous_owner"),
+                    "notifier" => t!("ui.sources.notifier"),
+                    "monitorClass" => t!("ui.sources.monitor_class"),
+                    "parkedClass" => t!("ui.sources.parked_class"),
+                    "timedOut" => t!("ui.sources.timed_out"),
+                    "until" => t!("ui.sources.until"),
+                    _ => key,
+                };
+                let value = if key == "sample_kind" {
+                    value.strip_prefix("jdk.").unwrap_or(&value).to_owned()
+                } else {
+                    value
+                };
+                return kv_row(
+                    theme,
+                    label.to_owned(),
+                    value.clone(),
+                    None,
+                    idx + 1 == count,
+                )
+                .id(("jfr-field", idx))
+                .tooltip(move |window, cx| {
+                    style::tooltip(value.clone(), cx.theme())
+                        .max_w(px(600.))
+                        .build(window, cx)
+                })
+                .into_any_element();
+            }
+            kv_row(theme, key.to_owned(), value, None, idx + 1 == count).into_any_element()
         })
         .collect::<Vec<_>>();
     Some(
@@ -406,6 +565,82 @@ fn annotations_section(
             .child(kv_group(theme, rows))
             .into_any_element(),
     )
+}
+
+fn jfr_stack(
+    theme: &Theme,
+    stack: &str,
+    workspace: &WeakEntity<Workspace>,
+    search_query: &str,
+) -> AnyElement {
+    let text = stack.replace(" ← ", "\n");
+    let frames = stack.split(" ← ").enumerate().map(|(i, frame)| {
+        let matched = !search_query.is_empty() && frame.to_lowercase().contains(search_query);
+        let workspace = workspace.clone();
+        let frame = frame.to_owned();
+        let method = frame.clone();
+        div()
+            .id(("jfr-stack-frame", i))
+            .test_support()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.accent))
+            .when(matched, |s| s.text_color(theme.cyan))
+            .on_click(move |_, window, cx| {
+                let _ = workspace.update(cx, |ws, cx| ws.search_stack_method(&method, window, cx));
+            })
+            .h(style::ROW)
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{i:02}")),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .whitespace_nowrap()
+                    .text_ellipsis_middle()
+                    .overflow_hidden()
+                    .child(frame.clone()),
+            )
+            .tooltip(move |window, cx| {
+                style::tooltip(tf!("ui.sources.search_stack", method = frame), cx.theme())
+                    .max_w(px(600.))
+                    .build(window, cx)
+            })
+    });
+    div()
+        .flex()
+        .flex_col()
+        .pb_1()
+        .text_size(style::DETAIL)
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(style::panel_label(theme, t!("ui.sources.stack")))
+                .child(
+                    style::icon_button(
+                        "inspector-copy-stack",
+                        IconName::Copy,
+                        t!("ui.sources.copy_stack"),
+                    )
+                    .size(style::CONTROL)
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                    }),
+                ),
+        )
+        .child(
+            div()
+                .font_family(theme.mono_font_family.clone())
+                .children(frames),
+        )
+        .into_any_element()
 }
 
 fn flows_section(

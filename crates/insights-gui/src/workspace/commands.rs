@@ -96,6 +96,7 @@ impl Workspace {
             .small()
             .group(CommandGroup::new().label(t!("ui.common.workspace")).items([
                 cmd_item!("ui.common.open_trace", OpenTrace),
+                cmd_item!("ui.sources.add", AddSource),
                 cmd_item!("ui.command.open_comparison", OpenComparison),
                 cmd_item!("ui.command.go_to_workspace", GoWorkspace),
                 cmd_item!("ui.common.compare_captures", GoCompare),

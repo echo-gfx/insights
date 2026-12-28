@@ -78,6 +78,7 @@ fn lod_merges_small_slices_and_tracks_active_duration_across_pixel_boundary() {
         &primitives[1],
         DrawPrimitive::Aggregate {
             depth: 1,
+            first_slice_index: 0,
             count: 2,
             active_duration_ns: 3,
             name_id: Some(7),
@@ -89,6 +90,7 @@ fn lod_merges_small_slices_and_tracks_active_duration_across_pixel_boundary() {
         &primitives[2],
         DrawPrimitive::Aggregate {
             depth: 1,
+            first_slice_index: 2,
             count: 1,
             active_duration_ns: 1,
             name_id: Some(8),

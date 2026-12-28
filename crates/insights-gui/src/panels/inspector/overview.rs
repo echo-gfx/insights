@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::theme::{ActiveTheme, Theme};
 use gpui_kit::component::{Disableable, Sizable};
-use gpui_kit::{AnyElement, Context, FontWeight, WeakEntity, div, prelude::*, px};
+use gpui_kit::{AnyElement, Context, FontWeight, TestSupportExt, WeakEntity, div, prelude::*, px};
 use insights_i18n::{t, tf, tr};
 use insights_model::TraceSession;
 use insights_query::GpuBubbleReport;
@@ -45,6 +45,52 @@ impl InspectorPanel {
             target_fps,
             budget_ns,
         } = params;
+
+        if session.source_format == insights_model::SourceFormat::Jfr {
+            let missing = session.tracks.is_empty() && session.counters.is_empty();
+            return div()
+                .flex()
+                .flex_col()
+                .gap(style::GROUP_GAP)
+                .child(
+                    section(theme, "JDK Flight Recorder")
+                        .children(session.warnings.iter().map(|warning| {
+                            div()
+                                .text_size(style::TEXT)
+                                .text_color(if missing {
+                                    theme.warning
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(tr(warning).to_owned())
+                        }))
+                        .when(!missing, |el| {
+                            el.child(kv_group(
+                                theme,
+                                vec![
+                                    kv_row(
+                                        theme,
+                                        t!("ui.common.tracks"),
+                                        session.tracks.len().to_string(),
+                                        None,
+                                        false,
+                                    )
+                                    .into_any_element(),
+                                    kv_row(
+                                        theme,
+                                        t!("ui.sources.counters"),
+                                        session.counters.len().to_string(),
+                                        None,
+                                        true,
+                                    )
+                                    .into_any_element(),
+                                ],
+                            ))
+                        }),
+                )
+                .child(section(theme, t!("ui.inspector.debug_context")).child(linked_section))
+                .into_any_element();
+        }
 
         let device = &session.device;
         let device_sub = match (device.backend.as_deref(), device.vendor.as_deref()) {
@@ -173,6 +219,7 @@ impl InspectorPanel {
                     let ws_jump = self.workspace.clone();
                     div()
                         .id(format!("inspector-slow-frame-{idx}"))
+                        .test_support()
                         .w_full()
                         .h(style::CONTROL)
                         .flex()
@@ -412,8 +459,7 @@ fn gpu_bubbles_overview_section(
                 .hover(|style| style.bg(theme.accent))
                 .on_click(move |_, _, cx| {
                     let _ = ws_jump.update(cx, |ws, cx| {
-                        ws.panels
-                            .timeline
+                        ws.source_timeline()
                             .update(cx, |panel, cx| panel.focus_range(start_ns, end_ns, cx));
                     });
                 })

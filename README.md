@@ -20,6 +20,12 @@ insights gui fixtures/tutorial/base.json --compare fixtures/tutorial/head.json
 
 Click **GBuffer** in **Regressions**. Both timelines align to the start of each recording's representative call, and the Inspector shows three calls per recording dropping from **9 ms to 5 ms** on average. Follow the [illustrated walkthrough](docs/getting-started.md) to trace frame-pacing spikes, copy debug context, export offline HTML reports, and link a real RenderDoc capture.
 
+To investigate a slow frame across **recordings from the same run**, open the frame timeline and add the other recording with `Ctrl+Alt+O`. Try the [JFR walkthrough](docs/getting-started.md#inspect-the-same-frame-in-jfr) without a JDK. Select frame **#71** to see a 6 ms GC pause, a sampled stack and a thread park that overlaps the frame for 3 ms.
+
+```sh
+insights gui fixtures/tutorial/base.json --add-source fixtures/tutorial/runtime.jfr.json --offset-ns 0
+```
+
 *Using Nix on Linux?* Enter the reproducible [development shell](flake.nix) before running Cargo:
 
 ```sh
@@ -35,6 +41,8 @@ The desktop app follows your system language and supports English and 简体中�
 | What you have | Where to start |
 | --- | --- |
 | Frame logs (PresentMon, MangoHud, or engine CSV/JSON) | Run `insights analyze PATH --fps 60` to flag spikes and inspect counter changes against nearby normal frames. |
+| Tracy and JFR from one run | Run `insights gui engine.tracy --add-source profile.jfr`. [Align a known instant](docs/guide.md#multiple-recordings-from-one-run) if the clock is uncalibrated, then select a slow frame. |
+| A JVM Flight Recording (`.jfr`) | Open `insights gui PATH` with the JDK `jfr` command available to inspect GC, waits, locks, I/O, CPU-load counters, and sampled stacks alongside timeline evidence. |
 | A Perfetto, Chrome Trace, Tracy, RGP, or SQLite timeline | Open `insights gui PATH`, search with `Ctrl+F`, select a slice, and press `Ctrl+Shift+C` to copy its debug context. |
 | A timeline alongside a native capture (`.rdc`, `.rgp`, `.tracy`, etc.) | Open the folder, click **Save manifest**, and bind the capture to a frame or pass. Press `Ctrl+Enter` to open a unique match. |
 | Before and after recordings | Run `insights compare BASE HEAD --domain gpu`, or generate a shareable report with `--format html -o comparison.html`. |
@@ -52,7 +60,7 @@ Run `insights doctor` to inspect built-in readers, detected viewers, and RenderD
   ```sh
   cargo build --locked -p insights-cli --no-default-features
   ```
-- **Built-in readers:** Perfetto (via Google `trace_processor_shell` + SQLite cache), Chrome Trace, CSV/JSON frame logs and timing exports, Windows PresentMon `.etl` (via PresentMon CLI + cache), Tracy (0.11.0–0.15.1 native + transparent `tracy-csvexport` fallback), AMD RGP queue timings, Nsight Systems SQLite (`.nsys-rep` via `nsys`), optional Nsight Graphics `.ngfx-gputrace` (via isolated `ngfx-trace`), Unreal `.utrace` (via `UnrealInsights`), PIX Timing & GPU Captures (isolated `PixStorage.dll` / `pixtool`), and RenderDoc `.rdc` (local replay with disk caching, falling back to header + thumbnail). A C/C++20 toolchain is required to compile the native readers. See the [CI workflow](.github/workflows/ci.yml) for tested Linux and Windows configurations.
+- **Built-in readers:** Perfetto (via Google `trace_processor_shell` + SQLite cache), Chrome Trace, CSV/JSON frame logs and timing exports, JFR (`jfr print --json` + cache), Windows PresentMon `.etl` (via PresentMon CLI + cache), Tracy (0.11.0–0.15.1 native + transparent `tracy-csvexport` fallback), AMD RGP queue timings, Nsight Systems SQLite (`.nsys-rep` via `nsys`), optional Nsight Graphics `.ngfx-gputrace` (via isolated `ngfx-trace`), Unreal `.utrace` (via `UnrealInsights`), PIX Timing & GPU Captures (isolated `PixStorage.dll` / `pixtool`), and RenderDoc `.rdc` (local replay with disk caching, falling back to header + thumbnail). A C/C++20 toolchain is required to compile the native readers. See the [CI workflow](.github/workflows/ci.yml) for tested Linux and Windows configurations.
 
 ## Documentation
 

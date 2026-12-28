@@ -35,7 +35,9 @@ impl TimelineViewport {
         self.visible
     }
     pub fn set_width(&mut self, width: f32) {
-        self.width_px = width.max(1.);
+        let width = width.max(1.);
+        self.crosshair_px = self.crosshair_px.map(|x| x / self.width_px * width);
+        self.width_px = width;
     }
     pub(crate) fn set_limits(&mut self, limits: Option<(i128, i128)>) {
         self.limits = limits.unwrap_or((self.world.0 as i128, self.world.1 as i128));
@@ -100,6 +102,26 @@ impl TimelineViewport {
         let pad = ((hi - lo) as f64 * padding_ratio.max(0.)).round() as i128;
         self.set_axis(lo - pad, hi + pad);
     }
+    /// Keep a measured frame in view (including shared-axis margins) when
+    /// focusing a sample, or show 5 ms on each side.
+    pub(crate) fn focus_sample(&mut self, timestamp_ns: u64) {
+        let point = i128::from(timestamp_ns);
+        if self
+            .measure
+            .is_some_and(|(lo, hi)| (lo..hi).contains(&point))
+        {
+            self.focus_measure();
+        } else {
+            self.set_axis(point - 5_000_000, point + 5_000_000);
+        }
+    }
+
+    pub(crate) fn focus_measure(&mut self) {
+        if let Some((lo, hi)) = self.measure {
+            let pad = (hi - lo) / 5;
+            self.set_axis(lo - pad, hi + pad);
+        }
+    }
     pub fn reset(&mut self) {
         self.visible = self.limits;
         self.crosshair_px = None;
@@ -107,6 +129,14 @@ impl TimelineViewport {
     }
     pub fn set_measure_range(&mut self, range: Option<(u64, u64)>) {
         self.measure = range.map(|(a, b)| (a.min(b) as i128, a.max(b) as i128));
+    }
+    /// Keep pointer gestures in presentation coordinates. Clipping here would
+    /// discard valid parts of a selection on other, longer recordings.
+    pub(crate) fn measure_axis(&mut self, a: i128, b: i128) {
+        self.measure = Some((a.min(b), a.max(b)));
+    }
+    pub(crate) fn measured_axis(self) -> Option<(i128, i128)> {
+        self.measure.filter(|(a, b)| a < b)
     }
     pub fn measure_range(self) -> Option<(u64, u64)> {
         self.measure
@@ -117,6 +147,15 @@ impl TimelineViewport {
         self.visible.0
             + ((x as f64 / self.width_px as f64).clamp(0., 1.) * self.visible_duration() as f64)
                 .round() as i128
+    }
+    /// Hit testing uses a half-open data area. Check the pixel before
+    /// rounding the time so even the last half of a 1 ns view is usable.
+    pub(crate) fn local_time_at(self, x: f32) -> Option<u64> {
+        let (lo, hi) = self.visible_range();
+        if !(self.project(lo.into())..self.project(hi.into())).contains(&x) {
+            return None;
+        }
+        Some(self.timestamp_at(x).min(hi - 1))
     }
     pub fn timestamp_at(self, x: f32) -> u64 {
         self.time_on_axis(x)
@@ -148,6 +187,10 @@ impl TimelineViewport {
     pub fn crosshair(self) -> Option<f32> {
         self.crosshair_px
     }
+    /// A mirrored pointer can be visible before or after this recording.
+    pub(crate) fn local_crosshair(self) -> Option<u64> {
+        self.local_time_at(self.crosshair_px?)
+    }
     pub fn set_crosshair(&mut self, x: Option<f32>) {
         self.crosshair_px = x.map(|x| x.clamp(0., self.width_px));
     }
@@ -173,6 +216,21 @@ mod tests {
         let mut viewport = TimelineViewport::new(0, 100, 80.0);
         viewport.set_crosshair(Some(100.0));
         assert_eq!(viewport.crosshair(), Some(80.0));
+        viewport.set_width(120.);
+        assert_eq!(viewport.crosshair(), Some(120.0));
+    }
+
+    #[test]
+    fn sample_focus_preserves_only_a_containing_frame() {
+        let mut view = TimelineViewport::new(0, 100_000_000, 500.);
+        view.set_measure_range(Some((18_000_000, 38_000_000)));
+        view.focus_sample(19_000_000);
+        assert_eq!(view.axis(), (14_000_000, 42_000_000));
+        view.focus_sample(38_000_000);
+        assert_eq!(view.axis(), (33_000_000, 43_000_000));
+        view.focus_sample(0);
+        assert_eq!(view.axis(), (0, 10_000_000));
+        assert_eq!(view.measure_range(), Some((18_000_000, 38_000_000)));
     }
 
     #[test]
@@ -206,6 +264,19 @@ mod tests {
         assert_eq!(a.x_at(20), b.x_at(380));
         a.set_limits(None);
         assert_eq!(a.axis().0, 0);
+    }
+
+    #[test]
+    fn one_nanosecond_source_has_no_hits_in_either_margin() {
+        let mut view = TimelineViewport::new(0, 1, 300.);
+        view.set_limits(Some((-1, 2)));
+        view.reset();
+        assert_eq!(view.local_time_at(99.9), None);
+        assert_eq!(view.local_time_at(100.), Some(0));
+        assert_eq!(view.local_time_at(199.9), Some(0));
+        assert_eq!(view.local_time_at(200.), None);
+        view.set_axis(-1, 0);
+        assert_eq!(view.local_time_at(299.9), None);
     }
 
     #[test]

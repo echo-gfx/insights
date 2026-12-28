@@ -1,6 +1,12 @@
 //! Shared metrics and primitives for the workbench chrome and property lists.
 //! Data marks, ruler ticks and hit targets in the timeline have their own scale.
-use gpui_kit::component::{Sizable, button::Button, theme::Theme, tooltip::Tooltip};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    Icon, Sizable,
+    button::{Button, ButtonVariants},
+    theme::Theme,
+    tooltip::Tooltip,
+};
 use gpui_kit::{
     AnimationExt, AnyElement, Div, ElementId, FontWeight, Hsla, Pixels, SharedString, div,
     prelude::*, px,
@@ -44,6 +50,16 @@ pub(crate) fn button(id: impl Into<ElementId>) -> Button {
         .h(CONTROL)
         .px_2()
         .rounded(BUTTON_RADIUS)
+}
+
+pub(crate) fn icon_button(id: &'static str, icon: IconName, label: &'static str) -> Button {
+    button(id)
+        .ghost()
+        .size(TITLE_BUTTON)
+        .p_0()
+        .accessibility_label(label)
+        .tooltip(label)
+        .child(Icon::new(icon).size_4())
 }
 
 pub(crate) fn floating<S: Styled>(surface: S, theme: &Theme) -> S {

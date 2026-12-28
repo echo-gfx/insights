@@ -38,6 +38,10 @@ enum Command {
         source: Option<PathBuf>,
         #[arg(long)]
         compare: Option<PathBuf>,
+        #[arg(long, value_name = "PATH", requires = "source", conflicts_with = "compare", help = t!("cli.app.add_source"))]
+        add_source: Vec<PathBuf>,
+        #[arg(long, value_name = "NS", requires = "add_source", allow_negative_numbers = true, help = t!("cli.app.offset_ns"))]
+        offset_ns: Vec<i64>,
     },
     #[command(about = t!("cli.app.analyze_spikes_over_budget_runs"))]
     Analyze {
@@ -285,7 +289,26 @@ fn run(command: Option<Command>) -> Result<()> {
     };
     match command {
         #[cfg(feature = "gui")]
-        Command::Gui { source, compare } => insights_gui::run(source, compare),
+        Command::Gui {
+            source,
+            compare,
+            add_source,
+            offset_ns,
+        } => {
+            ensure!(
+                offset_ns.is_empty() || offset_ns.len() == add_source.len(),
+                t!("cli.app.offset_count")
+            );
+            let additional = add_source
+                .into_iter()
+                .enumerate()
+                .map(|(index, path)| insights_gui::AdditionalSource {
+                    path,
+                    offset_ns: offset_ns.get(index).copied(),
+                })
+                .collect();
+            insights_gui::run_with_sources(source, compare, additional);
+        }
         Command::Analyze {
             path,
             options,

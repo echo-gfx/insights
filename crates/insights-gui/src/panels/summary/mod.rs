@@ -206,12 +206,16 @@ impl Render for SummaryPanel {
             ws.active_time_range
         };
         let filters = self.filters.clone();
-        let range_label = scope.map(|(lo, hi)| {
-            tf!(
-                "ui.summary.range_x",
-                v = format_duration((hi - lo) as f64, filters.unit)
-            )
-        });
+        let range_label = if !diff && ws.scope_uncovered() {
+            Some(t!("ui.sources.no_coverage").to_owned())
+        } else {
+            scope.map(|(lo, hi)| {
+                tf!(
+                    "ui.summary.range_x",
+                    v = format_duration((hi - lo) as f64, filters.unit)
+                )
+            })
+        };
         let table = self.table.clone();
         let count = table.update(cx, |table, cx| {
             let d = table.delegate_mut();

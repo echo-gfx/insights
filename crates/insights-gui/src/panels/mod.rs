@@ -2,7 +2,7 @@
 
 use insights_i18n::{t, tf, tr};
 mod bottom_up;
-mod inspector;
+pub(crate) mod inspector;
 mod sessions;
 mod summary;
 mod timeline;
@@ -17,12 +17,13 @@ use gpui_kit::{AnyElement, App, Entity, IntoElement, WeakEntity, Window, div, pr
 
 use insights_model::TraceSession;
 
-use crate::workspace::Workspace;
+use crate::workspace::{SourceStack, Workspace};
 
 /// Handles to the workbench panel entities so the workspace can forward
 /// actions (zoom, pan, focus-on-slice) and repaints without rebuilding layout.
 pub(crate) struct WorkbenchPanels {
     pub timeline: Entity<TimelinePanel>,
+    pub stack: Entity<SourceStack>,
     pub summary: Entity<SummaryPanel>,
     pub call_tree: Entity<SessionsPanel>,
     pub bottom_up: Entity<BottomUpPanel>,
@@ -37,6 +38,7 @@ impl WorkbenchPanels {
         cx: &mut App,
     ) -> Self {
         Self {
+            stack: cx.new(|_| SourceStack(workspace.clone())),
             timeline: cx.new(|cx| TimelinePanel::new(workspace.clone(), session, cx)),
             summary: cx.new(|cx| SummaryPanel::new(workspace.clone(), window, cx)),
             call_tree: cx.new(|cx| SessionsPanel::new(workspace.clone(), cx)),
@@ -50,6 +52,7 @@ impl WorkbenchPanels {
         App::notify(cx, self.call_tree.entity_id());
         App::notify(cx, self.bottom_up.entity_id());
         App::notify(cx, self.timeline.entity_id());
+        App::notify(cx, self.stack.entity_id());
         App::notify(cx, self.summary.entity_id());
         App::notify(cx, self.inspector.entity_id());
     }
@@ -72,19 +75,28 @@ fn analysis_scope(workspace: &WeakEntity<Workspace>, cx: &App) -> Option<AnyElem
         button::{Button, ButtonVariants},
         theme::ActiveTheme,
     };
-    let (range, filter, unit, loading) = workspace
+    let (range, uncovered, filter, unit, loading) = workspace
         .read_with(cx, |ws, _| {
             (
                 ws.active_time_range,
+                ws.scope_uncovered(),
                 ws.domain_filter,
                 ws.prefs.time_unit,
                 ws.active_time_range.is_some() && ws.scoped_markers.is_none(),
             )
         })
         .ok()?;
-    if range.is_none() && filter.is_none() {
+    if range.is_none() && !uncovered && filter.is_none() {
         return None;
     }
+    let range_label = if uncovered {
+        Some(t!("ui.sources.no_coverage").to_owned())
+    } else {
+        range.map(|(start, end)| {
+            let duration = crate::session::format_duration((end - start) as f64, unit);
+            tf!("ui.mod.range_x", duration = duration)
+        })
+    };
     let clear_range = workspace.clone();
     let clear_domain = workspace.clone();
     Some(
@@ -98,16 +110,12 @@ fn analysis_scope(workspace: &WeakEntity<Workspace>, cx: &App) -> Option<AnyElem
             .bg(cx.theme().sidebar)
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .when_some(range, move |el, (start, end)| {
-                let duration = crate::session::format_duration((end - start) as f64, unit);
-                el.child(
-                    Button::new("clear-range")
-                        .xsmall()
-                        .label(tf!("ui.mod.range_x", duration = duration))
-                        .on_click(move |_, _, cx| {
-                            let _ = clear_range.update(cx, |ws, cx| ws.clear_time_range(cx));
-                        }),
-                )
+            .when_some(range_label, move |el, label| {
+                el.child(Button::new("clear-range").xsmall().label(label).on_click(
+                    move |_, _, cx| {
+                        let _ = clear_range.update(cx, |ws, cx| ws.clear_time_range(cx));
+                    },
+                ))
             })
             .when_some(filter, move |el, domain| {
                 el.child(

@@ -36,6 +36,7 @@ pub const SUPPORTED_TRACE_EXTENSIONS: &[&str] = &[
     "ngfx-capture",
     "ngfx-bincap",
     "rdc",
+    "jfr",
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -97,6 +98,8 @@ impl ManifestAsset {
             | ManifestAssetKind::PresentMon => 2,
             ManifestAssetKind::Unreal if ext == "csv" => 2,
             ManifestAssetKind::Tracy => 3,
+            // Prefer frame-bearing traces when discovering a Tracy + JFR directory.
+            ManifestAssetKind::Jfr => 4,
             ManifestAssetKind::NsightSystems if matches!(ext.as_str(), "sqlite" | "sqlite3") => 4,
             ManifestAssetKind::Pix => 5,
             ManifestAssetKind::RadeonGpuProfiler => 6,
@@ -132,6 +135,7 @@ pub enum ManifestAssetKind {
     #[serde(alias = "mangohud")]
     MangoHud,
     Unreal,
+    Jfr,
     NsightSystems,
     NsightGraphics,
     Pix,
@@ -150,6 +154,7 @@ impl ManifestAssetKind {
             Self::PresentMon => "PresentMon",
             Self::MangoHud => "MangoHud",
             Self::Unreal => "Unreal Insights",
+            Self::Jfr => "JDK Flight Recorder",
             Self::NsightSystems => "Nsight Systems",
             Self::NsightGraphics => "Nsight Graphics",
             Self::Pix => "PIX",
@@ -162,6 +167,9 @@ impl ManifestAssetKind {
             .unwrap_or_default()
             .to_string_lossy()
             .to_lowercase();
+        if name.trim_end_matches(".gz").ends_with(".jfr.json") {
+            return Self::Jfr;
+        }
         match name
             .trim_end_matches(".gz")
             .rsplit_once('.')
@@ -178,6 +186,7 @@ impl ManifestAssetKind {
             "wpix" | "pix3" => Self::Pix,
             "ngfx-gputrace" | "ngfx-capture" | "ngfx-bincap" => Self::NsightGraphics,
             "utrace" => Self::Unreal,
+            "jfr" => Self::Jfr,
             _ => Self::Attachment,
         }
     }
@@ -582,6 +591,65 @@ pub fn save_binding_checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracy_and_jfr_keep_their_local_times_and_align_via_manifest_metadata() {
+        use insights_model::{SourceFormat, TimeMapping};
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name);
+        insights_tracy::write_sample_file(&path("engine.tracy")).unwrap();
+        fs::write(
+            path("runtime.jfr.json"),
+            br#"{"recording":{"events":[
+                {"type":"jdk.ThreadPark","values":{"startTime":"2026-01-01T00:00:00.002000001Z","duration":"PT0.003S"}}
+            ]}}"#,
+        ).unwrap();
+
+        // Discover the frame-bearing file first. A directory alone does not
+        // establish a clock association and opening it leaves JFR as a link.
+        let bare = crate::open(root.path()).unwrap();
+        assert_eq!(bare.primary.kind, ManifestAssetKind::Tracy);
+        assert_eq!(bare.linked_assets.len(), 1);
+        assert_eq!(bare.linked_assets[0].kind, ManifestAssetKind::Jfr);
+        let raw = crate::open(&bare.linked_assets[0].path).unwrap().session;
+        assert!(TimeMapping::calibrated(&bare.session, &raw).is_none());
+
+        fs::write(path("engine.manifest.json"), br#"{
+            "schema_version":1, "name":"engine",
+            "metadata":{"run_id":"game","clock_id":"unix_realtime","clock_origin_ns":1767225600000000000,"clock_error_ns":7000},
+            "assets":[{"kind":"tracy","path":"engine.tracy","primary":true}]
+        }"#).unwrap();
+        fs::write(
+            path("runtime.manifest.json"),
+            br#"{
+            "schema_version":1, "name":"JVM",
+            "metadata":{"run_id":"game","clock_error_ns":3000},
+            "assets":[{"kind":"jfr","path":"runtime.jfr.json","primary":true}]
+        }"#,
+        )
+        .unwrap();
+        let engine = crate::open(&path("engine.manifest.json")).unwrap().session;
+        let runtime = crate::open(&path("runtime.manifest.json")).unwrap().session;
+        assert_eq!(engine.source_format, SourceFormat::Tracy);
+        assert_eq!(runtime.source_format, SourceFormat::Jfr);
+        let [frame] = engine.frames.as_slice() else {
+            panic!("expected one frame")
+        };
+        assert_eq!((frame.start_ns, frame.end_ns), (1_000_000, 4_500_000));
+        assert!(runtime.frames.is_empty());
+        let park = runtime.tracks[0].slice(0, 0).unwrap();
+        assert_eq!((park.start_ns, park.end_ns()), (0, 3_000_000));
+        let (map, error) = TimeMapping::calibrated(&engine, &runtime).unwrap();
+        assert_eq!(error, 10_000);
+        assert_eq!(map.to_axis(park.start_ns.into()), 2_000_001);
+        assert_eq!(
+            map.clip_to_source(
+                (frame.start_ns.into(), frame.end_ns.into()),
+                (runtime.start_ns, runtime.end_ns)
+            ),
+            Some((0, 2_499_999))
+        );
+    }
 
     #[test]
     fn resolves_relative_assets_from_manifest_directory() {

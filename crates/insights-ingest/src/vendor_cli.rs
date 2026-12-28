@@ -6,6 +6,7 @@
 //! - `.utrace` via `UnrealInsights -OpenTraceFile=... -NoUI -AutoQuit -ExecOnAnalysisCompleteCmd=@=<rsp>`
 //! - PIX GPU Capture (`.wpix` / `.pix3` non-SQLite) via `pixtool open-capture ... save-event-list ... --counters=*`
 //! - Unsupported/future `.tracy` versions via `tracy-csvexport -u` / `-g`
+//! - JVM `.jfr` recordings via `jfr print --json`
 //! - Optional `.ngfx-gputrace` via subprocess-isolated `ngfx-trace` (`INSIGHTS_NGFX_TRACE`) with `viewer_only` fallback
 //! - Windows `.etl` recordings via Intel PresentMon CLI (`PresentMon --etl_file ... --output_file ...`) with `viewer_only` fallback
 
@@ -20,7 +21,7 @@ use anyhow::{Context, Result, bail, ensure};
 use csv::ReaderBuilder;
 use insights_model::{AnnotationValue, RawAnnotation, SourceFormat, TraceSession, TrackDomain};
 use insights_tools::cache::{self, FileFingerprint};
-use insights_tools::process::run_with_timeout;
+use insights_tools::process::{CancelToken, run_stdout_to_file, run_with_timeout};
 use insights_tools::{ToolKind, canonical_path, discover};
 
 use crate::events::{Events, ZoneRecord};
@@ -61,6 +62,65 @@ fn cache_key_for(capture_path: &Path, tool_exe: &Path, extension: &str) -> Resul
         &variant,
         extension,
     ))
+}
+
+/// Open a JFR recording through the official `jfr print --json` exporter.
+/// When the JDK CLI is unavailable, leave the recording available to JDK Mission Control.
+pub fn open_jfr(
+    path: &Path,
+    use_cache: bool,
+    cancel: Option<&CancelToken>,
+) -> Result<TraceSession> {
+    ensure_non_empty_file(path)?;
+    let Some(tool) = discover(ToolKind::Jfr) else {
+        return crate::viewer_only(
+            path,
+            SourceFormat::Jfr,
+            "Open this recording in JDK Mission Control, or install the JDK `jfr` command and set INSIGHTS_JFR for timeline import.",
+        );
+    };
+
+    let events = crate::jfr::EVENTS.join(",");
+    let flags = ["print", "--json", "--stack-depth", "8", "--events", &events];
+    let key = cache::cache_key(
+        CONVERTER_SCHEMA_VERSION,
+        path,
+        &FileFingerprint::from_path(path)?,
+        &cache::tool_variant_with(&tool.executable, flags.join(" ").as_bytes()),
+        "json",
+    );
+    let capture = canonical_path(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut parsed = None;
+    let artifact = cache::get_or_build_file::<anyhow::Error, _>(
+        "jfr",
+        Some("INSIGHTS_JFR_CACHE_DIR"),
+        &key,
+        "events.json",
+        use_cache,
+        |staged| {
+            let mut command = Command::new(&tool.executable);
+            let output = run_stdout_to_file(
+                command.args(flags).arg(&capture),
+                fs::File::create(staged)?,
+                converter_timeout(),
+                cancel,
+            )
+            .with_context(|| format!("running jfr print via '{}'", tool.executable.display()))?;
+            ensure!(
+                output.status.success(),
+                "jfr print failed ({}): {}",
+                output.status,
+                output.stderr_lossy()
+            );
+            // A truncated or malformed export must never poison the cache.
+            parsed = Some(crate::jfr::parse_file(staged, cancel)?);
+            Ok(())
+        },
+    )?;
+    match parsed {
+        Some(session) => Ok(session),
+        None => crate::jfr::parse_file(artifact.path(), cancel),
+    }
 }
 
 fn os_arg(prefix: &str, path: &Path) -> OsString {
@@ -1048,6 +1108,125 @@ pub(crate) mod tests {
         assert_eq!(third.total_slice_count(), 2);
         let call_count = fs::read_to_string(&calls_log).unwrap().lines().count();
         assert_eq!(call_count, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn jfr_converts_via_official_cli_caches_result_and_falls_back_when_missing() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let capture = dir.path().join("profile.jfr");
+        fs::write(&capture, b"fake-jfr-recording").unwrap();
+
+        let export = dir.path().join("events.json");
+        fs::write(
+            &export,
+            r#"{"recording":{"events":[{"type":"jdk.GarbageCollection","values":{"startTime":"2025-01-02T03:04:05Z","duration":"PT0.001S","eventThread":{"javaThreadId":0,"osName":"VM Thread"},"name":"G1New"}}]}}"#,
+        )
+        .unwrap();
+        let calls_log = dir.path().join("jfr_calls.log");
+        let mock_jfr = dir.path().join("jfr");
+        write_executable_script(
+            &mock_jfr,
+            &format!(
+                "#!/bin/sh\necho called >> \"{}\"\ncat \"{}\"\n",
+                calls_log.display(),
+                export.display()
+            ),
+        );
+
+        let cache_dir = dir.path().join("cache");
+        let mut guard = EnvGuard::new();
+        guard.set("INSIGHTS_JFR", &mock_jfr);
+        guard.set("INSIGHTS_JFR_CACHE_DIR", &cache_dir);
+
+        let first = crate::open(&capture).unwrap().session;
+        assert_eq!(first.source_format, SourceFormat::Jfr);
+        assert_eq!(first.total_slice_count(), 1);
+        assert_eq!(first.metadata.clock_id.as_deref(), Some("unix_realtime"));
+
+        let second = crate::open(&capture).unwrap().session;
+        assert_eq!(second.total_slice_count(), 1);
+        assert_eq!(fs::read_to_string(&calls_log).unwrap().lines().count(), 1);
+
+        let third = crate::open_with_options(
+            &capture,
+            crate::OpenOptions {
+                no_cache: true,
+                ..crate::OpenOptions::default()
+            },
+        )
+        .unwrap()
+        .session;
+        assert_eq!(third.total_slice_count(), 1);
+        assert_eq!(fs::read_to_string(&calls_log).unwrap().lines().count(), 2);
+
+        guard.set("INSIGHTS_JFR", dir.path().join("missing-jfr"));
+        guard.remove("PATH");
+        let fallback = crate::open(&capture).unwrap().session;
+        assert_eq!(fallback.source_format, SourceFormat::Jfr);
+        assert!(fallback.tracks.is_empty());
+        assert!(fallback.warnings[0].contains("JDK Mission Control"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_failed_and_cancelled_jfr_exports_are_never_published() {
+        use std::thread;
+        let _lock = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let capture = dir.path().join("profile.jfr");
+        fs::write(&capture, b"recording").unwrap();
+        let mock_jfr = dir.path().join("jfr");
+        let cache_dir = dir.path().join("cache");
+        let mut guard = EnvGuard::new();
+        guard.set("INSIGHTS_JFR", &mock_jfr);
+        guard.set("INSIGHTS_JFR_CACHE_DIR", &cache_dir);
+
+        let empty = || !cache_dir.exists() || fs::read_dir(&cache_dir).unwrap().next().is_none();
+        write_executable_script(
+            &mock_jfr,
+            "#!/bin/sh\nprintf '{\"recording\":{\"events\":['\n",
+        );
+        let err = crate::open(&capture).unwrap_err();
+        assert!(format!("{err:#}").contains("decode JFR JSON"));
+        assert!(empty());
+        write_executable_script(&mock_jfr, "#!/bin/sh\nprintf 'JFR failure' >&2\nexit 9\n");
+        let err = crate::open(&capture).unwrap_err();
+        assert!(format!("{err:#}").contains("JFR failure"));
+        assert!(empty());
+
+        let ready = dir.path().join("started");
+        write_executable_script(
+            &mock_jfr,
+            &format!(
+                "#!/bin/sh\nprintf '{{'\n: > \"{}\"\nsleep 30\n",
+                ready.display()
+            ),
+        );
+        let cancel = CancelToken::new();
+        let token = cancel.clone();
+        let trigger = thread::spawn(move || {
+            for _ in 0..200 {
+                if ready.is_file() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            token.cancel();
+            assert!(ready.is_file());
+        });
+        let err = crate::open_with_options(
+            &capture,
+            crate::OpenOptions {
+                cancel: Some(cancel),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        trigger.join().unwrap();
+        assert!(crate::is_cancelled(&err), "{err:#}");
+        assert!(empty());
     }
 
     #[cfg(unix)]

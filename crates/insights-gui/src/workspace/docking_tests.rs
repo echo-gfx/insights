@@ -425,7 +425,7 @@ fn session_menu_keyboard_navigation_focuses_external_tools(cx: &mut TestAppConte
     cx.run_until_parked();
     // There are no recent files in this fixture. Navigate through the
     // details submenu and back, then choose the following entry.
-    cx.simulate_keystrokes("down down down right");
+    cx.simulate_keystrokes("down down down down right");
     advance_frame(&mut cx, 50);
     cx.update(|window, _| assert!(window.find("submenu").visible()));
     cx.simulate_keystrokes("left down enter");
@@ -903,9 +903,18 @@ fn linked_views_swap_references_and_keep_workspace_selection_separate(cx: &mut T
                 a.axis().0 - anchors[0] as i128,
                 b.axis().0 - anchors[1] as i128
             );
+            let guides =
+                |ws: &Workspace| [0, 1].map(|i| ws.timeline_reference(TimelineTarget::Compare(i)));
+            assert_eq!(guides(ws), [None, None]);
             ws.set_anchor(0, cx);
+            assert_eq!(guides(ws), [Some(anchors[0].into()), None]);
             ws.set_anchor(1, cx);
             assert!(ws.pair.locked);
+            assert_eq!(guides(ws), anchors.map(|ns| Some(ns.into())));
+            assert_eq!(
+                ws.timeline_reference(TimelineTarget::Source(SourceId::PRIMARY)),
+                None
+            );
             ws.swap_comparison(cx);
         })
     });
@@ -925,6 +934,53 @@ fn linked_views_swap_references_and_keep_workspace_selection_separate(cx: &mut T
             );
             assert_eq!(base[3].frame_number, 303);
         })
+    });
+}
+
+#[gpui_kit::test]
+fn compare_reference_preserves_independent_zoom_and_measurements(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, true);
+    let anchors = cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            let anchors = ws.pair.anchors.unwrap();
+            ws.set_anchor(0, cx);
+            ws.pair.active = 1;
+            ws.pair.timelines[1].update(cx, |panel, _| {
+                panel.viewport.set_axis(0, 1_000_000);
+            });
+            ws.set_anchor(1, cx);
+            for (panel, anchor) in ws.pair.timelines.iter().zip(anchors) {
+                let (lo, hi) = panel.read(cx).viewport.axis();
+                assert_eq!(hi - lo, 1_000_000);
+                assert_eq!((lo + hi) / 2, i128::from(anchor));
+            }
+            ws.toggle_link(cx);
+            for (i, panel) in ws.pair.timelines.iter().enumerate() {
+                panel.update(cx, |panel, _| {
+                    panel.viewport.set_axis(0, (i as i128 + 1) * 1_000_000);
+                    panel
+                        .viewport
+                        .set_measure_range(Some((anchors[i], anchors[i] + 100)));
+                });
+            }
+            anchors
+        })
+    });
+    cx.simulate_resize(size(px(720.), px(460.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("pair-reference", cx));
+    cx.run_until_parked();
+    ws.read_with(&cx, |ws, cx| {
+        assert!(!ws.pair.linked && ws.pair.locked);
+        assert_eq!(ws.pair.active, 1);
+        for (i, panel) in ws.pair.timelines.iter().enumerate() {
+            let view = panel.read(cx).viewport;
+            let (lo, hi) = view.axis();
+            assert_eq!((lo + hi) / 2, i128::from(anchors[i]));
+            assert_eq!(hi - lo, (i as i128 + 1) * 1_000_000);
+            assert_eq!(view.measure_range(), Some((anchors[i], anchors[i] + 100)));
+        }
     });
 }
 
@@ -1319,3 +1375,6 @@ fn saved_folder_keeps_the_open_primary(cx: &mut TestAppContext) {
         d.join("frames.csv")
     );
 }
+
+#[path = "source_tests.rs"]
+mod source_tests;

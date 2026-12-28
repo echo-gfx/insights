@@ -28,6 +28,120 @@ fn json_cmd(dir: &Path, args: &[&str], code: i32) -> Value {
 }
 
 #[test]
+#[cfg(feature = "gui")]
+fn related_recordings_require_a_primary_and_one_or_no_offsets_per_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let d = temp.path();
+    let help = invoke(d, &["gui", "--help", "--lang", "zh-CN"], 0);
+    let text = String::from_utf8_lossy(&help.stdout);
+    assert!(text.contains("--add-source") && text.contains("--offset-ns"));
+    for invalid in [
+        &["gui", "--add-source", "j.jfr"][..],
+        &["gui", "main.tracy", "--offset-ns", "0"],
+        &[
+            "gui",
+            "main.tracy",
+            "--compare",
+            "head.tracy",
+            "--add-source",
+            "j.jfr",
+        ],
+        &[
+            "gui",
+            "main.tracy",
+            "--add-source",
+            "j.jfr",
+            "--offset-ns",
+            "bad",
+        ],
+    ] {
+        invoke(d, invalid, 1);
+    }
+    let out = invoke(
+        d,
+        &[
+            "gui",
+            "main.tracy",
+            "--add-source",
+            "j.jfr",
+            "--add-source",
+            "trace.json",
+            "--offset-ns",
+            "-900000",
+            "--lang",
+            "en",
+        ],
+        1,
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("one --offset-ns per --add-source"));
+}
+
+#[test]
+fn doctor_finds_the_jfr_exporter_in_java_home_after_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("test jdk");
+    let on_path = temp.path().join("user bin");
+    let tool = |dir: &Path| {
+        fs::create_dir_all(dir).unwrap();
+        let path = dir.join(format!("jfr{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&path, b"test-only").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    };
+    let jdk_tool = tool(&home.join("bin"));
+    let discover = |java_home: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_insights"))
+            .current_dir(temp.path())
+            .env_remove("INSIGHTS_JFR")
+            .env("XDG_CONFIG_HOME", temp.path())
+            .env("PATH", &on_path)
+            .env("JAVA_HOME", java_home)
+            .args(["doctor", "--format", "json"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["env"] == "INSIGHTS_JFR")
+            .unwrap()["executable"]
+            .clone()
+    };
+    assert_eq!(discover(&home), json!(jdk_tool));
+    assert_eq!(discover(Path::new("test jdk")), discover(Path::new("")));
+    let path_tool = tool(&on_path);
+    assert_eq!(discover(&home), json!(path_tool));
+}
+
+#[test]
+fn jfr_export_is_analyzable_without_a_jdk_or_inferred_frames() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/tutorial");
+    let a = json_cmd(&dir, &["analyze", "runtime.jfr.json"], 0);
+    assert!(a["frames"].is_null());
+    assert_eq!(a["counters"][0]["name"], "JVM user CPU");
+    assert_eq!(a["counters"][0]["count"], 3);
+    assert_eq!(a["scheduling"]["waits_ns"]["CPU wait"], 2_000_000);
+    assert_eq!(a["scheduling"]["waits_ns"]["CPU park"], 8_000_000);
+    assert!(
+        a["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().is_some_and(|s| s.contains("point observations")))
+    );
+}
+
+#[test]
 fn language_flag_applies_to_help_and_rejects_unknown_locale() {
     let temp = tempfile::tempdir().unwrap();
     for args in [
@@ -594,6 +708,8 @@ fn doctor_reports_new_tools_and_clears_decode_cache() {
     assert!(tool_names.contains(&"Perfetto Trace Processor"));
     assert!(tool_names.contains(&"Nsight GPU Trace CLI"));
     assert!(tool_names.contains(&"PIX CLI"));
+    assert!(tool_names.contains(&"JDK Flight Recorder CLI"));
+    assert!(tool_names.contains(&"JDK Mission Control"));
     assert_eq!(before["decode_cache"]["files"], 1);
     assert_eq!(before["decode_cache"]["bytes"], 9);
 

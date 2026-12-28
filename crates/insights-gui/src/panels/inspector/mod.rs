@@ -5,6 +5,8 @@
 mod overview;
 mod selection;
 
+pub(crate) use selection::{annotations_section, instance_section};
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -56,19 +58,30 @@ impl Render for InspectorPanel {
             gpu_bubbles,
             selection,
             selected_slice,
+            search_query,
+            shared_origin,
+            clipped_duration,
+            scoped,
             markers,
+            evidence,
             linked_section,
             time_unit,
             target_fps,
             budget_ns,
         )) = self.workspace.read_with(cx, |ws, _| {
+            let slot = ws.active_slot();
             (
-                ws.base.session.clone(),
-                ws.base.frame_stats.clone(),
-                ws.base.gpu_bubbles.clone(),
+                slot.session.clone(),
+                slot.frame_stats.clone(),
+                slot.gpu_bubbles.clone(),
                 ws.selection.clone(),
                 ws.selected_slice.clone(),
+                ws.search_query.clone(),
+                ws.shared_origin(),
+                ws.clipped_duration(),
+                ws.active_time_range.is_some(),
                 ws.active_markers(),
+                ws.source_evidence(&self.workspace, theme),
                 ws.evidence_panel(&self.workspace, None, theme, cx),
                 ws.prefs.time_unit,
                 ws.prefs.target_fps,
@@ -97,7 +110,16 @@ impl Render for InspectorPanel {
             .bg(theme.sidebar)
             .border_b_1()
             .border_color(theme.border)
-            .child(panel_label(theme, t!("ui.inspector.selected_marker")))
+            .child(panel_label(
+                theme,
+                if selected_slice.as_ref().is_some_and(|s| s.sample) {
+                    t!("ui.sources.selected_sample")
+                } else if session.source_format == insights_model::SourceFormat::Jfr {
+                    t!("ui.sources.selected_event")
+                } else {
+                    t!("ui.inspector.selected_marker")
+                },
+            ))
             .when(has_selection, |this| {
                 this.child(
                     Button::new("inspector-clear-selection")
@@ -115,8 +137,12 @@ impl Render for InspectorPanel {
             self.render_selection_view(selection::SelectionParams {
                 theme,
                 session: &session,
-                frame_count: frame_stats.frame_count,
+                // An arbitrary measurement can cover partial frames.
+                frame_count: if scoped { 0 } else { frame_stats.frame_count },
                 selected_slice,
+                search_query: &search_query,
+                shared_origin,
+                clipped_duration,
                 selected_marker,
                 linked_section,
                 time_unit,
@@ -150,6 +176,7 @@ impl Render for InspectorPanel {
                     .min_h_0()
                     .overflow_y_scrollbar()
                     .p(style::INSET)
+                    .when_some(evidence, |el, evidence| el.child(evidence))
                     .child(body),
             )
             .into_any_element()

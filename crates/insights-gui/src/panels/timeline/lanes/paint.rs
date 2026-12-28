@@ -1,7 +1,7 @@
 use gpui_kit::component::theme::Theme;
 use gpui_kit::{
     AnyElement, BorderStyle, Bounds, Font, FontWeight, Hsla, Pixels, SharedString, TextAlign,
-    TextRun, Window, bounds, div, fill, point, prelude::*, px, quad, size,
+    TextRun, TruncateFrom, Window, bounds, div, fill, point, prelude::*, px, quad, size,
 };
 use insights_i18n::{t, tf};
 use insights_model::{FlowKind, TrackId};
@@ -14,8 +14,8 @@ use crate::theme::TimeUnit;
 
 use super::super::{FlowMode, TimelinePanel};
 use super::{
-    BAR_HEIGHT, FlowCache, LaneRowKind, LaneView, LanesParams, MIN_LABEL_PX, PaintBar, PaintBubble,
-    PaintFlow, ROW_PITCH, RowPlan,
+    BAR_HEIGHT, BarLabel, FlowCache, LaneRowKind, LaneView, LanesParams, MIN_LABEL_PX, PaintBar,
+    PaintBubble, PaintFlow, ROW_PITCH, RowPlan,
 };
 
 pub(super) struct LanePaintData {
@@ -60,10 +60,9 @@ impl TimelinePanel {
                 LaneView {
                     selection,
                     colors,
-                    search_active,
+                    search,
                     selected_slice,
                     gpu_bubbles,
-                    search_matching_ids,
                     time_unit,
                     ..
                 },
@@ -71,7 +70,7 @@ impl TimelinePanel {
         } = params;
         let dark = theme.is_dark();
         let palette = TimelinePalette::get(dark);
-        let has_search = *search_active;
+        let has_search = search.is_some();
         let (vis_start, vis_end) = self.viewport.visible_range();
 
         let first_frame_idx = session
@@ -90,13 +89,14 @@ impl TimelinePanel {
                 break;
             }
         }
-        let measure_px = self.viewport.measure_range().and_then(|(a, b)| {
-            if b <= vis_start || a >= vis_end {
-                return None;
-            }
-            let x0 = self.viewport.project(a.max(vis_start) as i128);
-            let x1 = self.viewport.project(b.min(vis_end) as i128);
-            Some((x0, x1))
+        let measure_px = self.viewport.measured_axis().and_then(|(a, b)| {
+            let (start, end) = self.viewport.axis();
+            (b > start && a < end).then(|| {
+                (
+                    self.viewport.project(a.max(start)),
+                    self.viewport.project(b.min(end)),
+                )
+            })
         });
 
         let track_sep_rows: Vec<usize> = rows
@@ -252,13 +252,14 @@ impl TimelinePanel {
                 };
                 let track = &session.tracks[track_index];
                 let domain = track.domain();
+                let point = session.is_sample_track(track);
                 let named =
                     |id: u32| palette.slice(domain, colors.get(id as usize).copied().unwrap_or(0));
                 let name_swatch = |fill| Swatch {
                     fill,
                     ink: palette.ink,
                 };
-                let is_container = *depth == 0 && *has_children;
+                let is_container = !point && *depth == 0 && *has_children;
                 let bars = primitives
                     .iter()
                     .map(|primitive| match primitive {
@@ -288,15 +289,18 @@ impl TimelinePanel {
                                             &key.path,
                                         )
                                 });
-                            let search_hit = has_search && search_matching_ids.contains(name_id);
+                            let search_hit = search.is_some_and(|results| {
+                                results.highlights(row.track_id, *depth, *slice_index, 1)
+                            });
                             let swatch = if is_container {
                                 name_swatch(palette.container)
                             } else {
                                 name_swatch(named(*name_id))
                             };
-                            let label = if width_px >= MIN_LABEL_PX {
-                                name.map(|n| {
-                                    if width_px >= 120.0 {
+                            let label = if !point && width_px >= MIN_LABEL_PX {
+                                name.map(|n| BarLabel {
+                                    name_len: n.len(),
+                                    text: if width_px >= 120.0 {
                                         format!(
                                             "{n} ({})",
                                             format_tick(
@@ -307,12 +311,13 @@ impl TimelinePanel {
                                         )
                                     } else {
                                         n.to_owned()
-                                    }
+                                    },
                                 })
                             } else {
                                 None
                             };
                             PaintBar {
+                                point,
                                 exact,
                                 height: BAR_HEIGHT,
                                 x_start: x_offset + *x_start,
@@ -324,6 +329,7 @@ impl TimelinePanel {
                             }
                         }
                         DrawPrimitive::Aggregate {
+                            first_slice_index,
                             count,
                             active_duration_ns,
                             start_ns,
@@ -335,13 +341,27 @@ impl TimelinePanel {
                         } => {
                             let width_px = (*x_end - *x_start).max(1.0);
                             let name = name_id.and_then(|id| session.strings.get(id));
-                            let search_hit = has_search
-                                && name_id.is_some_and(|id| search_matching_ids.contains(&id));
+                            let exact = selected_slice.filter(|s| {
+                                s.track_id == row.track_id
+                                    && s.depth == *depth
+                                    && (*first_slice_index..*first_slice_index + *count)
+                                        .contains(&s.slice_index)
+                            });
+                            let selected = exact.is_some();
+                            let search_hit = search.is_some_and(|results| {
+                                results.highlights(row.track_id, *depth, *first_slice_index, *count)
+                            });
                             let swatch = name_swatch(name_id.map_or(palette.mixed, named));
-                            let label = if width_px >= 48.0 {
+                            let label = if !point && width_px >= 48.0 {
                                 Some(match name {
-                                    Some(n) if width_px >= 100.0 => format!("{n} ×{count}"),
-                                    _ => format!("×{count}"),
+                                    Some(n) if width_px >= 100.0 => BarLabel {
+                                        name_len: n.len(),
+                                        text: format!("{n} ×{count}"),
+                                    },
+                                    _ => BarLabel {
+                                        name_len: 0,
+                                        text: format!("×{count}"),
+                                    },
                                 })
                             } else {
                                 None
@@ -350,12 +370,17 @@ impl TimelinePanel {
                                 / end_ns.saturating_sub(*start_ns).max(1) as f64)
                                 .clamp(0., 1.);
                             PaintBar {
-                                exact: false,
+                                point,
+                                exact: selected,
                                 height: (BAR_HEIGHT * busy as f32).max(2.),
-                                x_start: x_offset + *x_start,
+                                x_start: if point {
+                                    ts_to_x(exact.map_or(*start_ns, |s| s.start_ns))
+                                } else {
+                                    x_offset + *x_start
+                                },
                                 x_end: x_offset + *x_end,
                                 swatch,
-                                selected: false,
+                                selected,
                                 search_hit,
                                 label,
                             }
@@ -404,8 +429,8 @@ impl TimelinePanel {
         theme: &Theme,
         content_height: Pixels,
         time_unit: TimeUnit,
+        origin: i128,
     ) -> Option<AnyElement> {
-        let world_start = self.viewport.world_start();
         self.hovered.as_ref().map(|info| {
             let canvas_w = self
                 .lane_bounds
@@ -478,7 +503,11 @@ impl TimelinePanel {
                                 .font_family(theme.mono_font_family.clone())
                                 .text_color(theme.cyan)
                                 .whitespace_nowrap()
-                                .child(format_duration(info.dur_ns as f64, time_unit)),
+                                .child(if info.sample {
+                                    t!("ui.sources.sample").to_owned()
+                                } else {
+                                    format_duration(info.dur_ns as f64, time_unit)
+                                }),
                         ),
                 )
                 .when_some(busy_line, |this, line| {
@@ -502,8 +531,8 @@ impl TimelinePanel {
                                 .font_family(theme.mono_font_family.clone())
                                 .child(format!(
                                     "@ {}",
-                                    format_tick(
-                                        info.start_ns.saturating_sub(world_start),
+                                    format_duration(
+                                        (i128::from(info.start_ns) - origin) as f64,
                                         time_unit
                                     )
                                 )),
@@ -619,6 +648,30 @@ fn paint_bars(
         }
         let bar_y = row_top + px(2.0);
         for bar in row_bars {
+            if bar.point {
+                // Use a stem for an instant, even in a dense LoD bucket.
+                let x = left + px(bar.x_start);
+                let color = if bar.exact {
+                    bar.swatch.ink
+                } else if bar.search_hit {
+                    data.search_border
+                } else {
+                    bar.swatch.fill
+                };
+                let (stem, cap) = if bar.exact { (3., 9.) } else { (1.5, 5.) };
+                window.paint_quad(fill(
+                    bounds(
+                        point(x - px(stem / 2.), bar_y),
+                        size(px(stem), px(BAR_HEIGHT)),
+                    ),
+                    color,
+                ));
+                window.paint_quad(fill(
+                    bounds(point(x - px(cap / 2.), bar_y), size(px(cap), px(4.))),
+                    color,
+                ));
+                continue;
+            }
             let raw_w = bar.x_end - bar.x_start;
             let bar_w = if raw_w >= 4.0 {
                 (raw_w - 1.0).max(1.5)
@@ -647,7 +700,34 @@ fn paint_bars(
             } else {
                 window.paint_quad(fill(bar_bounds, bar.swatch.fill));
             }
-            if let Some(text) = &bar.label {
+            if let Some(label) = &bar.label {
+                let mut text = label.text.clone();
+                let width = px(bar_w - 10.);
+                if let Some(range) =
+                    wrapper.truncation_range(&text, width, "…", TruncateFrom::Middle)
+                {
+                    if range.end <= label.name_len {
+                        text.replace_range(range, "…");
+                    } else {
+                        // Never clip the leading digits off a duration or count.
+                        let suffix = format!("…{}", &text[label.name_len..]);
+                        if wrapper
+                            .truncation_range(&suffix, width, "", TruncateFrom::End)
+                            .is_some()
+                        {
+                            text.truncate(label.name_len);
+                            if let Some(range) =
+                                wrapper.truncation_range(&text, width, "…", TruncateFrom::Middle)
+                            {
+                                text.replace_range(range, "…");
+                            }
+                        } else if let Some(range) =
+                            wrapper.truncation_range(&text, width, &suffix, TruncateFrom::End)
+                        {
+                            text.replace_range(range, &suffix);
+                        }
+                    }
+                }
                 let runs = [TextRun {
                     len: text.len(),
                     font: font.clone(),
@@ -656,16 +736,9 @@ fn paint_bars(
                     underline: None,
                     strikethrough: None,
                 }];
-                let (display, runs) = wrapper.truncate_line(
-                    text.clone().into(),
-                    px(bar_w - 10.),
-                    "…",
-                    &runs,
-                    gpui_kit::TruncateFrom::Middle,
-                );
                 let shaped = window
                     .text_system()
-                    .shape_line(display, font_size, &runs, None);
+                    .shape_line(text.into(), font_size, &runs, None);
                 let _ = shaped.paint(
                     point(left + px(bar.x_start + 5.0), bar_y),
                     px(BAR_HEIGHT),

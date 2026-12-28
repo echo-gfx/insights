@@ -125,6 +125,20 @@ impl Events {
             return;
         }
         self.record(zone.start, zone.end);
+        self.push_slice(zone);
+    }
+
+    /// Keep an observation at the end of a half-open recording visible
+    /// without charging a nanosecond of work to the point itself.
+    pub fn point(&mut self, point: ZoneRecord<'_>) -> Result<()> {
+        ensure!(point.start == point.end, "point event has a duration");
+        ensure!(point.start < u64::MAX, "point timestamp overflow");
+        self.record(point.start, point.start + 1);
+        self.push_slice(point);
+        Ok(())
+    }
+
+    fn push_slice(&mut self, zone: ZoneRecord<'_>) {
         let lane = self
             .lanes
             .entry((zone.domain, zone.track.to_owned()))
@@ -145,9 +159,14 @@ impl Events {
     pub fn attach_flows(&mut self, points: Vec<(String, u64, String, u8)>) {
         self.points = points;
     }
+
+    pub fn has_timestamps(&self) -> bool {
+        self.first != u64::MAX
+    }
+
     pub fn finish(mut self) -> Result<TraceSession> {
+        ensure!(self.has_timestamps(), "no supported timestamps in input");
         let s = &mut self.session;
-        ensure!(self.first != u64::MAX, "no supported timestamps in input");
         s.end_ns -= self.first;
         if let Some(origin) = &mut s.metadata.clock_origin_ns {
             *origin = origin
@@ -216,9 +235,10 @@ impl Events {
             );
             s.tracks.push(track);
         }
-        if s.frames.is_empty() {
+        // A sampled method named Present or Frame is not a frame boundary.
+        if s.frames.is_empty() && s.source_format != SourceFormat::Jfr {
             crate::perfetto::detect_frames(s);
-        } else if s.metadata.frame_source.is_none() {
+        } else if !s.frames.is_empty() && s.metadata.frame_source.is_none() {
             s.metadata.frame_source = Some("explicit_frame_id".into());
         }
         // Only explicit source correlations can link CPU submissions to GPU work.

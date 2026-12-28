@@ -25,7 +25,7 @@ use ruler::nice_step;
 
 use crate::session::{format_duration, format_tick};
 use crate::viewport::TimelineViewport;
-use crate::workspace::Workspace;
+use crate::workspace::{SelectedSlice, SourceId, TimelineTarget, Workspace};
 
 /// Track-name column scales with window width between these bounds.
 const LABEL_WIDTH_MIN: f32 = 142.0;
@@ -75,6 +75,7 @@ pub(super) struct HoverInfo {
     pub start_ns: u64,
     pub dur_ns: u64,
     pub aggregate_count: Option<usize>,
+    pub sample: bool,
     pub active_duration_ns: Option<u64>,
 }
 
@@ -118,7 +119,8 @@ impl FlowMode {
 }
 
 pub(crate) struct TimelinePanel {
-    pub(crate) side: Option<usize>,
+    pub(crate) target: TimelineTarget,
+    compact: bool,
     row_plan: Option<(u64, Vec<lanes::RowPlan>)>,
     frame_cache: RefCell<Option<frame_strip::FrameCache>>,
     counter_cache: RefCell<Option<counters::CounterCache>>,
@@ -172,7 +174,8 @@ impl TimelinePanel {
         }
         Self {
             workspace,
-            side: None,
+            target: TimelineTarget::Source(SourceId::PRIMARY),
+            compact: false,
             row_plan: None,
             frame_cache: RefCell::default(),
             counter_cache: RefCell::default(),
@@ -214,6 +217,9 @@ impl TimelinePanel {
         self.row_plan = None;
         self.frame_cache.take();
         self.counter_cache.take();
+        if session.tracks.is_empty() && !session.counters.is_empty() {
+            self.counters_collapsed = false;
+        }
         self.flow_cache.take();
         self.track_scroll
             .set_offset(gpui_kit::point(px(0.), px(0.)));
@@ -237,11 +243,23 @@ impl TimelinePanel {
     }
 
     fn emit_viewport(&self, activate: bool, cx: &mut Context<Self>) {
-        if self.side.is_some() {
-            cx.emit(ViewportChanged { activate });
-        }
+        cx.emit(ViewportChanged { activate });
         cx.notify();
     }
+    pub(crate) fn clear_hover(&mut self) {
+        self.hovered = None;
+    }
+
+    fn commit_measure(&self, cx: &mut Context<Self>) {
+        if let TimelineTarget::Source(id) = self.target {
+            let range = self.viewport.measured_axis();
+            let ws = self.workspace.clone();
+            cx.defer(move |cx| {
+                let _ = ws.update(cx, |ws, cx| ws.commit_measure(id, range, cx));
+            });
+        }
+    }
+
     pub(crate) fn has_measure(&self) -> bool {
         self.viewport.measure_range().is_some()
     }
@@ -264,6 +282,22 @@ impl TimelinePanel {
         self.viewport_changed(cx);
     }
 
+    pub(crate) fn focus_measure(&mut self, cx: &mut Context<Self>) {
+        self.viewport.focus_measure();
+        self.hovered = None;
+        self.viewport_changed(cx);
+    }
+
+    pub(crate) fn focus_slice(&mut self, slice: &SelectedSlice, cx: &mut Context<Self>) {
+        if slice.sample {
+            self.viewport.focus_sample(slice.start_ns);
+            self.hovered = None;
+            self.viewport_changed(cx);
+        } else {
+            self.focus_range(slice.start_ns, slice.end_ns(), cx);
+        }
+    }
+
     pub(crate) fn focus_range(&mut self, start_ns: u64, end_ns: u64, cx: &mut Context<Self>) {
         self.viewport.focus_range(start_ns, end_ns, 0.2);
         self.hovered = None;
@@ -272,6 +306,7 @@ impl TimelinePanel {
 
     pub(crate) fn reset(&mut self, cx: &mut Context<Self>) {
         self.viewport.reset();
+        self.commit_measure(cx);
         self.drag = None;
         self.frame_drag = None;
         self.hovered = None;
@@ -366,48 +401,53 @@ impl Focusable for TimelinePanel {
 impl Render for TimelinePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let Ok((
+        let Ok(Some((
             session,
             frame_stats,
             gpu_bubbles,
             colors,
             selection,
             selected_slice,
-            search_matching_ids,
-            search_active,
+            search,
             origin,
+            reference,
             time_unit,
             budget_ns,
             wheel_zoom,
-        )) = self.workspace.read_with(cx, |ws, _| {
-            let slot = ws.slot(self.side);
-            let (key, slice, origin) = match self.side {
-                Some(i) => (
-                    &ws.pair.selected,
-                    &ws.pair.instances[i],
-                    ws.pair.anchors.map(|a| a[i]),
-                ),
-                None => (&ws.selection, &ws.selected_slice, None),
+            compact,
+        ))) = self.workspace.read_with(cx, |ws, _| {
+            let slot = ws.timeline_slot(self.target)?;
+            let (key, slice) = match self.target {
+                TimelineTarget::Compare(i) => {
+                    (ws.pair.selected.clone(), ws.pair.instances[i].clone())
+                }
+                TimelineTarget::Source(id) if ws.source_active(id) => {
+                    (ws.selection.clone(), ws.selected_slice.clone())
+                }
+                TimelineTarget::Source(_) => (None, None),
             };
-            (
+            Some((
                 slot.session.clone(),
                 slot.frame_stats.clone(),
                 slot.gpu_bubbles.clone(),
                 slot.color_indices.clone(),
-                key.clone(),
-                slice.clone(),
-                ws.search_matching_ids[self.side.unwrap_or_default()].clone(),
-                !ws.search_query.is_empty(),
-                origin.unwrap_or(slot.session.start_ns),
+                key,
+                slice,
+                ws.timeline_search(self.target),
+                ws.timeline_origin(self.target)
+                    .unwrap_or(i128::from(slot.session.start_ns)),
+                ws.timeline_reference(self.target),
                 ws.prefs.time_unit,
                 ws.prefs.frame_budget_ns(),
                 ws.prefs.wheel_zoom,
-            )
+                matches!(self.target, TimelineTarget::Compare(_)) || ws.has_sources(),
+            ))
         })
         else {
             return div().into_any_element();
         };
 
+        self.compact = compact;
         // Sync measured lane width before computing ticks/LoD so we never trigger a notify loop.
         if let Some(bounds) = self.lane_bounds.get() {
             let measured = f32::from(bounds.size.width);
@@ -432,17 +472,20 @@ impl Render for TimelinePanel {
             .max(1.0);
         let step = nice_step(self.viewport.visible_duration(), lane_width);
         let (start, end) = self.viewport.axis();
+        let reference_x = reference
+            .filter(|t| (start..end).contains(t))
+            .map(|t| label_width + self.viewport.project(t));
         let make_ticks = |interval: u64| {
             let interval = interval as i128;
-            let first = start + (origin as i128 - start).rem_euclid(interval);
+            let first = start + (origin - start).rem_euclid(interval);
             std::iter::successors(Some(first), move |v| Some(v + interval))
                 .take_while(move |t| *t <= end)
         };
         let ticks = make_ticks(step)
-            .map(|t| (t - origin as i128, self.viewport.project(t)))
+            .map(|t| (t - origin, self.viewport.project(t)))
             .collect::<Vec<_>>();
         let minor_ticks = make_ticks((step / 2).max(1))
-            .filter(|t| (t - origin as i128) % step as i128 != 0)
+            .filter(|t| (t - origin) % step as i128 != 0)
             .map(|t| self.viewport.project(t))
             .collect::<Vec<_>>();
         let data_width = (self.viewport.project(visible_end as i128)
@@ -528,10 +571,7 @@ impl Render for TimelinePanel {
             Vec::new()
         };
 
-        let crosshair_ns = self
-            .viewport
-            .crosshair()
-            .map(|x| self.viewport.timestamp_at(x));
+        let crosshair_ns = self.viewport.local_crosshair();
         let measure_text = self.viewport.measure_range().map(|(a, b)| {
             let delta = b.saturating_sub(a);
             let label = format_duration(delta as f64, time_unit);
@@ -579,7 +619,7 @@ impl Render for TimelinePanel {
             .flex_col()
             .bg(theme.background)
             // Compact fallback control bar only when the session has no frame strip
-            .when(!has_frames && self.side.is_none(), |this| {
+            .when(!has_frames && !self.compact, |this| {
                 this.child(
                     div()
                         .h(px(28.))
@@ -791,12 +831,12 @@ impl Render for TimelinePanel {
                     last_row,
                     ticks: &ticks,
                     view: lanes::LaneView {
+                        origin,
                         selection: selection.as_ref(),
                         colors: &colors,
-                        search_active,
+                        search: search.as_deref(),
                         selected_slice: selected_slice.as_ref(),
                         gpu_bubbles: &gpu_bubbles,
-                        search_matching_ids: &search_matching_ids,
                         label_width,
                         time_unit,
                         wheel_zoom,
@@ -814,10 +854,34 @@ impl Render for TimelinePanel {
                         visible_end,
                         width_px: data_width,
                         label_width,
-                        crosshair_ns,
                     },
                     cx,
                 ))
+            })
+            // The overview strip has a different scale. Start the guide on
+            // the ruler and extend it through the lanes and the counters.
+            .when_some(reference_x, |this, x| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(if has_frames {
+                            frame_strip::COMPACT_HEIGHT
+                        } else {
+                            0.
+                        }))
+                        .bottom_0()
+                        .w(px(1.))
+                        .bg(theme.warning.opacity(0.85))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(-3.))
+                                .w(px(7.))
+                                .h(px(4.))
+                                .bg(theme.warning),
+                        ),
+                )
             })
             .child(
                 div()

@@ -217,6 +217,7 @@ pub const DECODE_CACHE_NAMESPACES: &[&str] = &[
     "pix",
     "pix-timing",
     "tracy",
+    "jfr",
     "ngfx",
     "etl",
     "rdc",

@@ -77,6 +77,7 @@ pub struct DebugContext {
     pub location: Binding,
     pub interval: Option<(u64, u64)>,
     slice: Option<(u32, u16, usize)>,
+    sample: bool,
 }
 
 fn attribute(s: &TraceSession, t: &Track, depth: u16, index: usize, key: &str) -> Option<u64> {
@@ -122,11 +123,13 @@ impl DebugContext {
             location.pass_id = attribute(s, t, depth, i, "pass_id");
             location.domain = Some(t.domain());
             location.queue = s.strings.get(t.name_id).map(str::to_owned);
+            let sample = s.is_sample_track(t);
             location.marker_path = s.marker_path(t, depth as usize, i);
             return Self {
                 location,
                 interval: Some((v.start_ns, v.end_ns())),
                 slice: hit,
+                sample,
             };
         }
         if let Some((start, end)) = range
@@ -140,6 +143,7 @@ impl DebugContext {
             location,
             interval: range,
             slice: None,
+            sample: false,
         }
     }
 
@@ -177,9 +181,17 @@ impl DebugContext {
         u32::try_from(b.event_id?).ok().filter(|id| *id != 0)
     }
 
+    /// Cheap check for showing the binding editor, before counting occurrences.
+    pub fn can_bind(&self) -> bool {
+        !self.sample && (self.location.frame_id.is_some() || !self.location.marker_path.is_empty())
+    }
+
     /// Determine an occurrence against all matches. The first 20 displayed
     /// candidates are not a complete index of a busy frame.
     pub fn manual_binding(&self, s: &TraceSession) -> Option<Binding> {
+        if !self.can_bind() {
+            return None;
+        }
         let mut b = self.location.clone();
         b.manual = true;
         if let Some((id, d, i)) = self.slice {
@@ -206,8 +218,6 @@ impl DebugContext {
                 return None;
             }
             b.occurrence = Some(occurrence);
-        } else if b.frame_id.is_none() {
-            return None;
         }
         Some(b)
     }
@@ -242,7 +252,11 @@ impl DebugContext {
             parts.push(format!("Occurrence {n}"));
         }
         if let Some((lo, hi)) = self.interval {
-            parts.push(format!("{lo}–{hi} ns (trace)"));
+            if self.sample {
+                parts.push(format!("Sample at {lo} ns (trace)"));
+            } else {
+                parts.push(format!("{lo}–{hi} ns (trace)"));
+            }
         }
         parts.join(" · ")
     }
@@ -263,7 +277,9 @@ fn visit_markers(
         .and_then(|id| s.frames.iter().find(|f| f.frame_number == id));
     for t in &s.tracks {
         let queue = s.strings.get(t.name_id).unwrap_or_default();
-        if domain.is_some_and(|d| d != t.domain()) || b.queue.as_deref().is_some_and(|q| q != queue)
+        if s.is_sample_track(t)
+            || domain.is_some_and(|d| d != t.domain())
+            || b.queue.as_deref().is_some_and(|q| q != queue)
         {
             continue;
         }
@@ -339,7 +355,7 @@ fn resolve_in(s: &TraceSession, b: &Binding, domain: Option<TrackDomain>) -> Res
             return Resolution::empty("Unknown clock transform or error");
         };
         let error = a.saturating_add(c);
-        if error > 1_000_000 || ts < origin {
+        if error > insights_model::MAX_CLOCK_ERROR_NS || ts < origin {
             return Resolution::empty("Clock error exceeds 1 ms or time precedes run");
         }
         Some((ts - origin, error))
@@ -448,6 +464,45 @@ fn resolve_in(s: &TraceSession, b: &Binding, domain: Option<TrackDomain>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn samples_are_observations_and_cannot_resolve_as_calls() {
+        let s = crate::jfr::parse_json(
+            br#"{"recording":{"events":[
+            {"type":"jdk.ExecutionSample","values":{"startTime":"2026-01-01T00:00:00Z"}},
+            {"type":"jdk.ObjectAllocationSample","values":{"startTime":"2026-01-01T00:00:00Z"}}
+        ]}}"#
+                .as_slice(),
+        )
+        .unwrap();
+        for track in &s.tracks {
+            let ctx = DebugContext::new(&s, Some((track.id, 0, 0)), None);
+            assert_eq!(ctx.interval, Some((0, 0)));
+            assert!(ctx.describe(&s).contains("Sample at 0 ns"));
+            assert!(!ctx.describe(&s).contains("Occurrence"));
+            assert!(!ctx.can_bind());
+            assert!(ctx.manual_binding(&s).is_none());
+            let mut binding = ctx.location.clone();
+            binding.manual = true;
+            assert_eq!(resolve(&s, &binding).kind, MatchKind::Unresolved);
+        }
+    }
+
+    #[test]
+    fn zero_length_actions_are_not_samples() {
+        let mut s = crate::chrome::parse(
+            br#"{"traceEvents":[
+            {"name":"Draw","ts":1,"dur":1,"tid":1,"ph":"X","cat":"gpu"}
+        ]}"#
+            .as_slice(),
+        )
+        .unwrap();
+        s.tracks[0].lanes[0].slices[0].dur_ns = 0;
+        let ctx = DebugContext::new(&s, Some((s.tracks[0].id, 0, 0)), None);
+        assert_eq!(ctx.interval, Some((0, 0)));
+        assert!(!ctx.describe(&s).contains("Sample"));
+        assert!(ctx.manual_binding(&s).is_some());
+    }
+
     #[test]
     fn selected_instance_keeps_queue_and_occurrence_beyond_preview() {
         let mut events = vec![
