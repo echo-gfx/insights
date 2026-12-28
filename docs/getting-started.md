@@ -7,7 +7,7 @@ This walkthrough covers a full investigation loop using two independent syntheti
 1. A **frame log** (`fixtures/pacing.manifest.json`) to find *when* frame pacing breaks down.
 2. A **pair of Chrome Traces** (`fixtures/tutorial/base.json` and `head.json`) to pinpoint *which* GPU pass changed and verify the fix.
 
-Steps 1–5 run offline with no vendor profiler installed. At the end, an [optional section](#optional-open-a-linked-capture-in-renderdoc) shows how to bind and jump into your own RenderDoc capture.
+Steps 1–4 run offline with no vendor profiler installed. At the end, an [optional section](#optional-open-a-linked-capture-in-renderdoc) shows how to bind and jump into your own RenderDoc capture.
 
 ## 1. Build, open the frame log, and set preferences
 
@@ -122,20 +122,7 @@ Run the equivalent comparison in the CLI (see [CLI Reference](cli.md#compare) fo
 insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --domain gpu
 ```
 
-## 5. Export standalone HTML reports
-
-Generate self-contained reports that teammates can open offline in any browser:
-
-```sh
-insights analyze fixtures/pacing.manifest.json --format html -o target/pacing.html
-insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --format html -o target/comparison.html
-```
-
-Open `target/pacing.html`. Warm-up frames are already excluded from the chart; click the rightmost orange bar to expand the counter evidence for frame 112. Open `target/comparison.html` to review the GBuffer diff. Review metadata, marker names, and any embedded capture thumbnails before sharing reports externally.
-
-![Standalone report with three orange peaks and counter changes for frame 112](images/report.en.png)
-
-Append `--lang zh-CN` for Chinese CLI output and HTML reports, or use `--format json` for scripts. See the [CLI Reference](cli.md) for all flags and output formats.
+Append `--lang zh-CN` for Chinese CLI output, or use `--format json` for scripts. See the [CLI Reference](cli.md) for all flags and output formats.
 
 ## Optional: Open a linked capture in RenderDoc
 

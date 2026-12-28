@@ -18,7 +18,7 @@ export PATH="$PWD/target/debug:$PATH"
 insights gui fixtures/tutorial/base.json --compare fixtures/tutorial/head.json
 ```
 
-Click **GBuffer** in **Regressions**. Both timelines align to the start of each recording's representative call, and the Inspector shows three calls per recording dropping from **9 ms to 5 ms** on average. Follow the [illustrated walkthrough](docs/getting-started.md) to trace frame-pacing spikes, copy debug context, export offline HTML reports, and link a real RenderDoc capture.
+Click **GBuffer** in **Regressions**. Both timelines align to the start of each recording's representative call, and the Inspector shows three calls per recording dropping from **9 ms to 5 ms** on average. Follow the [illustrated walkthrough](docs/getting-started.md) to trace frame-pacing spikes, copy debug context, and link a real RenderDoc capture.
 
 To investigate a slow frame across **recordings from the same run**, open the frame timeline and add the other recording with `Ctrl+Alt+O`. Try the [JFR walkthrough](docs/getting-started.md#inspect-the-same-frame-in-jfr) without a JDK. Select frame **#71** to see a 6 ms GC pause, a sampled stack and a thread park that overlaps the frame for 3 ms.
 
@@ -45,7 +45,7 @@ The desktop app follows your system language and supports English and 简体中�
 | A JVM Flight Recording (`.jfr`) | Open `insights gui PATH` with the JDK `jfr` command available to inspect GC, waits, locks, I/O, CPU-load counters, and sampled stacks alongside timeline evidence. |
 | A Perfetto, Chrome Trace, Tracy, RGP, or SQLite timeline | Open `insights gui PATH`, search with `Ctrl+F`, select a slice, and press `Ctrl+Shift+C` to copy its debug context. |
 | A timeline alongside a native capture (`.rdc`, `.rgp`, `.tracy`, etc.) | Open the folder, click **Save manifest**, and bind the capture to a frame or pass. Press `Ctrl+Enter` to open a unique match. |
-| Before and after recordings | Run `insights compare BASE HEAD --domain gpu`, or generate a shareable report with `--format html -o comparison.html`. |
+| Before and after recordings | Run `insights compare BASE HEAD --domain gpu`. |
 
 Run `insights doctor` to inspect built-in readers, detected viewers, and RenderDoc replay backends. Opening an `.rdc` file directly replays it locally in an isolated subprocess (preferring headless Python `renderdoc` and falling back to `qrenderdoc`) and caches the extracted pass timings, counters, and EIDs on disk so any selected call jumps straight to its EID in `qrenderdoc` via `Ctrl+Enter`. Linked `.rdc` files inside a manifest remain fast header-only scans. Only replay or open trusted captures.
 

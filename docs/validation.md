@@ -12,10 +12,10 @@ cargo test --locked -p insights-cli --no-default-features
 cargo test --locked -p insights-gui --all-features
 ```
 
-- **CLI integration tests** ([cli.rs](../crates/insights-cli/tests/cli.rs)) verify English and Chinese output, JSON payloads, HTML locale attributes, and the tutorial reference numbers (13 measured frames with 3 over budget in `pacing.manifest.json`; GBuffer mean dropping from 9 ms to 5 ms in `base.json` vs. `head.json`).
+- **CLI integration tests** ([cli.rs](../crates/insights-cli/tests/cli.rs)) verify English and Chinese output, JSON payloads, output format validation, and the tutorial reference numbers (13 measured frames with 3 over budget in `pacing.manifest.json`; GBuffer mean dropping from 9 ms to 5 ms in `base.json` vs. `head.json`).
 - **Desktop tests** ([docking.rs](../crates/insights-gui/src/workspace/docking.rs), [docking_tests.rs](../crates/insights-gui/src/workspace/docking_tests.rs)) verify that switching languages preserves loaded sessions, English commands stay searchable in Chinese UI, and unbound or multi-candidate launches open the Inspector.
-- **Translations** live in [en.json](../crates/insights-i18n/locales/en.json) and [zh-CN.json](../crates/insights-i18n/locales/zh-CN.json) via `rust-i18n`. `insights-i18n` tests validate key parity, placeholder matching, and call-site coverage across the workspace; offline HTML reports inject strings from the same source. Keep file paths, capture markers, and JSON keys untranslated.
-- **Screenshots & benchmarks:** Tutorial screenshots were captured under Xvfb and Mesa `llvmpipe`, with offline HTML reports rendered in Chromium. Run query benchmarks with:
+- **Translations** live in [en.json](../crates/insights-i18n/locales/en.json) and [zh-CN.json](../crates/insights-i18n/locales/zh-CN.json) via `rust-i18n`. `insights-i18n` tests validate key parity, placeholder matching, and call-site coverage across the workspace. Keep file paths, capture markers, and JSON keys untranslated.
+- **Screenshots & benchmarks:** Tutorial screenshots were captured under Xvfb and Mesa `llvmpipe`. Run query benchmarks with:
   ```sh
   cargo bench --locked -p insights-query --bench timeline
   ```

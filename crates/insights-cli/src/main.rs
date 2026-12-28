@@ -1,8 +1,5 @@
 //! Echo Insights command line.
-use insights_cli::{
-    output::{Format, Output},
-    report, tools,
-};
+use insights_cli::{output::Output, report, tools};
 
 use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -46,6 +43,8 @@ enum Command {
     #[command(about = t!("cli.app.analyze_spikes_over_budget_runs"))]
     Analyze {
         path: PathBuf,
+        #[arg(long, default_value_t = 10)]
+        top: usize,
         #[command(flatten)]
         options: AnalyzeOptions,
         #[command(flatten)]
@@ -133,8 +132,6 @@ struct AnalyzeOptions {
     fps: Option<u32>,
     #[arg(long, default_value_t = 0)]
     warmup_frames: usize,
-    #[arg(long, default_value_t = 10)]
-    top: usize,
     #[arg(long, help = t!("cli.app.bypass_rdc_replay_cache"))]
     no_cache: bool,
 }
@@ -311,6 +308,7 @@ fn run(command: Option<Command>) -> Result<()> {
         }
         Command::Analyze {
             path,
+            top,
             options,
             output,
         } => {
@@ -326,13 +324,9 @@ fn run(command: Option<Command>) -> Result<()> {
                 &bundle.session,
                 options.budget()?,
                 options.warmup_frames,
-                options.top,
+                top,
             );
-            if output.format == Format::Html {
-                output.emit(&report::html(&bundle, &a, None))?;
-            } else {
-                output.write(&a, || report::analysis(&a))?;
-            }
+            output.write(&a, || report::analysis(&a))?;
         }
         Command::Compare {
             base,
@@ -349,20 +343,14 @@ fn run(command: Option<Command>) -> Result<()> {
             let head = open_with_trace_processor_prompt(&head, open_opts)?;
             output.check_bundle(&base)?;
             output.check_bundle(&head)?;
-            let budget = options.budget()?;
             let c = compare(
                 &base.session,
                 &head.session,
                 options.warmup_frames,
-                budget,
+                options.budget()?,
                 domain.optional(),
             );
-            if output.format == Format::Html {
-                let a = analyze(&head.session, budget, options.warmup_frames, options.top);
-                output.emit(&report::html(&head, &a, Some(&c)))?;
-            } else {
-                output.write(&c, || report::diff(&c))?;
-            }
+            output.write(&c, || report::diff(&c))?;
         }
         Command::Doctor {
             download_trace_processor,

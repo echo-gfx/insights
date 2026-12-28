@@ -3,13 +3,10 @@ use clap::{Args, ValueEnum};
 use insights_ingest::manifest::SessionBundle;
 use std::path::{Path, PathBuf};
 
-use crate::report;
-
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
 pub enum Format {
     Markdown,
     Json,
-    Html,
 }
 
 #[derive(Args)]
@@ -54,10 +51,6 @@ impl Output {
         let text = match self.format {
             Format::Json => serde_json::to_string_pretty(data)?,
             Format::Markdown => markdown(),
-            Format::Html => report::page(
-                "Echo Insights",
-                &format!("<pre>{}</pre>", report::escape(&markdown())),
-            ),
         };
         self.emit(&text)
     }

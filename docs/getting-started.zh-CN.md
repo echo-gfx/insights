@@ -7,7 +7,7 @@
 1. 用**帧日志**（`fixtures/pacing.manifest.json`）回答「什么时候发生卡顿」。
 2. 用**两份 Chrome Trace 时间线**（`fixtures/tutorial/base.json` 与 `head.json`）回答「哪个 GPU Pass 变慢了」并验证修复效果。
 
-第 1–5 步完全离线运行，无需安装任何显卡厂商工具。教程末尾的[可选章节](#可选从选中调用直接打开-renderdoc-抓包)演示如何将时间线与你自己的 RenderDoc 抓包关联并直接跳转定位。
+第 1–4 步完全离线运行，无需安装任何显卡厂商工具。教程末尾的[可选章节](#可选从选中调用直接打开-renderdoc-抓包)演示如何将时间线与你自己的 RenderDoc 抓包关联并直接跳转定位。
 
 ## 1. 构建并打开帧日志，设置语言与帧率
 
@@ -124,20 +124,7 @@ insights gui fixtures/tutorial/base.json --compare fixtures/tutorial/head.json
 insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --domain gpu --lang zh-CN
 ```
 
-## 5. 导出离线 HTML 报告
-
-生成可离线分享的单文件报告，队友直接用浏览器即可交互查看：
-
-```sh
-insights analyze fixtures/pacing.manifest.json --format html --lang zh-CN -o target/pacing.html
-insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --format html --lang zh-CN -o target/comparison.html
-```
-
-用浏览器打开 `target/pacing.html`。图表已自动排除预热帧；点击最右侧的橙色柱，即可展开第 112 帧的对照指标与计数器变化。打开 `target/comparison.html` 则可查看 GBuffer 的对比详情。对外分享前，请检查报告中的元数据、标记路径及可能嵌入的抓包缩略图。
-
-![浏览器中的独立 HTML 报告，显示 13 帧中的 3 个峰值和第 112 帧的计数器变化](images/report.zh-CN.png)
-
-命令行输出和 HTML 报告支持 `--lang en` / `--lang zh-CN` / `--lang system`，自动化脚本请使用 `--format json`（详见 [CLI Reference](cli.md)）。
+命令行输出支持 `--lang en` / `--lang zh-CN` / `--lang system`，自动化脚本请使用 `--format json`（详见 [CLI Reference](cli.md)）。
 
 ## 可选：从选中调用直接打开 RenderDoc 抓包
 

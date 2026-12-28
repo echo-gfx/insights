@@ -14,7 +14,7 @@ Running `insights` with no subcommand launches the desktop GUI (or prints help i
 
 | Global flag | Values | Default | Description |
 | --- | --- | --- | --- |
-| `--lang` | `en`, `zh-CN`, `system` | `en` | Language for `--help` and human-readable Markdown/HTML output. Independent of desktop Settings. JSON keys, file paths, marker names, and event IDs are never translated. |
+| `--lang` | `en`, `zh-CN`, `system` | `en` | Language for `--help` and human-readable Markdown output. Independent of desktop Settings. JSON keys, file paths, marker names, and event IDs are never translated. |
 | `-h`, `--help` | — | — | Print help (localized when combined with `--lang`). |
 | `-V`, `--version` | — | — | Print the binary version. |
 
@@ -29,7 +29,7 @@ Commands that accept `--format` (`analyze`, `compare`, `doctor`, `links`) share 
 
 | Option | Values | Default | Description |
 | --- | --- | --- | --- |
-| `--format` | `markdown`, `json`, `html` | `markdown` | Output representation. For `analyze` and `compare`, `--format html` writes a self-contained interactive report. Use `json` for scripts and CI pipelines. |
+| `--format` | `markdown`, `json` | `markdown` | Use `json` for scripts and CI pipelines. |
 | `-o`, `--output <FILE>` | path | stdout | Write output to `<FILE>` instead of standard output. |
 
 ---
@@ -75,14 +75,13 @@ insights analyze <PATH> [OPTIONS]
 | `--warmup-frames <N>` | `0` | Minimum number of leading frames to exclude as warm-up (effective count is `max(metadata.warmup_frames, N)`). |
 | `--top <N>` | `10` | Maximum number of anomalous episodes to report, sorted by worst frame duration. |
 | `--no-cache` | `false` | Bypass local decode and replay caches (Perfetto, vendor CLI converters, `.rdc` replay) and force a fresh conversion. |
-| `--format <FMT>` | `markdown` | `markdown`, `json`, or `html`. |
+| `--format <FMT>` | `markdown` | `markdown` or `json`. |
 | `-o`, `--output <FILE>` | stdout | Destination path. |
 
 ```sh
 insights analyze fixtures/pacing.manifest.json --fps 60
 insights analyze fixtures/frames.csv --warmup-frames 1 --budget-ms 16.667
 insights analyze fixtures/pacing.manifest.json --format json
-insights analyze fixtures/pacing.manifest.json --format html -o target/pacing.html
 ```
 
 ---
@@ -100,15 +99,13 @@ insights compare <BASE> <HEAD> [OPTIONS]
 | `--domain <DOMAIN>` | `all` | Filter compared tracks: `all`, `cpu`, `gpu`, or `other`. |
 | `--fps <N>` / `--budget-ms <MS>` | `16.667` ms | Frame budget for pacing summaries. |
 | `--warmup-frames <N>` | `0` | Minimum warm-up frames skipped on each side. |
-| `--top <N>` | `10` | Maximum anomalous episodes included when rendering HTML reports. |
 | `--no-cache` | `false` | Bypass local decode and replay caches (Perfetto, vendor CLI converters, `.rdc` replay) and force fresh conversions. |
-| `--format <FMT>` | `markdown` | `markdown`, `json`, or `html`. |
+| `--format <FMT>` | `markdown` | `markdown` or `json`. |
 | `-o`, `--output <FILE>` | stdout | Destination path. |
 
 ```sh
 insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --domain gpu
 insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --format json
-insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --format html -o target/comparison.html
 ```
 
 ---
@@ -120,7 +117,7 @@ Inspect built-in readers, desktop build status, detected external tools, RenderD
 When a trace needs Trace Processor, interactive commands offer to download Perfetto and retry. For unattended runs set `INSIGHTS_AUTO_DOWNLOAD_TRACE_PROCESSOR=1`. See [installation scopes and discovery order](guide.md#language-preferences-and-external-tool-paths).
 
 ```sh
-insights doctor [--download-trace-processor [--all-users]] [--clear-cache] [--format <markdown|json|html>] [-o <FILE>]
+insights doctor [--download-trace-processor [--all-users]] [--clear-cache] [--format <markdown|json>] [-o <FILE>]
 ```
 
 | Option | Description |
@@ -160,7 +157,7 @@ insights bundle captures --primary trace.json
 Inspect linked captures in a manifest or capture directory, reporting file resolution, binding provenance, and candidate match counts.
 
 ```sh
-insights links <PATH> [--format <markdown|json|html>] [-o <FILE>]
+insights links <PATH> [--format <markdown|json>] [-o <FILE>]
 ```
 
 ```sh
