@@ -398,6 +398,15 @@ impl Workspace {
             self.notify_compare(cx)
         }
     }
+    pub(crate) fn toggle_anchor(&mut self, side: usize, cx: &mut Context<Self>) {
+        if self.pair.pending[side].take().is_some() {
+            self.notify_compare(cx);
+            cx.notify();
+        } else {
+            self.set_anchor(side, cx);
+        }
+    }
+
     pub(crate) fn set_anchor(&mut self, side: usize, cx: &mut Context<Self>) {
         let Some(slice) = self.pair.instances[side].as_ref() else {
             self.status_message = Some(tf!(

@@ -396,6 +396,10 @@ impl Workspace {
                 t!("ui.workspace.computing_comparison").into()
             } else if self.pair.locating {
                 t!("ui.workspace.locating_representative_slices").into()
+            } else if self.pair.pending[0].is_some() {
+                t!("ui.compare.pick_head").into()
+            } else if self.pair.pending[1].is_some() {
+                t!("ui.compare.pick_base").into()
             } else if self.pair.scope.is_some() {
                 t!("ui.workspace.shared_selection").into()
             } else if self.pair.anchors.is_none() {

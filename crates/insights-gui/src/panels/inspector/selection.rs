@@ -153,7 +153,7 @@ impl InspectorPanel {
                     jfr,
                 ))
             })
-            .child(section(theme, t!("ui.inspector.debug_context")).child(linked_section))
+            .child(linked_section)
             .when_some(annotations_card, |this, card| this.child(card))
             .when_some(flows_card, |this, card| this.child(card))
             .into_any_element()

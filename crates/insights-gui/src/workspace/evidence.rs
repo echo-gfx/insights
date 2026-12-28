@@ -1,6 +1,6 @@
 //! Shared hand-off for the single inspector, both sides of Compare and the command palette.
 use super::*;
-use crate::session::format_duration;
+use crate::session::{format_duration, format_file_size};
 use crate::style;
 use gpui_kit::{
     AnyElement, ClipboardItem, FontWeight, WeakEntity,
@@ -618,20 +618,6 @@ impl Workspace {
                     }),
             );
         }
-        if side.is_none()
-            && context.interval.is_none()
-            && slot.linked_assets.is_empty()
-            && slot
-                .primary
-                .as_ref()
-                .is_some_and(|p| ToolKind::viewer(&p.path).is_none())
-        {
-            panel = panel.child(
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child(t!("ui.evidence.open_a_capture_folder_to_link_files")),
-            );
-        }
         for index in visible {
             panel = panel.child(self.evidence_row(
                 workspace,
@@ -642,7 +628,33 @@ impl Workspace {
                 theme,
             ));
         }
-        panel.into_any_element()
+        if side.is_some() {
+            return panel.into_any_element();
+        }
+        let no_captures = slot.linked_assets.is_empty()
+            && slot
+                .primary
+                .as_ref()
+                .is_some_and(|p| ToolKind::viewer(&p.path).is_none());
+        let title = style::panel_label(theme, t!("ui.inspector.debug_context"))
+            .id("debug-context")
+            .when(no_captures, |el| {
+                el.tooltip(|window, cx| {
+                    style::tooltip(
+                        t!("ui.evidence.open_a_capture_folder_to_link_files"),
+                        cx.theme(),
+                    )
+                    .max_w(px(280.))
+                    .build(window, cx)
+                })
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(title)
+            .child(panel)
+            .into_any_element()
     }
     fn evidence_row(
         &self,
@@ -958,21 +970,5 @@ fn action_label(action: ToolAction) -> String {
         ToolAction::Attachment => t!("ui.evidence.attachment_no_viewer").into(),
         ToolAction::Open(kind) => tf!("ui.evidence.open", v = kind.display_name()),
         ToolAction::Locate(id) => tf!("ui.evidence.locate_eid", id = id),
-    }
-}
-
-fn format_file_size(bytes: u64) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = KIB * 1024.0;
-    const GIB: f64 = MIB * 1024.0;
-    let b = bytes as f64;
-    if b >= GIB {
-        format!("{:.2} GiB", b / GIB)
-    } else if b >= MIB {
-        format!("{:.1} MiB", b / MIB)
-    } else if b >= KIB {
-        format!("{:.1} KiB", b / KIB)
-    } else {
-        format!("{bytes} B")
     }
 }

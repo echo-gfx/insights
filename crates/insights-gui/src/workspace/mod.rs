@@ -46,6 +46,7 @@ use docking::Layouts;
 pub(crate) use load::{ActiveLoad, GpuGaps, SessionSlot};
 use pair::PairState;
 pub(crate) use search::SearchMatches;
+pub(crate) use session_menu::{session_name, slot_path};
 pub(crate) use source_stack::SourceStack;
 pub(crate) use sources::{SourceId, TimelineTarget};
 pub(crate) use tools::{ToolAction, ToolRow};

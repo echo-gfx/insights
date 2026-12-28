@@ -257,6 +257,22 @@ fn format_scaled_value(relative_ns: u64, scale: u64, suffix: &str, decimals: usi
     }
 }
 
+pub(crate) fn format_file_size(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.2} GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.1} KiB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 /// Formats an integer count with thousands separators (e.g. `99,840`).
 pub(crate) fn format_count(n: u64) -> String {
     let digits = n.to_string();
@@ -296,6 +312,15 @@ mod tests {
         assert_eq!(format_duration(16_666_667.0, TimeUnit::Auto), "16.67 ms");
         assert_eq!(format_duration(42_500.0, TimeUnit::Ms), "0.043 ms");
         assert_eq!(format_duration(1_234_000.0, TimeUnit::Us), "1234.0 µs");
+    }
+
+    #[test]
+    fn file_sizes_preserve_small_cache_entries() {
+        assert_eq!(format_file_size(0), "0 B");
+        assert_eq!(format_file_size(373), "373 B");
+        assert_eq!(format_file_size(1536), "1.5 KiB");
+        assert_eq!(format_file_size(3 << 20), "3.0 MiB");
+        assert_eq!(format_file_size(5 << 30), "5.00 GiB");
     }
 
     #[test]

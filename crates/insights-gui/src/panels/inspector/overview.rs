@@ -6,12 +6,14 @@ use std::sync::Arc;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::theme::{ActiveTheme, Theme};
 use gpui_kit::component::{Disableable, Sizable};
-use gpui_kit::{AnyElement, Context, FontWeight, TestSupportExt, WeakEntity, div, prelude::*, px};
+use gpui_kit::{
+    AnyElement, Context, FontWeight, Role, TestSupportExt, WeakEntity, div, prelude::*, px,
+};
 use insights_i18n::{t, tf, tr};
-use insights_model::TraceSession;
+use insights_model::{DeviceInfo, TraceSession};
 use insights_query::GpuBubbleReport;
 
-use crate::session::{FrameSummaryStats, format_duration};
+use crate::session::{FrameSummaryStats, format_duration, format_tick};
 use crate::style::{self, badge, kv_group, kv_row, panel_label, section};
 use crate::theme::TimeUnit;
 use crate::workspace::Workspace;
@@ -88,35 +90,9 @@ impl InspectorPanel {
                             ))
                         }),
                 )
-                .child(section(theme, t!("ui.inspector.debug_context")).child(linked_section))
+                .child(linked_section)
                 .into_any_element();
         }
-
-        let device = &session.device;
-        let device_sub = match (device.backend.as_deref(), device.vendor.as_deref()) {
-            (Some(b), Some(v)) => format!("{b} · {v}"),
-            (Some(b), None) => b.to_owned(),
-            (None, Some(v)) => v.to_owned(),
-            (None, None) => t!("ui.inspector.unknown").to_owned(),
-        };
-        let device_details = kv_group(
-            theme,
-            vec![
-                kv_row(
-                    theme,
-                    "GPU",
-                    device
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| t!("ui.inspector.unknown").to_owned()),
-                    None,
-                    false,
-                )
-                .into_any_element(),
-                kv_row(theme, t!("ui.inspector.backend"), device_sub, None, true)
-                    .into_any_element(),
-            ],
-        );
 
         let over_budget = frame_stats.over_budget_count(budget_ns);
         let budget_status = if frame_stats.frame_count == 0 {
@@ -257,8 +233,13 @@ impl InspectorPanel {
             kv_group(theme, rows)
         });
 
-        let gpu_bubbles_card =
-            gpu_bubbles_overview_section(theme, gpu_bubbles, time_unit, &self.workspace);
+        let gpu_bubbles_card = gpu_bubbles_overview_section(
+            theme,
+            gpu_bubbles,
+            session.start_ns,
+            time_unit,
+            &self.workspace,
+        );
 
         div()
             .flex()
@@ -270,8 +251,10 @@ impl InspectorPanel {
             .when_some(slowest_section, |this, card| {
                 this.child(section(theme, t!("ui.inspector.slowest_frames")).child(card))
             })
-            .child(section(theme, t!("ui.inspector.debug_context")).child(linked_section))
-            .child(section(theme, t!("ui.inspector.device")).child(device_details))
+            .child(linked_section)
+            .when_some(device_section(theme, &session.device), |el, section| {
+                el.child(section)
+            })
             .into_any_element()
     }
 
@@ -289,12 +272,31 @@ impl InspectorPanel {
             .as_ref()
             .filter(|(s, b, _)| *b == budget && s.ptr_eq(&Arc::downgrade(session)));
         let mut body = div().flex().flex_col().gap_1().text_xs();
-        for warning in &session.warnings {
-            body = body.child(
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child(tr(warning).to_owned()),
-            );
+        for (index, warning) in session.warnings.iter().enumerate() {
+            let line = div().text_color(theme.muted_foreground);
+            // The producer names can be long. Keep them intact in the details,
+            // along with the manifest option for selecting a single producer.
+            if let Some(tracks) = warning
+                .strip_prefix("Multiple GPU frame tracks with different boundaries (")
+                .and_then(|s| s.strip_suffix("). Select columns.track_prefix for gating."))
+            {
+                let detail = tf!("ui.inspector.gpu_frame_track_details", tracks = tracks);
+                body = body.child(
+                    line.id(("gpu-frame-warning", index))
+                        .test_support()
+                        .role(Role::Note)
+                        .aria_label(t!("ui.inspector.gpu_frame_track_conflict"))
+                        .aria_description(detail.clone())
+                        .child(t!("ui.inspector.gpu_frame_track_conflict"))
+                        .tooltip(move |window, cx| {
+                            style::tooltip(detail.clone(), cx.theme())
+                                .max_w(px(400.))
+                                .build(window, cx)
+                        }),
+                );
+            } else {
+                body = body.child(line.child(tr(warning).to_owned()));
+            }
         }
         let Some((_, _, a)) = cached else {
             let trace = session.clone();
@@ -424,9 +426,43 @@ impl InspectorPanel {
     }
 }
 
+fn device_section(theme: &Theme, device: &DeviceInfo) -> Option<AnyElement> {
+    let fields = [
+        ("GPU", device.name.as_deref()),
+        (t!("ui.inspector.vendor"), device.vendor.as_deref()),
+        (t!("ui.inspector.backend"), device.backend.as_deref()),
+    ];
+    let mut rows = fields
+        .into_iter()
+        .filter_map(|(label, value)| {
+            let value = value?.trim();
+            (!value.is_empty()
+                && !value.eq_ignore_ascii_case("unknown")
+                && value != t!("ui.inspector.unknown"))
+            .then_some((label, value))
+        })
+        .peekable();
+    rows.peek()?;
+    let mut entries = Vec::new();
+    while let Some((label, value)) = rows.next() {
+        entries.push(
+            kv_row(theme, label, value.to_owned(), None, rows.peek().is_none()).into_any_element(),
+        );
+    }
+    Some(
+        section(theme, t!("ui.inspector.device"))
+            .id("device-section")
+            .test_support()
+            .role(Role::Group)
+            .child(kv_group(theme, entries))
+            .into_any_element(),
+    )
+}
+
 fn gpu_bubbles_overview_section(
     theme: &Theme,
     report: &GpuBubbleReport,
+    recording_start: u64,
     time_unit: TimeUnit,
     workspace: &WeakEntity<Workspace>,
 ) -> Option<AnyElement> {
@@ -434,72 +470,99 @@ fn gpu_bubbles_overview_section(
         return None;
     }
     let top = report.largest_bubbles(3);
-    let top_count = top.len();
+    let starts = top
+        .iter()
+        .map(|gap| gap.start_ns.saturating_sub(recording_start))
+        .collect::<Vec<_>>();
+    let ticks = starts
+        .iter()
+        .map(|&ns| format_tick(ns, time_unit))
+        .collect::<Vec<_>>();
     let bubble_rows = top
-        .into_iter()
+        .iter()
         .enumerate()
         .map(|(idx, bubble)| {
             let start_ns = bubble.start_ns;
             let end_ns = bubble.end_ns;
             let ws_jump = workspace.clone();
+            let title = format!("{} → {}", bubble.prev_slice_name, bubble.next_slice_name);
+            let duration = format_duration(bubble.duration_ns as f64, time_unit);
+            // Seconds rounded for ruler ticks can hide two gaps a few ms apart.
+            let offset = if ticks
+                .iter()
+                .enumerate()
+                .any(|(i, tick)| tick == &ticks[idx] && starts[i] != starts[idx])
+            {
+                let ns = starts[idx];
+                format!("+{}.{:03} µs", ns / 1_000, ns % 1_000)
+            } else {
+                format!("+{}", ticks[idx])
+            };
+            let description = format!("{title} · {} · {offset} · {duration}", bubble.track_name);
+            let line = |name: String, value: String, color, size| {
+                div()
+                    .flex()
+                    .w_full()
+                    .items_center()
+                    .gap_1()
+                    .text_size(size)
+                    .whitespace_nowrap()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(color)
+                            .child(value),
+                    )
+            };
             div()
-                .id(format!("inspector-gpu-bubble-{idx}"))
-                .w_full()
-                .min_h(px(28.))
-                .px_1()
-                .py_1()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .cursor_pointer()
-                .when(idx + 1 < top_count, |this| {
+                .when(idx + 1 < top.len(), |this| {
                     this.border_b_1().border_color(theme.table_row_border)
                 })
-                .hover(|style| style.bg(theme.accent))
-                .on_click(move |_, _, cx| {
-                    let _ = ws_jump.update(cx, |ws, cx| {
-                        ws.source_timeline()
-                            .update(cx, |panel, cx| panel.focus_range(start_ns, end_ns, cx));
-                    });
-                })
                 .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
+                    style::button(format!("inspector-gpu-bubble-{idx}"))
+                        .ghost()
+                        .w_full()
+                        .h(px(46.))
+                        .px_1()
+                        .accessibility_label(description.clone())
+                        .tooltip(description)
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(theme.foreground)
-                                .text_ellipsis()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(format!(
-                                    "{} → {}",
-                                    bubble.prev_slice_name, bubble.next_slice_name
-                                )),
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    line(title, duration, theme.warning, style::TEXT)
+                                        .text_color(theme.foreground),
+                                )
+                                .child(
+                                    line(
+                                        bubble.track_name.clone(),
+                                        offset,
+                                        theme.muted_foreground,
+                                        style::DETAIL,
+                                    )
+                                    .text_color(theme.muted_foreground),
+                                ),
                         )
-                        .child(
-                            div()
-                                .text_size(style::DETAIL)
-                                .text_color(theme.muted_foreground)
-                                .text_ellipsis()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(bubble.track_name.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_xs()
-                        .text_color(theme.warning)
-                        .whitespace_nowrap()
-                        .child(format_duration(bubble.duration_ns as f64, time_unit)),
+                        .on_click(move |_, _, cx| {
+                            let _ = ws_jump.update(cx, |ws, cx| {
+                                ws.source_timeline().update(cx, |panel, cx| {
+                                    panel.focus_range(start_ns, end_ns, cx)
+                                });
+                            });
+                        }),
                 )
                 .into_any_element()
         })

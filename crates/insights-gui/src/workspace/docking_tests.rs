@@ -393,6 +393,229 @@ fn inspector_collapses_at_each_workspace_breakpoint(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn short_comparison_keeps_the_timelines_readable_and_restores_the_saved_layout(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt;
+    use insights_query::comparison::Metric;
+    let (ws, mut cx) = mount(cx, true);
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.pair.scope = Some([(0, 1_000_000); 2]);
+            ws.notify_compare(cx);
+        });
+    });
+    cx.simulate_resize(size(px(720.), px(460.)));
+    cx.simulate_keystrokes("ctrl-b");
+    advance_frame(&mut cx, 200);
+    let states = |cx: &VisualTestContext| {
+        ws.read_with(cx, |ws, cx| {
+            let layout = &ws.layouts.as_ref().unwrap().modes[1];
+            (layout.analysis_visible(cx), layout.save(cx).analysis)
+        })
+    };
+    assert_eq!(states(&cx), (false, true));
+    cx.simulate_keystrokes("ctrl-j");
+    advance_frame(&mut cx, 16);
+    assert_eq!(states(&cx), (true, true));
+    cx.update(|window, _| {
+        let lanes = window.find_all("timeline-scroll");
+        assert_eq!(lanes.len(), 2);
+        for lane in lanes {
+            // At least two complete rows plus the collapsed counter header.
+            assert!(lane.bounds().size.height >= px(44.), "{:?}", lane.bounds());
+        }
+        let mut right = style::SIDEBAR_WIDTH;
+        for id in [
+            "domain",
+            "metric",
+            "status",
+            "threshold",
+            "clear-scope",
+            "columns",
+            "copy-row",
+        ] {
+            let b = window.find(id).bounds();
+            assert!(b.left() >= right && b.right() <= px(720.), "{id}: {b:?}");
+            right = b.right();
+        }
+    });
+    choose_menu_item(&mut cx, "metric", 2);
+    assert_eq!(ws.read_with(&cx, |ws, _| ws.pair.metric), Metric::P95);
+    cx.simulate_keystrokes("ctrl-j");
+    assert_eq!(states(&cx), (false, true));
+    cx.simulate_resize(size(px(1280.), px(760.)));
+    assert_eq!(states(&cx), (true, true));
+    cx.simulate_keystrokes("ctrl-j");
+    cx.simulate_resize(size(px(720.), px(460.)));
+    cx.simulate_keystrokes("ctrl-j");
+    assert_eq!(states(&cx), (true, false));
+    cx.simulate_resize(size(px(1280.), px(760.)));
+    assert_eq!(states(&cx), (false, false));
+}
+
+#[gpui_kit::test]
+fn narrow_comparison_distinguishes_recordings_and_keeps_actions_in_view(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, true);
+    cx.simulate_resize(size(px(720.), px(460.)));
+    cx.simulate_keystrokes("ctrl-b");
+    advance_frame(&mut cx, 200);
+    let set_names = |cx: &mut VisualTestContext, file: &str| {
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.base.session_path = Some(Path::new("before").join(file));
+                ws.comparison.as_mut().unwrap().session_path = Some(Path::new("after").join(file));
+                ws.notify_compare(cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+    };
+    set_names(&mut cx, "frame.json");
+    for dirs in [["before", "after"], ["after", "before"]] {
+        cx.update(|window, cx| {
+            for (index, dir) in dirs.into_iter().enumerate() {
+                let name = window.find(("compare-filename", index));
+                assert!(name.visible());
+                assert_eq!(
+                    name.label(),
+                    Some(Path::new(dir).join("frame.json").to_string_lossy().as_ref())
+                );
+            }
+            window.click("swap", cx);
+        });
+        cx.run_until_parked();
+    }
+    set_names(
+        &mut cx,
+        &format!("{}-光照.pftrace", "render-pass".repeat(12)),
+    );
+    for manual in [false, true] {
+        if manual {
+            choose_menu_item(&mut cx, "alignment", 2);
+        }
+        cx.update(|window, _| {
+            let first = window.find(("compare-filename", 0usize)).bounds();
+            let swap = window.find("swap").bounds();
+            let second = window.find(("compare-filename", 1usize)).bounds();
+            assert!(first.right() <= swap.left() && swap.right() <= second.left());
+            let mut right = second.right();
+            for id in ["toggle-link", "alignment", "scope"] {
+                let bounds = window.find(id).bounds();
+                assert!(
+                    bounds.left() >= right && bounds.right() <= px(720.),
+                    "{id}: {bounds:?}"
+                );
+                right = bounds.right();
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn alignment_menu_toggles_pending_anchors_and_restores_automatic_alignment(
+    cx: &mut TestAppContext,
+) {
+    let (ws, mut cx) = mount(cx, true);
+    let auto = ws.read_with(&cx, |ws, _| ws.pair.anchors.unwrap());
+    choose_menu_item(&mut cx, "alignment", 0);
+    assert_eq!(
+        ws.read_with(&cx, |ws, _| ws.pair.pending),
+        [Some(auto[0]), None]
+    );
+    choose_menu_item(&mut cx, "alignment", 0);
+    assert_eq!(ws.read_with(&cx, |ws, _| ws.pair.pending), [None; 2]);
+    choose_menu_item(&mut cx, "alignment", 1);
+    choose_menu_item(&mut cx, "alignment", 0);
+    ws.read_with(&cx, |ws, _| {
+        assert!(ws.pair.locked && ws.pair.linked);
+        assert_eq!(ws.pair.pending, [None; 2]);
+        assert_eq!(ws.pair.anchors, Some(auto));
+    });
+    choose_menu_item(&mut cx, "alignment", 2);
+    ws.read_with(&cx, |ws, _| {
+        assert!(ws.pair.locked && ws.pair.linked);
+        assert!(ws.pair.selected.is_none());
+        assert_ne!(ws.pair.anchors, Some(auto));
+    });
+    choose_menu_item(&mut cx, "alignment", 3);
+    ws.read_with(&cx, |ws, _| {
+        assert!(!ws.pair.locked && ws.pair.linked);
+        assert_eq!(ws.pair.anchors, Some(auto));
+    });
+}
+
+#[gpui_kit::test]
+fn identical_gpu_gaps_show_recording_offsets_and_reveal_the_correct_interval(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, false);
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/tutorial/base.json");
+    cx.update(|_, cx| ws.update(cx, |ws, cx| ws.load_path(base, false, cx)));
+    cx.run_until_parked();
+    for (index, offset) in [17_700_000, 37_700_000].into_iter().enumerate() {
+        cx.update(|window, cx| {
+            assert!(window.try_find("device-section").is_none());
+            let id = format!("inspector-gpu-bubble-{index}");
+            let row = window.find(id.clone());
+            let label = row.label().unwrap();
+            assert!(label.contains("Tonemap → Shadows"));
+            assert!(label.contains(&format!("+{:.2} ms", offset as f64 / 1e6)));
+            window.click(id, cx);
+        });
+        cx.run_until_parked();
+        ws.read_with(&cx, |ws, cx| {
+            let viewport = ws.panels.timeline.read(cx).viewport;
+            let (lo, hi) = viewport.visible_range();
+            let start = ws.base.session.start_ns + offset;
+            assert!(lo <= start && hi >= start + 2_500_000 && hi - lo < 5_000_000);
+            assert!(viewport.measure_range().is_none());
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn inspector_keeps_track_warning_details_and_omits_unknown_device_fields(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (ws, mut cx) = mount(cx, false);
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            let session = Arc::make_mut(&mut ws.base.session);
+            session.warnings = vec![
+                "Multiple GPU frame tracks with different boundaries (render-0, render-1). Select columns.track_prefix for gating.".into()
+            ];
+            session.device = insights_model::DeviceInfo {
+                name: Some(" Unknown ".into()),
+                vendor: Some(" ".into()),
+                backend: None,
+            };
+            ws.panels.notify_all(cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let warning = window.find(("gpu-frame-warning", 0usize));
+        assert_eq!(
+            warning.label(),
+            Some(t!("ui.inspector.gpu_frame_track_conflict"))
+        );
+        let details = warning.description().unwrap();
+        assert!(details.contains("render-0, render-1") && details.contains("columns.track_prefix"));
+        assert!(window.try_find("device-section").is_none());
+        ws.update(cx, |ws, cx| {
+            Arc::make_mut(&mut ws.base.session).device.backend = Some("Vulkan".into());
+            ws.panels.notify_all(cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        assert!(window.try_find("device-section").is_some());
+    });
+}
+
+#[gpui_kit::test]
 fn track_actions_are_keyboard_accessible_and_keep_focus_on_hide(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
     let (ws, mut cx) = mount(cx, false);
