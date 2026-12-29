@@ -4,15 +4,22 @@
 
 mod hit_test;
 mod interactions;
+mod label_cache;
 mod labels;
 mod paint;
 mod plan;
+
+pub(in crate::panels::timeline) use label_cache::LabelShapeCache;
+pub(in crate::panels::timeline) use paint::{CachedLaneScene, SceneCacheKey};
+
+use std::rc::Rc;
 
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::{Context, Hsla, IntoElement, TestSupportExt, div, prelude::*, px};
 use insights_model::{TraceSession, TrackId};
 use insights_query::{DrawPrimitive, comparison::Instance};
+use rustc_hash::FxHashMap;
 
 use crate::palette::Swatch;
 use crate::theme::TimeUnit;
@@ -88,9 +95,31 @@ pub(in crate::panels) enum DragMode {
     },
 }
 
+/// Cached row layout pairing ordered visual rows with an O(1) `(track_id, depth) -> row` map.
+pub(in crate::panels::timeline) struct RowLayout {
+    pub(in crate::panels::timeline) rows: Vec<RowPlan>,
+    pub(super) row_by_lane: FxHashMap<(TrackId, u16), usize>,
+}
+
+impl RowLayout {
+    pub(in crate::panels::timeline) fn from_rows(rows: Vec<RowPlan>) -> Self {
+        let mut row_by_lane = FxHashMap::with_capacity_and_hasher(rows.len(), Default::default());
+        for (idx, entry) in rows.iter().enumerate() {
+            if let RowPlan::Lane {
+                track_id, depth, ..
+            } = *entry
+            {
+                row_by_lane.insert((track_id, depth), idx);
+            }
+        }
+        Self { rows, row_by_lane }
+    }
+}
+
 /// Parameters for computing the visible window of LoD lane rows.
 pub(in crate::panels::timeline) struct LaneWindowQuery<'a> {
     pub session: &'a TraceSession,
+    pub session_gen: u64,
     pub row_plan: &'a [RowPlan],
     pub start: u64,
     pub end: u64,
@@ -115,6 +144,8 @@ pub(in crate::panels::timeline) struct LaneView<'a> {
 /// Bundled parameters for rendering the full virtualized lane view.
 pub(in crate::panels::timeline) struct LanesParams<'a> {
     pub session: &'a TraceSession,
+    pub session_gen: u64,
+    pub row_layout: &'a RowLayout,
     pub row_plan: &'a [RowPlan],
     pub rows: &'a [LaneRow],
     pub total_rows: usize,
@@ -193,17 +224,20 @@ impl TimelinePanel {
         let bottom_spacer_h =
             px(params.total_rows.saturating_sub(params.last_row) as f32 * ROW_PITCH + 16.0);
 
-        let paint_data = self.build_paint_data(&params, &theme);
+        let (scene, overlay) = self.build_scene_and_overlay(&params, &theme);
         let tooltip_el = self.hover_tooltip(
             &theme,
             content_height,
             params.view.time_unit,
             params.view.origin,
         );
+        let label_cache = Rc::clone(&self.label_cache);
         let lane_area = self.lane_area(
             content_height,
             params.view.wheel_zoom,
-            paint_data,
+            scene,
+            overlay,
+            label_cache,
             tooltip_el,
             cx,
         );

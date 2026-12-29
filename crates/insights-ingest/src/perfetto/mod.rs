@@ -38,7 +38,7 @@ fn apply_track_prefix_filter(s: &mut TraceSession, prefix: &str) -> anyhow::Resu
             .is_some_and(|name| name.starts_with(prefix))
     });
     anyhow::ensure!(
-        s.tracks.iter().any(|t| !t.lanes.is_empty()),
+        s.tracks.iter().any(|t| !t.lanes().is_empty()),
         "no timed Perfetto tracks matching {prefix:?}"
     );
     let ids: FxHashSet<_> = s.tracks.iter().map(|t| t.id).collect();

@@ -1,8 +1,8 @@
 //! Deterministic trace generation for development, benchmarks, and regression checks.
 
 use insights_model::{
-    AnnotationValue, CounterSample, CounterTrack, DeviceInfo, FlowEdge, FlowKind, FrameRecord,
-    RawAnnotation, RawSlice, SourceFormat, StringInterner, TraceSession, Track, TrackKind,
+    AnnotationValue, CallStackTable, CounterSample, CounterTrack, DeviceInfo, FlowEdge, FlowKind,
+    FrameRecord, RawAnnotation, RawSlice, SourceFormat, StringPool, TraceSession, Track, TrackKind,
 };
 use thiserror::Error;
 
@@ -62,7 +62,7 @@ pub fn generate(config: &SyntheticConfig) -> Result<TraceSession, SyntheticError
     }
 
     let end_ns = FRAME_DURATION_NS.saturating_mul(config.frame_count as u64);
-    let mut strings = StringInterner::default();
+    let mut strings = StringPool::default();
     let track_names = [
         strings.intern("Main Thread"),
         strings.intern("Render Thread"),
@@ -323,6 +323,7 @@ pub fn generate(config: &SyntheticConfig) -> Result<TraceSession, SyntheticError
         start_ns: 0,
         end_ns,
         strings,
+        stacks: CallStackTable::default(),
         frames,
         tracks,
         counters,
@@ -361,8 +362,8 @@ mod tests {
         let base = generate(&config).unwrap();
         let same = generate(&config).unwrap();
         assert_eq!(
-            base.tracks[0].lanes[1].slices[0],
-            same.tracks[0].lanes[1].slices[0]
+            base.tracks[0].lanes()[1].slice(0),
+            same.tracks[0].lanes()[1].slice(0)
         );
         assert_eq!(base.tracks[0].depth_count(), 3);
 
@@ -372,8 +373,8 @@ mod tests {
             ..config
         })
         .unwrap();
-        let base_gbuffer = base.tracks[0].lanes[1].slices[1].dur_ns;
-        let regressed_gbuffer = regressed.tracks[0].lanes[1].slices[1].dur_ns;
+        let base_gbuffer = base.tracks[0].lanes()[1].dur_ns(1);
+        let regressed_gbuffer = regressed.tracks[0].lanes()[1].dur_ns(1);
         assert!(regressed_gbuffer > base_gbuffer);
         assert_eq!(base.tracks[0].parent_id, Some(PROCESS_TRACK_ID));
         assert_eq!(base.tracks[1].parent_id, Some(PROCESS_TRACK_ID));

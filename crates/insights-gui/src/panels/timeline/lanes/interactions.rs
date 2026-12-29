@@ -1,18 +1,25 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui_kit::{
     AnyElement, Context, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, ScrollEvent, canvas, div, prelude::*, px,
 };
 
 use super::super::TimelinePanel;
-use super::paint::{LanePaintData, paint_lane_canvas};
+use super::label_cache::LabelShapeCache;
+use super::paint::{CachedLaneScene, LaneOverlay, paint_lane_canvas};
 use super::{DragMode, ROW_PITCH};
 
 impl TimelinePanel {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn lane_area(
         &self,
         content_height: Pixels,
         wheel_zoom: bool,
-        paint_data: LanePaintData,
+        scene: Rc<CachedLaneScene>,
+        overlay: LaneOverlay,
+        label_cache: Rc<RefCell<LabelShapeCache>>,
         tooltip_el: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -231,7 +238,8 @@ impl TimelinePanel {
                         }
                     },
                     move |view_bounds, _, window, cx| {
-                        paint_lane_canvas(&paint_data, view_bounds, window, cx);
+                        let mut cache = label_cache.borrow_mut();
+                        paint_lane_canvas(&scene, &overlay, &mut cache, view_bounds, window, cx);
                     },
                 )
                 .size_full(),

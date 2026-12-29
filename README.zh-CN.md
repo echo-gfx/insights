@@ -40,12 +40,21 @@ nix develop --no-write-lock-file
 
 | 手头的数据 | 推荐起步方式 |
 | --- | --- |
+| 实时 Tracy 与 JVM JFR | 运行 `insights gui --tracy 127.0.0.1:8086 --jfr-pid PID`。Tracy 目标需启用 `TRACY_ON_DEMAND`，JFR Attach 需要本机 JDK 17+。 |
 | PresentMon、MangoHud 或引擎导出的帧日志 | 运行 `insights analyze PATH --fps 60 --lang zh-CN`，定位超预算帧并对照正常帧查看计数器变化。 |
 | 同一次运行的 Tracy 和 JFR | 运行 `insights gui engine.tracy --add-source profile.jfr`。若显示「未校准」，先[对齐两边的同一时刻](docs/getting-started.zh-CN.md#查看同一帧内的-jfr-事件)，再选中慢帧。 |
 | JVM 应用的 JFR 录制 | 确保 JDK `jfr` 命令可用后运行 `insights gui PATH`，在时间线上查看 GC、等待、锁、I/O、CPU 负载计数器和采样堆栈。 |
 | Perfetto、Chrome Trace、Tracy、RGP 或 SQLite 时间线 | 运行 `insights gui PATH`，用 `Ctrl+F` 搜索并点选时间片，按 `Ctrl+Shift+C` 复制调试上下文。 |
 | 时间线与原厂抓包（`.rdc`、`.rgp`、`.tracy` 等） | 在工作台中打开所在目录并点击「保存清单」，将抓包绑定到目标帧或 Pass；唯一匹配时按 `Ctrl+Enter` 直接拉起查看器。 |
 | 修改前后的两份录制 | 运行 `insights compare BASE HEAD --domain gpu --lang zh-CN`。 |
+
+也可以让工作台启动目标并同时连接 Tracy。目标是 JVM 时默认 Attach JFR，原生目标则加 `--no-jfr`。
+
+```sh
+insights gui --tracy 127.0.0.1:8086 --launch ./game --target-arg=--profile --no-jfr
+```
+
+实时来源会出现在同一工作台中。时钟无法可靠校准时，可在两条时间线上固定并对齐同一个事件。点击工具栏的停止按钮可结束实时采集。
 
 运行 `insights doctor --lang zh-CN` 可检查内置读取器、本机已检测到的外部查看器以及 RenderDoc 重放后端。直接打开主 `.rdc` 文件时，Echo 会在隔离进程中调用本机 RenderDoc 重放（优先无头 Python `renderdoc` 模块，回退已安装的 `qrenderdoc`）并缓存 Pass 耗时、通用计数器与精确 EID，选中任意调用后按 `Ctrl+Enter` 即可直接在 `qrenderdoc` 中定位。作为清单附件关联的 `.rdc` 仅执行快速文件头扫描，不会自动重放。请仅对可信文件执行重放或打开操作。
 

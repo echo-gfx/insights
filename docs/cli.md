@@ -58,6 +58,22 @@ insights gui engine.tracy --add-source profile.jfr --add-source system.pftrace -
 insights gui fixtures/tutorial/base.json --compare fixtures/tutorial/head.json
 ```
 
+#### Live sessions
+
+```sh
+insights gui --jfr-pid 12345
+insights gui --tracy 127.0.0.1:8086 --jfr-pid 12345
+insights gui --tracy 127.0.0.1:8086 --launch ./game --target-arg=--profile --no-jfr
+```
+
+- `--tracy HOST:PORT` connects to a target built with `TRACY_ON_DEMAND`.
+- `--jfr-pid PID` attaches to a running local JVM using JDK 17+.
+- `--launch PATH` starts a process and attaches JFR by default. Repeat `--target-arg ARG` to pass arguments. For a native target, combine `--launch` and `--tracy` with `--no-jfr`.
+
+The first source to deliver data opens the shared timeline. It follows the last five seconds by default. When live sources start far apart, the view widens to show both streams without changing their clock alignment. Zoom to set your own time span or pan away from the newest events to inspect history. Older events leave the rolling window as it fills. Use `F3` and `Shift+F3` to move between search hits as new events arrive.
+
+Stop live capture from the toolbar to inspect the retained data. When the clocks lack calibration, pin the same event in both timelines to align them.
+
 ---
 
 ### `analyze`
@@ -246,6 +262,7 @@ A nonempty `INSIGHTS_<FORMAT>_CACHE_DIR` selects the exact folder for that forma
 | `INSIGHTS_RDC_REPLAY_TIMEOUT_SECS` | Replay subprocess timeout in seconds (positive integer; default: `120`) |
 | `INSIGHTS_TRACY_EXPORT` | Path to `tracy-csvexport` (fallback for `.tracy` versions outside native support) |
 | `INSIGHTS_JFR` | Absolute path to the JDK `jfr` CLI for `.jfr` timeline export |
+| `INSIGHTS_JAVA` | Absolute path to the JDK 17+ `java` launcher used for live JFR attach |
 | `JAVA_HOME` | Absolute JDK directory. Echo checks its `bin` directory for `jfr` after `PATH` |
 | `INSIGHTS_JFR_CACHE_DIR` | Override the cached JFR JSON export directory |
 | `INSIGHTS_TRACE_PROCESSOR` | Path to Google's official `trace_processor_shell` (Perfetto SQL decoder) |

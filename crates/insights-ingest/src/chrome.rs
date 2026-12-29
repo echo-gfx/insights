@@ -318,7 +318,7 @@ mod tests {
         assert_eq!(s.frames[0].frame_number, 77);
         assert_eq!(s.frames[0].duration_ns(), 4000);
         assert_eq!(s.tracks[1].domain(), TrackDomain::Gpu);
-        assert_eq!(s.counters[0].samples[0].timestamp_ns, 2000);
+        assert_eq!(s.counters[0].timestamps()[0], 2000);
         assert!(parse(b"{}".as_slice()).is_err());
     }
 
@@ -336,7 +336,7 @@ mod tests {
         assert_eq!(mid.tracks.len(), 1);
         assert_eq!(mid.tracks[0].domain(), TrackDomain::Gpu);
         assert_eq!(mid.strings.get(mid.tracks[0].name_id), Some("GPU Queue"));
-        assert_eq!(mid.tracks[0].lanes[0].slices.len(), 2);
+        assert_eq!(mid.tracks[0].lanes()[0].len(), 2);
 
         let end = parse(
             br#"[
@@ -350,6 +350,6 @@ mod tests {
         assert_eq!(end.tracks.len(), 1);
         assert_eq!(end.tracks[0].domain(), TrackDomain::Gpu);
         assert_eq!(end.strings.get(end.tracks[0].name_id), Some("GPU Queue"));
-        assert_eq!(end.tracks[0].lanes[0].slices.len(), 2);
+        assert_eq!(end.tracks[0].lanes()[0].len(), 2);
     }
 }

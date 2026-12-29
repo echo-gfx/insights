@@ -47,20 +47,33 @@ pub fn frame_stats(frames: &[FrameRecord], budget_ns: u64) -> Option<FrameStats>
     }
     let mut d: Vec<_> = frames.iter().map(|f| f.duration_ns()).collect();
     d.sort_unstable();
+    frame_stats_from_sorted_durations(&d, budget_ns)
+}
+
+/// Computes frame statistics from durations sorted in ascending order.
+///
+/// This lets callers that also retain sorted durations avoid sorting the same
+/// frame data twice.
+pub fn frame_stats_from_sorted_durations(durations: &[u64], budget_ns: u64) -> Option<FrameStats> {
+    if durations.is_empty() {
+        return None;
+    }
+    debug_assert!(durations.windows(2).all(|pair| pair[0] <= pair[1]));
+    let d = durations;
     let n = d.len();
     let mean = |v: &[u64]| v.iter().map(|x| *x as f64).sum::<f64>() / v.len() as f64;
     let mut histogram = [0; 9];
-    for v in &d {
+    for v in d {
         histogram[BINS_NS.partition_point(|x| x < v)] += 1;
     }
-    let p50_ns = percentile(&d, 50);
+    let p50_ns = percentile(d, 50);
     let slow_limit = budget_ns.min(spike_threshold(p50_ns));
     Some(FrameStats {
         count: n,
-        mean_ns: mean(&d),
+        mean_ns: mean(d),
         p50_ns,
-        p95_ns: percentile(&d, 95),
-        p99_ns: percentile(&d, 99),
+        p95_ns: percentile(d, 95),
+        p99_ns: percentile(d, 99),
         p999_ns: d[(n * 999).div_ceil(1000) - 1],
         worst_ns: d[n - 1],
         one_percent_low_fps: 1e9 / mean(&d[n - n.div_ceil(100)..]).max(1.),
@@ -88,17 +101,18 @@ pub fn counter_stats(s: &TraceSession, start: u64, end: u64) -> Vec<CounterStats
 }
 
 fn track_stats(c: &CounterTrack, start: u64, end: u64) -> Option<CounterStats> {
-    let values = c.samples_in(start, end);
+    let range = c.sample_range(start, end);
+    let values = &c.values()[range];
     let mut count = 0usize;
     let mut sum = 0.0_f64;
     let mut min = f64::INFINITY;
     let mut peak = f64::NEG_INFINITY;
-    for v in values {
-        if v.value.is_finite() {
+    for &v in values {
+        if v.is_finite() {
             count += 1;
-            sum += v.value;
-            min = min.min(v.value);
-            peak = peak.max(v.value);
+            sum += v;
+            min = min.min(v);
+            peak = peak.max(v);
         }
     }
     if count == 0 {
@@ -588,6 +602,28 @@ pub(crate) fn analyze_with_markers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sorted_frame_durations_match_the_regular_frame_statistics() {
+        let frames = [10, 20, 30, 40].map(|duration_ns| FrameRecord {
+            frame_number: 0,
+            start_ns: 0,
+            end_ns: duration_ns,
+        });
+        let mut durations = frames.map(|frame| frame.duration_ns());
+        durations.sort_unstable();
+
+        let regular = frame_stats(&frames, 25).unwrap();
+        let sorted = frame_stats_from_sorted_durations(&durations, 25).unwrap();
+        assert_eq!(sorted.count, regular.count);
+        assert_eq!(sorted.mean_ns, regular.mean_ns);
+        assert_eq!(sorted.p50_ns, regular.p50_ns);
+        assert_eq!(sorted.p95_ns, regular.p95_ns);
+        assert_eq!(sorted.p99_ns, regular.p99_ns);
+        assert_eq!(sorted.worst_ns, regular.worst_ns);
+        assert_eq!(sorted.over_budget, regular.over_budget);
+        assert!(frame_stats_from_sorted_durations(&[], 25).is_none());
+    }
 
     #[test]
     fn jfr_waits_use_jdk_event_kinds_and_exclude_samples_and_gc_names() {

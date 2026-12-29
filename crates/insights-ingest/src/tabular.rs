@@ -479,7 +479,6 @@ mod tests {
                 .iter()
                 .find(|c| c.name == "MsGPUBusy")
                 .unwrap()
-                .samples
                 .len(),
             1
         );
@@ -503,7 +502,7 @@ mod tests {
         let s = csv(b"FrameTimeMs,GPUClock\n10,1.5\n".as_slice(), &columns).unwrap();
         let clock = s.counters.iter().find(|c| c.name == "GPUClock").unwrap();
         assert_eq!(clock.unit.as_deref(), Some("GHz"));
-        assert_eq!(clock.samples[0].value, 1.5);
+        assert_eq!(clock.values()[0], 1.5);
     }
 
     #[test]
@@ -565,8 +564,8 @@ mod tests {
             .iter()
             .find(|c| c.name == "gpu_load")
             .expect("sparse column from later row preserved");
-        assert_eq!(gpu_load.samples.len(), 1);
-        assert!((gpu_load.samples[0].value - 85.0).abs() < 1e-6);
+        assert_eq!(gpu_load.len(), 1);
+        assert!((gpu_load.values()[0] - 85.0).abs() < 1e-6);
         // clock_origin_ns must include the 2000ms (2_000_000_000 ns) first-frame shift.
         assert_eq!(s.metadata.clock_origin_ns, Some(2_000_001_000));
     }

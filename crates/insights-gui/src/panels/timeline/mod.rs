@@ -6,6 +6,7 @@ mod counters;
 mod frame_strip;
 mod lanes;
 mod ruler;
+mod tile_cache;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -19,13 +20,35 @@ use gpui_kit::{
     App, Bounds, Context, FocusHandle, Focusable, FontWeight, IntoElement, Pixels, Render,
     ScrollHandle, WeakEntity, Window, div, prelude::*, px,
 };
-use insights_model::TraceSession;
+use insights_model::{TraceSession, TrackDomain};
 
 use ruler::nice_step;
 
 use crate::session::{format_duration, format_tick};
 use crate::viewport::TimelineViewport;
 use crate::workspace::{SelectedSlice, SourceId, TimelineTarget, Workspace};
+
+type TrackLayoutSignature = Vec<(u32, Option<u32>, usize, TrackDomain, Option<u32>)>;
+
+fn track_layout_signature(session: &TraceSession) -> TrackLayoutSignature {
+    session
+        .tracks
+        .iter()
+        .map(|track| {
+            let process_id = match &track.kind {
+                insights_model::TrackKind::Process { pid } => Some(*pid),
+                _ => None,
+            };
+            (
+                track.id,
+                track.parent_id,
+                track.depth_count(),
+                track.domain(),
+                process_id,
+            )
+        })
+        .collect()
+}
 
 /// Track-name column scales with window width between these bounds.
 const LABEL_WIDTH_MIN: f32 = 142.0;
@@ -118,13 +141,25 @@ impl FlowMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::panels::timeline) struct RowPlanKey {
+    pub session_ptr: usize,
+    pub session_gen: u64,
+    pub collapse_version: u64,
+}
+
 pub(crate) struct TimelinePanel {
     pub(crate) target: TimelineTarget,
     compact: bool,
-    row_plan: Option<(u64, Vec<lanes::RowPlan>)>,
+    pub(in crate::panels::timeline) session_gen: u64,
+    row_plan: Option<(RowPlanKey, lanes::RowLayout)>,
+    track_layout: TrackLayoutSignature,
     frame_cache: RefCell<Option<frame_strip::FrameCache>>,
     counter_cache: RefCell<Option<counters::CounterCache>>,
     flow_cache: RefCell<Option<lanes::FlowCache>>,
+    tile_cache: RefCell<tile_cache::TileCache>,
+    label_cache: Rc<RefCell<lanes::LabelShapeCache>>,
+    scene_cache: RefCell<Option<(lanes::SceneCacheKey, Rc<lanes::CachedLaneScene>)>>,
     pub(crate) gutter: Option<f32>,
     gutter_drag: Option<f32>,
     pub(super) workspace: WeakEntity<Workspace>,
@@ -176,10 +211,15 @@ impl TimelinePanel {
             workspace,
             target: TimelineTarget::Source(SourceId::PRIMARY),
             compact: false,
+            session_gen: 1,
             row_plan: None,
+            track_layout: track_layout_signature(session),
             frame_cache: RefCell::default(),
             counter_cache: RefCell::default(),
             flow_cache: RefCell::default(),
+            tile_cache: RefCell::default(),
+            label_cache: Rc::new(RefCell::new(lanes::LabelShapeCache::default())),
+            scene_cache: RefCell::default(),
             gutter: None,
             gutter_drag: None,
             viewport,
@@ -213,10 +253,14 @@ impl TimelinePanel {
             viewport.focus_range(lo, hi, 0.03);
         }
         self.viewport = viewport;
+        self.session_gen = self.session_gen.wrapping_add(1);
         self.lod_cache = None;
         self.row_plan = None;
+        self.track_layout = track_layout_signature(session);
         self.frame_cache.take();
         self.counter_cache.take();
+        self.tile_cache.borrow_mut().clear();
+        self.scene_cache.take();
         if session.tracks.is_empty() && !session.counters.is_empty() {
             self.counters_collapsed = false;
         }
@@ -231,6 +275,34 @@ impl TimelinePanel {
         self.collapsed_groups.clear();
         self.pinned_tracks.clear();
         self.hidden_tracks.clear();
+        cx.notify();
+    }
+
+    pub(crate) fn sync_live_session(&mut self, session: &TraceSession, cx: &mut Context<Self>) {
+        let width = self
+            .lane_bounds
+            .get()
+            .map(|bounds| f32::from(bounds.size.width))
+            .unwrap_or_else(|| self.viewport.width_px());
+        self.viewport.set_world(session.start_ns, session.end_ns);
+        self.viewport.set_width(width);
+        self.session_gen = self.session_gen.wrapping_add(1);
+        self.lod_cache = None;
+        self.tile_cache.borrow_mut().clear();
+        self.scene_cache.take();
+        let layout = track_layout_signature(session);
+        if layout != self.track_layout {
+            self.track_layout = layout;
+            self.row_plan = None;
+        } else if let Some((key, _)) = &mut self.row_plan {
+            // Indices and depths still describe the same layout. Keep the
+            // collapse version so pending user actions still invalidate it.
+            key.session_ptr = std::ptr::from_ref(session) as usize;
+            key.session_gen = self.session_gen;
+        }
+        self.frame_cache.take();
+        self.counter_cache.take();
+        self.flow_cache.take();
         cx.notify();
     }
 
@@ -296,6 +368,12 @@ impl TimelinePanel {
         } else {
             self.focus_range(slice.start_ns, slice.end_ns(), cx);
         }
+    }
+
+    pub(crate) fn focus_sample_at(&mut self, timestamp_ns: u64, cx: &mut Context<Self>) {
+        self.viewport.focus_sample(timestamp_ns);
+        self.hovered = None;
+        self.viewport_changed(cx);
     }
 
     pub(crate) fn focus_range(&mut self, start_ns: u64, end_ns: u64, cx: &mut Context<Self>) {
@@ -367,6 +445,75 @@ impl TimelinePanel {
             FlowMode::Off => FlowMode::Direct,
         };
         cx.notify();
+    }
+
+    fn prefetch_tiles(
+        &self,
+        session: &std::sync::Arc<TraceSession>,
+        tiles: Vec<(u64, insights_query::TileKey)>,
+        cx: &mut Context<Self>,
+    ) {
+        if tiles.is_empty() {
+            return;
+        }
+        let session = session.clone();
+        cx.spawn(async move |this, cx| {
+            let computed = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut out = Vec::with_capacity(tiles.len());
+                    for (tile_gen, key) in tiles {
+                        let Some(track) = session.tracks.iter().find(|t| t.id == key.track_id)
+                        else {
+                            out.push((tile_gen, key, None));
+                            continue;
+                        };
+                        let prims = if let Some((_, sample_lane)) = track.as_samples() {
+                            insights_query::query_sample_lane_tile_lod(
+                                sample_lane,
+                                key.level,
+                                key.tile_index,
+                            )
+                        } else if let Some(lane) = track.lanes().get(key.depth as usize) {
+                            insights_query::query_lane_tile_lod(
+                                lane,
+                                key.depth,
+                                key.level,
+                                key.tile_index,
+                            )
+                        } else {
+                            Vec::new()
+                        };
+                        out.push((tile_gen, key, Some(std::sync::Arc::new(prims))));
+                    }
+                    out
+                })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                let mut updated = false;
+                {
+                    let mut cache = panel.tile_cache.borrow_mut();
+                    for (tile_gen, key, prims) in computed {
+                        if tile_gen != panel.session_gen {
+                            cache.release_in_flight(tile_gen, key);
+                            continue;
+                        }
+                        if let Some(prims) = prims {
+                            cache.insert(tile_gen, key, prims);
+                            updated = true;
+                        } else {
+                            cache.release_in_flight(tile_gen, key);
+                        }
+                    }
+                }
+                if updated {
+                    panel.lod_cache = None;
+                    panel.scene_cache.take();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn toggle_bubbles(&mut self, cx: &mut Context<Self>) {
@@ -492,14 +639,17 @@ impl Render for TimelinePanel {
             - self.viewport.project(visible_start as i128))
         .round()
         .max(1.) as u32;
-        if self
-            .row_plan
-            .as_ref()
-            .is_none_or(|(v, _)| *v != self.collapse_version)
-        {
-            self.row_plan = Some((self.collapse_version, self.build_row_plan(&session)));
+        let plan_key = RowPlanKey {
+            session_ptr: std::sync::Arc::as_ptr(&session) as usize,
+            session_gen: self.session_gen,
+            collapse_version: self.collapse_version,
+        };
+        if self.row_plan.as_ref().is_none_or(|(k, _)| *k != plan_key) {
+            let layout = lanes::RowLayout::from_rows(self.build_row_plan(&session));
+            self.row_plan = Some((plan_key, layout));
         }
-        let row_plan = &self.row_plan.as_ref().unwrap().1;
+        let row_layout = &self.row_plan.as_ref().unwrap().1;
+        let row_plan = &row_layout.rows;
         let total_rows = row_plan.len();
         let (first_row, last_row) = self.visible_row_window(total_rows);
         let cache_key = LodCacheKey {
@@ -514,6 +664,7 @@ impl Render for TimelinePanel {
         if self.lod_cache.as_ref().is_none_or(|c| c.key != cache_key) {
             let rows = self.lane_rows_window(lanes::LaneWindowQuery {
                 session: &session,
+                session_gen: self.session_gen,
                 row_plan,
                 start: visible_start,
                 end: visible_end,
@@ -521,6 +672,10 @@ impl Render for TimelinePanel {
                 first_row,
                 last_row,
             });
+            let pending_tiles = self.tile_cache.borrow_mut().take_pending_tiles();
+            if !pending_tiles.is_empty() {
+                self.prefetch_tiles(&session, pending_tiles, cx);
+            }
             self.lod_cache = Some(CachedLaneRows {
                 key: cache_key,
                 rows,
@@ -532,7 +687,7 @@ impl Render for TimelinePanel {
         let collapsible_ids: Vec<u32> = session
             .tracks
             .iter()
-            .filter(|track| track.lanes.len() > 1)
+            .filter(|track| track.depth_count() > 1)
             .map(|track| track.id)
             .collect();
         let any_expanded = collapsible_ids
@@ -824,6 +979,8 @@ impl Render for TimelinePanel {
             .child(self.lanes(
                 lanes::LanesParams {
                     session: &session,
+                    session_gen: self.session_gen,
+                    row_layout,
                     row_plan,
                     rows: &cached.rows,
                     total_rows: cached.total_rows,
@@ -914,7 +1071,7 @@ impl Render for TimelinePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use insights_model::{DeviceInfo, FrameRecord, SourceFormat, StringInterner};
+    use insights_model::{CallStackTable, DeviceInfo, FrameRecord, SourceFormat, StringPool};
 
     fn make_session(durations_ns: &[u64]) -> TraceSession {
         let mut cursor = 0_u64;
@@ -944,7 +1101,8 @@ mod tests {
             tracks: Vec::new(),
             counters: Vec::new(),
             flows: Vec::new(),
-            strings: StringInterner::default(),
+            strings: StringPool::default(),
+            stacks: CallStackTable::default(),
         }
     }
 

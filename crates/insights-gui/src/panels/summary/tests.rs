@@ -81,8 +81,8 @@ fn duplicate_names_remain_distinct_after_filtering_and_sorting() {
         },
     );
     assert_eq!(d.order.len(), 2);
-    let gpu_key = d.keys[d.order[1]];
-    assert_ne!(gpu_key, d.keys[d.order[0]]);
+    let gpu_key = d.rows.selection_key(d.order[1]);
+    assert_ne!(gpu_key, d.rows.selection_key(d.order[0]));
     d.replace(
         rows,
         Filters {
@@ -92,6 +92,6 @@ fn duplicate_names_remain_distinct_after_filtering_and_sorting() {
         },
     );
     assert_eq!(d.order.len(), 1);
-    assert_eq!(d.keys[d.order[0]], gpu_key);
+    assert_eq!(d.rows.selection_key(d.order[0]), gpu_key);
     assert!(d.row_text(0).unwrap().starts_with("GPU  Render / Draw"));
 }

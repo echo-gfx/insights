@@ -1,11 +1,11 @@
 //! Inline Ctrl+F search across slice names and JFR call stacks.
 
-use insights_model::{AnnotationValue, SourceFormat, TraceSession, TrackId};
-use rustc_hash::{FxHashMap, FxHashSet};
+use insights_model::{TraceSession, TrackId};
+use rustc_hash::FxHashMap;
 use std::sync::{Arc, Weak};
 
 use gpui_kit::{App, Context, Window, component::WindowExt};
-use insights_query::comparison::Instance;
+use insights_query::{comparison::Instance, search_session};
 
 use super::{AppPage, SelectedSlice, TimelineTarget, Workspace};
 
@@ -47,60 +47,22 @@ impl SearchMatches {
         self.session.as_ptr() == Arc::as_ptr(session) && self.range == range
     }
 
-    fn find(session: Arc<TraceSession>, range: LocalRange, query: &str) -> Self {
-        let ids: FxHashSet<_> = session.strings.matching_ids(query).into_iter().collect();
-        let mut by_lane = FxHashMap::default();
-        let mut hits = Vec::new();
-        if !ids.is_empty() {
-            for track in &session.tracks {
-                for (d, lane) in track.lanes.iter().enumerate() {
-                    let Ok(depth) = u16::try_from(d) else { break };
-                    let indices = range.map_or_else(
-                        || 0..lane.slices.len(),
-                        |(lo, hi)| lane.interval_range(lo, hi),
-                    );
-                    // Walk annotations and slices in lane order. A match in
-                    // both the leaf name and its stack is still one event.
-                    let annotations = if session.source_format == SourceFormat::Jfr {
-                        track.annotations_in(depth, indices.clone())
-                    } else {
-                        &[]
-                    };
-                    let mut stacks = annotations
-                        .iter()
-                        .filter_map(|ann| {
-                            let AnnotationValue::String(value) = ann.value else {
-                                return None;
-                            };
-                            (ids.contains(&value)
-                                && session.strings.get(ann.key_id) == Some("stack"))
-                            .then_some(ann.slice_index as usize)
-                        })
-                        .peekable();
-                    let matches = indices
-                        .filter(|&i| {
-                            let stack_match = stacks.next_if_eq(&i).is_some();
-                            stack_match || ids.contains(&lane.slices[i].name_id)
-                        })
-                        .collect::<Vec<_>>();
-                    if matches.is_empty() {
-                        continue;
-                    }
-                    hits.extend(matches.iter().map(|&slice_index| Instance {
-                        start_ns: lane.slices[slice_index].start_ns,
-                        track_id: track.id,
-                        depth,
-                        slice_index,
-                    }));
-                    by_lane.insert((track.id, depth), matches);
-                }
-            }
-            hits.sort_unstable();
-        }
+    pub(super) fn find(session: Arc<TraceSession>, range: LocalRange, query: &str) -> Self {
+        let result = search_session(&session, query, range, None);
+        let hits = result
+            .hits
+            .into_iter()
+            .map(|m| Instance {
+                start_ns: m.start_ns,
+                track_id: m.track_id,
+                depth: m.depth,
+                slice_index: m.slice_index,
+            })
+            .collect();
         Self {
             session: Arc::downgrade(&session),
             range,
-            by_lane,
+            by_lane: result.by_lane,
             hits,
         }
     }
@@ -236,6 +198,34 @@ impl Workspace {
         self.search_groups().map(|(_, hits)| hits.len()).sum()
     }
 
+    pub(super) fn search_pending(&self) -> bool {
+        self.search_task.is_some()
+            || (!self.search_query.is_empty()
+                && self
+                    .page_search_inputs()
+                    .any(|(_, session, range)| self.matches_for(session, range).is_none()))
+    }
+
+    /// Source order stays fixed, but evictions and inserts can change both
+    /// lane indices and the number of hits before the selected event.
+    fn selected_search_position(&self) -> Option<usize> {
+        let slice = self.selected_slice.as_ref()?;
+        let needle = Instance {
+            start_ns: slice.start_ns,
+            track_id: slice.track_id,
+            depth: slice.depth,
+            slice_index: slice.slice_index,
+        };
+        let mut offset = 0;
+        for (target, hits) in self.search_groups() {
+            if target == TimelineTarget::Source(self.sources.active) {
+                return hits.binary_search(&needle).ok().map(|i| offset + i);
+            }
+            offset += hits.len();
+        }
+        None
+    }
+
     pub(super) fn search_hit(&self, mut index: usize) -> Option<(TimelineTarget, Instance)> {
         for (target, hits) in self.search_groups() {
             if let Some(hit) = hits.get(index) {
@@ -279,11 +269,21 @@ impl Workspace {
     }
 
     pub(crate) fn recompute_search_matches(&mut self, cx: &mut Context<Self>) {
+        self.update_search_matches(false, cx);
+    }
+
+    pub(super) fn refresh_live_search(&mut self, cx: &mut Context<Self>) {
+        self.update_search_matches(true, cx);
+    }
+
+    fn update_search_matches(&mut self, live_refresh: bool, cx: &mut Context<Self>) {
         self.search_generation += 1;
         self.search_task.take();
-        self.pending_search_step = None;
         let query = self.search_input.read(cx).value().trim().to_lowercase();
-        self.search_cursor = None;
+        if !live_refresh || self.search_query != query {
+            self.pending_search_step = None;
+            self.search_cursor = None;
+        }
         // Keep existing results only while the query, source and local window
         // are identical. A filtered search must never scan a hidden full trace.
         if self.search_query != query {
@@ -313,15 +313,18 @@ impl Workspace {
             }
         }
         if sessions.is_empty() {
+            self.finish_search(cx);
             return;
         }
         let query = self.search_query.clone();
         let generation = self.search_generation;
         self.search_task = Some(cx.spawn(async move |this, cx| {
             // Coalesce keystrokes before walking large lanes. A new query drops this task.
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(45))
-                .await;
+            if !live_refresh {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(45))
+                    .await;
+            }
             let results = cx
                 .background_executor()
                 .spawn(async move {
@@ -339,21 +342,39 @@ impl Workspace {
                 }
                 ws.search_matches.extend(results);
                 ws.search_task.take();
-                if let Some(step) = ws.pending_search_step.take() {
-                    ws.step_search(step, cx);
-                }
+                ws.finish_search(cx);
                 ws.invalidate_search_views(cx);
                 cx.notify();
             });
         }));
     }
 
+    fn finish_search(&mut self, cx: &mut Context<Self>) {
+        if self.search_pending() {
+            // Another source advanced while the worker was searching. Keep
+            // the navigation request until all groups use current snapshots.
+            if self.pending_search_step.is_some() {
+                self.refresh_live_search(cx);
+            }
+            return;
+        }
+        if self.page == AppPage::Workspace && self.search_cursor.is_some() {
+            self.search_cursor = self.selected_search_position();
+        }
+        if let Some(step) = self.pending_search_step.take() {
+            self.step_search(step, cx);
+        }
+    }
+
     pub(crate) fn step_search(&mut self, delta: isize, cx: &mut Context<Self>) {
         if !self.analysis_visible() {
             return;
         }
-        if self.search_task.is_some() {
+        if self.search_pending() {
             self.pending_search_step = Some(delta);
+            if self.search_task.is_none() {
+                self.refresh_live_search(cx);
+            }
             return;
         }
         let n = self.search_count();

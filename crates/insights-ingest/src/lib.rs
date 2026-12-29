@@ -4,6 +4,7 @@ pub mod binding;
 pub mod chrome;
 mod events;
 pub mod jfr;
+pub mod live;
 pub mod manifest;
 pub mod perfetto;
 pub mod rdc;

@@ -1608,10 +1608,8 @@ pub(crate) mod tests {
         let session = parse_pix_event_list_csv(&csv_path).unwrap();
         assert_eq!(session.end_ns, 3_500_000);
         assert_eq!(session.counters.len(), 1);
-        let samples = &session.counters[0].samples;
-        assert_eq!(samples.len(), 2);
-        assert_eq!(samples[0].timestamp_ns, 0);
-        assert_eq!(samples[1].timestamp_ns, 1_500_000);
-        assert!(samples.iter().all(|s| s.timestamp_ns <= session.end_ns));
+        let timestamps = session.counters[0].timestamps();
+        assert_eq!(timestamps, &[0, 1_500_000]);
+        assert!(timestamps.iter().all(|&t| t <= session.end_ns));
     }
 }

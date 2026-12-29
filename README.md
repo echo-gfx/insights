@@ -40,12 +40,21 @@ The desktop app follows your system language and supports English and 简体中�
 
 | What you have | Where to start |
 | --- | --- |
+| Live Tracy and JVM JFR | Run `insights gui --tracy 127.0.0.1:8086 --jfr-pid PID`. The Tracy target must enable `TRACY_ON_DEMAND`, and JFR attach requires local JDK 17+. |
 | Frame logs (PresentMon, MangoHud, or engine CSV/JSON) | Run `insights analyze PATH --fps 60` to flag spikes and inspect counter changes against nearby normal frames. |
 | Tracy and JFR from one run | Run `insights gui engine.tracy --add-source profile.jfr`. [Align a known instant](docs/guide.md#multiple-recordings-from-one-run) if the clock is uncalibrated, then select a slow frame. |
 | A JVM Flight Recording (`.jfr`) | Open `insights gui PATH` with the JDK `jfr` command available to inspect GC, waits, locks, I/O, CPU-load counters, and sampled stacks alongside timeline evidence. |
 | A Perfetto, Chrome Trace, Tracy, RGP, or SQLite timeline | Open `insights gui PATH`, search with `Ctrl+F`, select a slice, and press `Ctrl+Shift+C` to copy its debug context. |
 | A timeline alongside a native capture (`.rdc`, `.rgp`, `.tracy`, etc.) | Open the folder, click **Save manifest**, and bind the capture to a frame or pass. Press `Ctrl+Enter` to open a unique match. |
 | Before and after recordings | Run `insights compare BASE HEAD --domain gpu`. |
+
+The workbench can also launch a target while connecting to Tracy. It attaches JFR to a launched JVM by default. Add `--no-jfr` for a native target.
+
+```sh
+insights gui --tracy 127.0.0.1:8086 --launch ./game --target-arg=--profile --no-jfr
+```
+
+Live sources appear in the same workbench. When their clocks cannot be calibrated reliably, pin the same event in both timelines and align them. Stop capture from the toolbar.
 
 Run `insights doctor` to inspect built-in readers, detected viewers, and RenderDoc replay backends. Opening an `.rdc` file directly replays it locally in an isolated subprocess (preferring headless Python `renderdoc` and falling back to `qrenderdoc`) and caches the extracted pass timings, counters, and EIDs on disk so any selected call jumps straight to its EID in `qrenderdoc` via `Ctrl+Enter`. Linked `.rdc` files inside a manifest remain fast header-only scans. Only replay or open trusted captures.
 

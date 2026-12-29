@@ -195,7 +195,7 @@ fn python_backend_extracts_timings_counters_caches_and_honors_no_cache() {
     assert_eq!(session.warnings, vec![SEQUENTIAL_TIMING_WARNING]);
     assert_eq!(session.counters.len(), 1);
     assert_eq!(session.counters[0].name, "PSInvocations");
-    assert_eq!(session.counters[0].samples[0].value, 4096.0);
+    assert_eq!(session.counters[0].values()[0], 4096.0);
     assert_eq!(fs::read_to_string(&log_path).unwrap().lines().count(), 1);
 
     // Check EID annotation on DrawOpaque slice (depth 1, index 0).
@@ -552,21 +552,15 @@ class OpenCaptureFile:
         .iter()
         .find(|c| c.name == "VSInvocations")
         .expect("counters must still be extracted when include_timings=false");
-    assert_eq!(counter.samples.len(), 2);
+    assert_eq!(counter.len(), 2);
     assert!(
-        counter
-            .samples
-            .windows(2)
-            .all(|w| w[0].timestamp_ns <= w[1].timestamp_ns),
+        counter.timestamps().windows(2).all(|w| w[0] <= w[1]),
         "counter samples must be timestamp-sorted"
     );
     assert!(
-        counter
-            .samples
-            .iter()
-            .any(|s| (s.value - (-42.0)).abs() < 1e-6),
+        counter.values().iter().any(|v| (v - (-42.0)).abs() < 1e-6),
         "expected SInt two's-complement -42, got {:?}",
-        counter.samples
+        counter.values()
     );
 }
 

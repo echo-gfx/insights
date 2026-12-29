@@ -54,6 +54,12 @@ impl Rows {
             Self::Diff(r) => (r[i].domain, &r[i].path),
         }
     }
+
+    pub(super) fn selection_key(&self, i: usize) -> u64 {
+        let mut hash = std::hash::DefaultHasher::new();
+        self.key(i).hash(&mut hash);
+        hash.finish()
+    }
 }
 
 #[derive(Clone, PartialEq, Default)]
@@ -127,7 +133,6 @@ pub(super) struct Markers {
     pub columns: Vec<Definition>,
     pub widths: HashMap<&'static str, Pixels>,
     pub order: Vec<usize>,
-    pub keys: Vec<u64>,
     pub highlighted: Option<usize>,
     pub sort: Vec<(SharedString, ColumnSort)>,
     scale: f64,
@@ -146,7 +151,6 @@ impl Markers {
             filters: Filters::default(),
             order: vec![],
             sort: vec![],
-            keys: vec![],
             highlighted: None,
             widths: Default::default(),
             scale: 1.,
@@ -234,16 +238,7 @@ impl Markers {
     }
 
     pub(super) fn replace(&mut self, rows: Rows, filters: Filters) {
-        if !self.rows.same(&rows) {
-            self.keys = (0..rows.len())
-                .map(|i| {
-                    let mut hash = std::hash::DefaultHasher::new();
-                    rows.key(i).hash(&mut hash);
-                    hash.finish()
-                })
-                .collect();
-            self.rows = rows;
-        }
+        self.rows = rows;
         self.filters = filters;
         let diff = matches!(self.rows, Rows::Diff(_));
         self.columns = if diff { DIFF } else { SUMMARY }.to_vec();
@@ -255,9 +250,29 @@ impl Markers {
             .retain(|(col, _)| self.columns.iter().any(|(key, _, _)| *key == col.as_ref()));
         let hide =
             self.filters.hide_roots && (0..self.rows.len()).any(|i| self.rows.key(i).1.len() > 1);
-        self.order = (0..self.rows.len())
-            .filter(|&i| self.filters.accepts(&self.rows, i, hide))
-            .collect();
+        self.order.clear();
+        let indices = 0..self.rows.len();
+        if !hide
+            && self.filters.domain.is_none()
+            && self.filters.status.is_none()
+            && self.filters.query.is_empty()
+        {
+            self.order.extend(indices);
+        } else {
+            self.order
+                .extend(indices.filter(|&i| self.filters.accepts(&self.rows, i, hide)));
+        }
+        // SessionAnalysis already publishes summaries in default table order.
+        // Filtering preserves that order, even for equal inclusive times.
+        if !diff && self.sort.is_empty() {
+            self.scale = self
+                .order
+                .first()
+                .and_then(|&i| self.value(i, "total"))
+                .unwrap_or_default()
+                .max(1.);
+            return;
+        }
         self.scale = self
             .order
             .iter()
@@ -319,7 +334,9 @@ impl TableDelegate for Markers {
     }
 
     fn row_key(&self, row: usize, _: &App) -> Option<SelectionKey> {
-        self.order.get(row).map(|&i| self.keys[i].into())
+        self.order
+            .get(row)
+            .map(|&i| self.rows.selection_key(i).into())
     }
 
     fn column(&self, col: usize, _: &App) -> Column {

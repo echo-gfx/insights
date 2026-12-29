@@ -1,4 +1,4 @@
-use insights_model::{FrameRecord, SourceFormat, StringInterner, TraceSession, Track, TrackKind};
+use insights_model::{FrameRecord, SourceFormat, StringPool, TraceSession, Track, TrackKind};
 
 /// Two-tier frame boundary detection:
 /// 1. Explicit frame slices on the single highest-priority track (avoids duplicated frames across tracks).
@@ -30,18 +30,18 @@ pub(crate) fn detect_frames(s: &mut TraceSession) {
 
 fn frame_ranges(
     tracks: &[Track],
-    strings: &StringInterner,
+    strings: &StringPool,
     candidates: &mut Vec<String>,
 ) -> (Vec<FrameRecord>, Option<&'static str>) {
     type ExplicitFrameCandidate = ((u8, usize), Vec<(u64, u64)>);
     let mut best_explicit: Option<ExplicitFrameCandidate> = None;
 
     for track in tracks {
-        let Some(root_lane) = track.lanes.first() else {
+        let Some(root_lane) = track.lanes().first() else {
             continue;
         };
         let mut ranges = Vec::new();
-        for slice in &root_lane.slices {
+        for slice in root_lane.iter() {
             let name = strings.get(slice.name_id).unwrap_or("");
             let category = strings.get(slice.category_id).unwrap_or("");
             if is_explicit_frame_slice(name, category) {
@@ -102,12 +102,12 @@ fn frame_ranges(
 }
 
 /// Choose one track after removing nested Present / SwapBuffers wrappers.
-fn present_intervals(tracks: &[Track], strings: &StringInterner) -> Vec<(u64, u64)> {
+fn present_intervals(tracks: &[Track], strings: &StringPool) -> Vec<(u64, u64)> {
     let mut best = Vec::new();
     for track in tracks {
         let mut presents = Vec::new();
-        for lane in &track.lanes {
-            for slice in &lane.slices {
+        for lane in track.lanes() {
+            for slice in lane.iter() {
                 let name = strings.get(slice.name_id).unwrap_or("");
                 if is_present_slice(name) {
                     presents.push((slice.start_ns, slice.end_ns()));

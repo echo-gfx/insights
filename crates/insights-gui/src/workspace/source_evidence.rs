@@ -171,26 +171,29 @@ impl Workspace {
                     .items_center()
                     .justify_between()
                     .child(style::panel_label(theme, t!("ui.sources.evidence")))
-                    .when(!self.sources.evidence.is_empty(), |row| {
-                        row.child(
-                            style::icon_button(
-                                "copy-source-evidence",
-                                IconName::Copy,
-                                t!("ui.sources.copy_evidence"),
+                    .when(
+                        self.sources.evidence.len() == self.source_views().count(),
+                        |row| {
+                            row.child(
+                                style::icon_button(
+                                    "copy-source-evidence",
+                                    IconName::Copy,
+                                    t!("ui.sources.copy_evidence"),
+                                )
+                                .size(style::CONTROL)
+                                .on_click(move |_, _, cx| {
+                                    let _ = copy.update(cx, |ws, cx| {
+                                        if let Some(text) = ws.selection_summary() {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                            ws.status_message =
+                                                Some(t!("ui.sources.evidence_copied").into());
+                                            cx.notify();
+                                        }
+                                    });
+                                }),
                             )
-                            .size(style::CONTROL)
-                            .on_click(move |_, _, cx| {
-                                let _ = copy.update(cx, |ws, cx| {
-                                    if let Some(text) = ws.selection_summary() {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                        ws.status_message =
-                                            Some(t!("ui.sources.evidence_copied").into());
-                                        cx.notify();
-                                    }
-                                });
-                            }),
-                        )
-                    }),
+                        },
+                    ),
             );
         if self
             .source_views()
@@ -262,7 +265,7 @@ impl Workspace {
                         )
                         .child(div().text_color(theme.muted_foreground).child(coverage)),
                 );
-            let result = self.sources.evidence.get(index).filter(|r| r.id == id);
+            let result = self.sources.evidence.iter().find(|r| r.id == id);
             if let Some(clock) = result.and_then(|r| r.sensitivity) {
                 let mut note = boundary_note(clock);
                 if self.source_active(id)
@@ -298,6 +301,7 @@ impl Workspace {
                         continue;
                     };
                     let jump = workspace.clone();
+                    let snapshot = std::sync::Arc::downgrade(&source.slot.session);
                     let mut hint = format!("{} · {}", slice.track_name, slice.name);
                     if slice.sample {
                         hint.push('\n');
@@ -317,7 +321,16 @@ impl Workspace {
                                     .build(window, cx)
                             })
                             .on_click(move |_, _, cx| {
-                                let _ = jump.update(cx, |ws, cx| ws.reveal_evidence(id, hit, cx));
+                                let _ = jump.update(cx, |ws, cx| {
+                                    if ws.timeline_slot(TimelineTarget::Source(id)).is_some_and(
+                                        |slot| {
+                                            snapshot.as_ptr()
+                                                == std::sync::Arc::as_ptr(&slot.session)
+                                        },
+                                    ) {
+                                        ws.reveal_evidence(id, hit, cx);
+                                    }
+                                });
                             })
                             .child(
                                 div()

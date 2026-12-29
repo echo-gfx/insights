@@ -171,7 +171,16 @@ impl Workspace {
                         )
                         .mr_2()
                         .on_click(cx.listener(|ws, _, window, cx| ws.toggle_inspector(window, cx))),
-                    ),
+                    )
+                    .when(self.live_active(), |row| {
+                        row.child(
+                            Button::new("live-stop")
+                                .ghost()
+                                .small()
+                                .label(t!("ui.toolbar.stop_live"))
+                                .on_click(cx.listener(|ws, _, _, cx| ws.stop_live(cx))),
+                        )
+                    }),
             )
         });
 
@@ -329,7 +338,7 @@ impl Workspace {
             .child(div().min_w_0().flex_1().child(input))
             .when(has_query, |bar| {
                 let count = self.search_count();
-                let empty = count == 0 && self.search_task.is_none();
+                let empty = count == 0 && !self.search_pending();
                 let (label, hint) = self.search_labels(count, layout.compact);
                 let nav = |id, icon, tip| {
                     icon_button(id, icon, tip).size(px(if layout.compact { 20. } else { 22. }))
@@ -404,7 +413,7 @@ impl Workspace {
     /// Keep the current side and position legible even when counting millions
     /// of slices. The tooltip always gives the exact position and total.
     pub(super) fn search_labels(&self, count: usize, compact: bool) -> (String, String) {
-        if self.search_task.is_some() {
+        if self.search_pending() {
             return (
                 t!("ui.toolbar.searching").into(),
                 t!("ui.toolbar.searching").into(),

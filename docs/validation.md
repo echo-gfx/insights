@@ -60,6 +60,26 @@ In a separate lock contention test, JDKs 17, 21 and 25 recorded a render thread 
 
 In an isolated desktop configuration, importing without `jfr` left a viewer entry and a retry action. Setting the exporter path and retrying restored the tracks and removed the warning. A separate 73,400,695-byte export with 29,862 point samples and a trailing CPU counter verified that the importer reads past the 64 MiB subprocess capture limit. A second open reused the cached export.
 
+### Live capture regressions
+
+Set `INSIGHTS_JAVA` to a JDK 17+ launcher to include JVM attach, cancellation and target exit in the live tests. The GUI tests cover either arrival order, rolling selection, search navigation and source-specific failures.
+
+```sh
+INSIGHTS_JAVA=/absolute/path/to/jdk/bin/java cargo test --locked -p insights-ingest live::tests
+cargo test --locked -p insights-tracy
+cargo test --locked -p insights-gui --lib live_
+cargo bench --locked -p insights-ingest --bench live_window
+cargo bench --locked -p insights-query --bench session_analysis
+```
+
+The JFR window benchmark keeps 120,000 annotated events while varying the number of retained segments. The late-arrival case adds a long sleep on another thread every tenth batch. Compare snapshot times separately from the cost of preparing the sorted marker table. Neither benchmark measures display latency.
+
+The native Tracy Worker has a 128 MiB limit. Each source retains an estimated 64 MiB of normalized data. An oversized Tracy snapshot triggers a retry with an older prefix removed. Open zones keep their original start times. These budgets exclude analysis and rendering allocations.
+
+To exercise rolling with a local Tracy 0.15.1 `TRACY_ON_DEMAND` client, hold a parent zone open while emitting 3,000 short zones per frame for 500 frames, then close it and continue at one zone per frame. Check that the oldest retained time advances repeatedly, the parent keeps its identity until it closes, and new frames keep arriving after the rate drops. The upstream client is not vendored.
+
+For the desktop check, `insights gui --tracy HOST:PORT --launch PATH` launched a JDK 17 process with a local Tracy client through JNI. The same window showed live Tracy frames, `BuildAndSubmit` and `WaitForWork` zones, JFR thread events and CPU counters. The workbench marked the two source clocks as uncalibrated.
+
 ## Public captures
 
 Build the headless CLI (or full binary), download and hash-verify the 6 public trace samples, and run the ignored public-trace test suite:

@@ -1,6 +1,6 @@
 use insights_model::{
-    CounterSample, CounterTrack, FlowEdge, FlowKind, RawSlice, StringInterner, TraceSession, Track,
-    TrackDomain, TrackKind,
+    CallStackTable, CounterSample, CounterTrack, FlowEdge, FlowKind, RawSlice, StringPool,
+    TraceSession, Track, TrackDomain, TrackKind,
 };
 
 use crate::markers::select_percentiles;
@@ -120,7 +120,7 @@ fn quickselect_percentiles_match_full_sort_across_sizes() {
 #[test]
 fn summarize_and_diff_isolate_domains_and_clip_time_ranges() {
     let make_session = |cpu_durs: [u64; 2], gpu_durs: [u64; 2]| {
-        let mut strings = StringInterner::default();
+        let mut strings = StringPool::default();
         let cpu_name = strings.intern("Render Thread");
         let gpu_name = strings.intern("Graphics Queue");
         let frame_id = strings.intern("Frame");
@@ -149,6 +149,7 @@ fn summarize_and_diff_isolate_domains_and_clip_time_ranges() {
             start_ns: 0,
             end_ns: 2_000,
             strings,
+            stacks: CallStackTable::default(),
             frames: Vec::new(),
             tracks: vec![
                 Track::from_raw_slices(0, cpu_name, TrackKind::Thread { tid: 1 }, None, cpu_slices),
@@ -275,7 +276,7 @@ fn counter_lod_preserves_peaks_and_boundaries() {
 
 #[test]
 fn detects_gpu_bubbles_on_frame_wrapped_and_flat_gpu_tracks() {
-    let mut strings = StringInterner::default();
+    let mut strings = StringPool::default();
     let gfx_name = strings.intern("Graphics Queue");
     let frame_id = strings.intern("Frame");
     let shadow_id = strings.intern("ShadowPass");
@@ -292,6 +293,7 @@ fn detects_gpu_bubbles_on_frame_wrapped_and_flat_gpu_tracks() {
         start_ns: 0,
         end_ns: 2_000_000,
         strings,
+        stacks: CallStackTable::default(),
         frames: Vec::new(),
         tracks: vec![Track::from_raw_slices(
             0,
@@ -322,7 +324,7 @@ fn detects_gpu_bubbles_on_frame_wrapped_and_flat_gpu_tracks() {
     assert_eq!(top.len(), 1);
     assert_eq!(top[0].duration_ns, 500_000);
     assert!((report.coverage_percent - (1_100_000.0 / 1_800_000.0 * 100.0)).abs() < 0.01);
-    session.tracks[0].lanes.truncate(1);
+    session.tracks[0].as_timed_mut().unwrap().lanes.truncate(1);
     let only_frames = detect_gpu_bubbles(&session, None, 100_000);
     assert_eq!(only_frames.total_active_ns, 0);
     assert_eq!(only_frames.total_bubble_ns, 0);

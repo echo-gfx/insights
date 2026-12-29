@@ -297,13 +297,17 @@ fn counter_readout(
     }
     let ts = view.local_crosshair()?;
     let (lo, hi) = view.visible_range();
-    let samples = counter.samples_in(lo, hi);
-    let after = samples.partition_point(|sample| sample.timestamp_ns <= ts);
-    samples[after.saturating_sub(1)..]
+    let range = counter.sample_range(lo, hi);
+    let timestamps = &counter.timestamps()[range.clone()];
+    let values = &counter.values()[range];
+    let after = timestamps.partition_point(|&t| t <= ts);
+    let start = after.saturating_sub(1);
+    timestamps[start..]
         .iter()
+        .zip(values[start..].iter())
         .take(2)
-        .min_by_key(|sample| sample.timestamp_ns.abs_diff(ts))
-        .map(|sample| sample.value)
+        .min_by_key(|&(&t, _)| t.abs_diff(ts))
+        .map(|(_, &v)| v)
 }
 
 fn format_readout(value: f64, unit: Option<&str>) -> String {

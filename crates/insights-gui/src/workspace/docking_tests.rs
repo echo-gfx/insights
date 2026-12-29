@@ -319,6 +319,84 @@ fn dock_tabs_reverse_the_indicator_without_moving_content(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 #[cfg(debug_assertions)]
+fn sampled_analysis_switch_keeps_timed_views_available_in_a_narrow_dock(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+
+    let (ws, mut cx) = mount(cx, false);
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/tutorial/runtime.jfr.json");
+    let session = crate::session::load_session_with_options(
+        Some(&path),
+        None,
+        insights_ingest::OpenOptions::default(),
+    )
+    .unwrap()
+    .session;
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.update_live_primary(session.as_ref().clone(), cx)
+        });
+    });
+    advance_frame(&mut cx, 250);
+    assert!(ws.read_with(&cx, |ws, _| {
+        ws.active_analysis().sample_profile().total_samples > 0
+    }));
+    let call_tree_tab = cx.debug_bounds("dock-tab-1").unwrap().center();
+    cx.simulate_click(call_tree_tab, Default::default());
+    advance_frame(&mut cx, 250);
+    cx.simulate_resize(size(px(720.), px(600.)));
+    advance_frame(&mut cx, 60);
+
+    let panel = cx.debug_bounds("call-tree-panel").unwrap();
+    let source_switch = cx.debug_bounds("analysis-source-switch").unwrap();
+    assert!(source_switch.left() >= panel.left() && source_switch.right() <= panel.right());
+
+    cx.update(|window, cx| window.click("analysis-source-timed", cx));
+    cx.run_until_parked();
+    assert_eq!(
+        ws.read_with(&cx, |ws, _| ws.analysis_mode),
+        crate::panels::AnalysisMode::Timed
+    );
+    cx.update(|window, cx| window.click("analysis-source-samples", cx));
+    cx.run_until_parked();
+    assert_eq!(
+        ws.read_with(&cx, |ws, _| ws.analysis_mode),
+        crate::panels::AnalysisMode::Samples
+    );
+}
+
+#[gpui_kit::test]
+#[cfg(debug_assertions)]
+fn analysis_views_compute_off_the_ui_executor_and_reuse_cached_rows(cx: &mut TestAppContext) {
+    let (ws, mut cx) = mount(cx, false);
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.set_analysis_mode(crate::panels::AnalysisMode::Timed, cx);
+            let session = ws.base.session.as_ref().clone();
+            ws.update_live_primary(session, cx);
+        });
+    });
+    let tab = cx.debug_bounds("dock-tab-1").unwrap().center();
+    cx.simulate_click(tab, Default::default());
+    cx.run_until_parked();
+
+    advance_frame(&mut cx, 100);
+    assert!(ws.read_with(&cx, |ws, _| {
+        ws.active_analysis().cached_call_tree().is_some()
+    }));
+
+    let call_tree = ws.read_with(&cx, |ws, _| {
+        ws.active_analysis().cached_call_tree().unwrap()
+    });
+    advance_frame(&mut cx, 100);
+    let same_call_tree = ws.read_with(&cx, |ws, _| {
+        ws.active_analysis().cached_call_tree().unwrap()
+    });
+    assert!(std::sync::Arc::ptr_eq(&call_tree, &same_call_tree));
+}
+
+#[gpui_kit::test]
+#[cfg(debug_assertions)]
 fn hiding_focused_panels_keeps_workspace_shortcuts_live(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
     let (ws, mut cx) = mount(cx, false);
@@ -2656,5 +2734,7 @@ fn saved_folder_keeps_the_open_primary(cx: &mut TestAppContext) {
     );
 }
 
+#[path = "live_tests.rs"]
+mod live_tests;
 #[path = "source_tests.rs"]
 mod source_tests;

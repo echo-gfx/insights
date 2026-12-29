@@ -592,10 +592,11 @@ mod tests {
             .iter()
             .find(|t| session.strings.get(t.name_id) == Some("Graphics Queue 0"))
             .expect("Graphics Queue 0 present");
-        assert_eq!(gfx.lanes[0].slices.len(), 2);
-        assert_eq!(gfx.lanes[0].slices[0].dur_ns, 5_500_000);
+        let gfx_lanes = gfx.lanes();
+        assert_eq!(gfx_lanes[0].len(), 2);
+        assert_eq!(gfx_lanes[0].dur_ns(0), 5_500_000);
         assert_eq!(
-            session.strings.get(gfx.lanes[0].slices[0].name_id),
+            session.strings.get(gfx_lanes[0].name_id(0)),
             Some("Command buffer")
         );
 
@@ -604,8 +605,9 @@ mod tests {
             .iter()
             .find(|t| session.strings.get(t.name_id) == Some("Compute Queue 1"))
             .expect("Compute Queue 1 present");
-        assert_eq!(compute.lanes[0].slices.len(), 1);
-        assert_eq!(compute.lanes[0].slices[0].dur_ns, 3_000_000);
+        let compute_lanes = compute.lanes();
+        assert_eq!(compute_lanes[0].len(), 1);
+        assert_eq!(compute_lanes[0].dur_ns(0), 3_000_000);
         assert_eq!(session.checkpoints.len(), 2);
     }
 
@@ -788,9 +790,9 @@ mod tests {
         assert_eq!(session.tracks.len(), 1);
         let track = &session.tracks[0];
         assert_eq!(session.strings.get(track.name_id), Some("Decode Queue 7"));
-        assert_eq!(track.lanes[0].slices.len(), 1);
+        assert_eq!(track.lanes()[0].len(), 1);
         assert_eq!(
-            session.strings.get(track.lanes[0].slices[0].name_id),
+            session.strings.get(track.lanes()[0].name_id(0)),
             Some("ShadowPass")
         );
         let anns = track.annotations_for(0, 0);

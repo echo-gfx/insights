@@ -31,15 +31,7 @@ struct Cli {
 enum Command {
     #[command(about = t!("cli.app.open_a_timeline_or_a_pair_of_traces"))]
     #[cfg(feature = "gui")]
-    Gui {
-        source: Option<PathBuf>,
-        #[arg(long)]
-        compare: Option<PathBuf>,
-        #[arg(long, value_name = "PATH", requires = "source", conflicts_with = "compare", help = t!("cli.app.add_source"))]
-        add_source: Vec<PathBuf>,
-        #[arg(long, value_name = "NS", requires = "add_source", allow_negative_numbers = true, help = t!("cli.app.offset_ns"))]
-        offset_ns: Vec<i64>,
-    },
+    Gui(Gui),
     #[command(about = t!("cli.app.analyze_spikes_over_budget_runs"))]
     Analyze {
         path: PathBuf,
@@ -105,6 +97,72 @@ enum Command {
     },
     #[command(about = t!("cli.app.list_or_look_up_events_in_a_trusted"))]
     Replay(tools::Replay),
+}
+
+#[cfg(feature = "gui")]
+#[derive(Args)]
+struct Gui {
+    source: Option<PathBuf>,
+    #[arg(long, value_name = "HEAD", conflicts_with_all = ["add_source", "offset_ns"])]
+    compare: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", requires = "source", help = t!("cli.app.add_source"))]
+    add_source: Vec<PathBuf>,
+    #[arg(
+        long,
+        value_name = "NS",
+        requires = "add_source",
+        allow_negative_numbers = true,
+        help = t!("cli.app.offset_ns")
+    )]
+    offset_ns: Vec<i64>,
+    #[command(flatten)]
+    live: Option<Live>,
+}
+
+#[cfg(feature = "gui")]
+#[derive(Args)]
+#[group(conflicts_with_all = ["source", "compare", "add_source", "offset_ns"])]
+struct Live {
+    #[arg(long, value_name = "HOST:PORT", value_parser = parse_tracy_endpoint, help = t!("cli.app.live_tracy"))]
+    tracy: Option<(String, u16)>,
+    #[arg(long, value_name = "PID", conflicts_with_all = ["launch", "target_arg", "no_jfr"], help = t!("cli.app.live_jfr_pid"))]
+    jfr_pid: Option<u32>,
+    #[arg(long, value_name = "PATH", help = t!("cli.app.live_launch"))]
+    launch: Option<PathBuf>,
+    #[arg(long, value_name = "ARG", requires = "launch", help = t!("cli.app.live_target_arg"))]
+    target_arg: Vec<String>,
+    #[arg(long, requires_all = ["launch", "tracy"], help = t!("cli.app.live_no_jfr"))]
+    no_jfr: bool,
+}
+
+#[cfg(feature = "gui")]
+impl Gui {
+    fn run(self) -> Result<()> {
+        ensure!(
+            self.offset_ns.is_empty() || self.offset_ns.len() == self.add_source.len(),
+            t!("cli.app.offset_count")
+        );
+        let additional = self
+            .add_source
+            .into_iter()
+            .enumerate()
+            .map(|(index, path)| insights_gui::AdditionalSource {
+                path,
+                offset_ns: self.offset_ns.get(index).copied(),
+            })
+            .collect();
+        let live = self.live.map(|live| insights_gui::LiveConfig {
+            tracy: live.tracy,
+            jfr_pid: live.jfr_pid,
+            launch: live.launch.map(|program| insights_gui::LiveTarget {
+                program,
+                args: live.target_arg,
+            }),
+            attach_launched_jfr: !live.no_jfr,
+        });
+        insights_gui::run_with_live_sources(self.source, self.compare, additional, live);
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -286,26 +344,7 @@ fn run(command: Option<Command>) -> Result<()> {
     };
     match command {
         #[cfg(feature = "gui")]
-        Command::Gui {
-            source,
-            compare,
-            add_source,
-            offset_ns,
-        } => {
-            ensure!(
-                offset_ns.is_empty() || offset_ns.len() == add_source.len(),
-                t!("cli.app.offset_count")
-            );
-            let additional = add_source
-                .into_iter()
-                .enumerate()
-                .map(|(index, path)| insights_gui::AdditionalSource {
-                    path,
-                    offset_ns: offset_ns.get(index).copied(),
-                })
-                .collect();
-            insights_gui::run_with_sources(source, compare, additional);
-        }
+        Command::Gui(gui) => gui.run()?,
         Command::Analyze {
             path,
             top,
@@ -412,8 +451,85 @@ fn run(command: Option<Command>) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "gui")]
+fn parse_tracy_endpoint(endpoint: &str) -> Result<(String, u16)> {
+    let (address, port) = if let Some(rest) = endpoint.strip_prefix('[') {
+        rest.split_once("]:")
+    } else {
+        endpoint.rsplit_once(':')
+    }
+    .ok_or_else(|| anyhow::anyhow!("Tracy endpoint must be HOST:PORT or [IPv6]:PORT"))?;
+    ensure!(!address.is_empty(), "Tracy host must not be empty");
+    let port = port.parse::<u16>()?;
+    ensure!(port > 0, "Tracy port must be between 1 and 65535");
+    Ok((address.to_owned(), port))
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "gui")]
+    #[test]
+    fn gui_accepts_jfr_tracy_and_launched_target_sources() {
+        use clap::Parser;
+
+        let parse =
+            |args: &[&str]| super::Cli::try_parse_from(["insights", "gui"].iter().chain(args));
+        for args in [
+            &["--tracy", "127.0.0.1:8086", "--jfr-pid", "42"][..],
+            &[
+                "--tracy",
+                "localhost:8086",
+                "--launch",
+                "./native-game",
+                "--no-jfr",
+            ],
+            &[
+                "--launch",
+                "./target-app",
+                "--target-arg=--windowed",
+                "--target-arg=1280x720",
+            ],
+        ] {
+            let Some(super::Command::Gui(gui)) = parse(args).unwrap().command else {
+                panic!()
+            };
+            assert!(gui.live.is_some());
+        }
+        for args in [
+            &[][..],
+            &["trace.pftrace", "--compare", "head.pftrace"],
+            &["main.tracy", "--add-source", "j.jfr", "--offset-ns", "-42"],
+        ] {
+            let Some(super::Command::Gui(gui)) = parse(args).unwrap().command else {
+                panic!()
+            };
+            assert!(gui.live.is_none());
+        }
+        for args in [
+            &["trace.pftrace", "--tracy", "localhost:8086"][..],
+            &["--add-source", "j.jfr", "--launch", "app"],
+            &["--tracy", "localhost:8086", "--jfr-pid", "42", "--no-jfr"],
+            &["--no-jfr"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn parses_tracy_host_ports_including_bracketed_ipv6() {
+        assert_eq!(
+            super::parse_tracy_endpoint("localhost:8086").unwrap(),
+            ("localhost".into(), 8086)
+        );
+        assert_eq!(
+            super::parse_tracy_endpoint("[::1]:8086").unwrap(),
+            ("::1".into(), 8086)
+        );
+        assert!(super::parse_tracy_endpoint("localhost:0").is_err());
+        assert!(super::parse_tracy_endpoint("localhost").is_err());
+    }
+
     #[test]
     fn validates_all_subcommand_argument_groups() {
         use clap::CommandFactory;

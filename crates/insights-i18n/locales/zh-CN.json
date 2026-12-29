@@ -10,9 +10,14 @@
       "language_of_human_readable_cli": "命令行的显示语言。桌面语言在设置中选择",
       "list_built_in_readers_and_optional": "列出内置读取器和可选本机工具，不启动工具",
       "list_or_look_up_events_in_a_trusted": "列出或查询可信 RenderDoc 抓包中的事件",
+      "live_jfr_pid": "使用 JDK 17+ 连接本机 JVM",
+      "live_launch": "启动目标进程，默认连接 JFR",
+      "live_no_jfr": "启动原生 Tracy 目标，跳过 JFR",
+      "live_target_arg": "向目标进程传递参数。可重复指定多个参数",
+      "live_tracy": "连接启用了 TRACY_ON_DEMAND 的实时 Tracy 目标",
       "offset_count": "请按 --add-source 的顺序逐一提供 --offset-ns，或省略所有偏移量。",
       "offset_ns": "相对于主录制起点的偏移量，单位为纳秒，可为负数。每个 --add-source 对应一个值",
-      "open_a_timeline_or_a_pair_of_traces": "在桌面工作台中打开时间线、同次运行的多份录制或双录制对比",
+      "open_a_timeline_or_a_pair_of_traces": "在桌面工作台中打开录制、对比时间线或开始实时采集",
       "save_a_directory_of_related_captures": "为同一目录内的录制保存 insights.manifest.json 清单",
       "show_how_linked_evidence_maps_to_the": "查看附件与主时间线的关联",
       "unknown": "未知"
@@ -159,6 +164,10 @@
     "wrapper_stripped_marker_path": "已忽略外层包装的标记路径"
   },
   "ui": {
+    "analysis": {
+      "samples": "采样",
+      "timed_events": "耗时区间"
+    },
     "bottom_up": {
       "callers": "%{caller_count} 个调用者",
       "from_root": "←（根节点）",
@@ -168,6 +177,15 @@
     "call_tree": {
       "call_hierarchy": "调用层级",
       "pct_of_parent": "占父项比例"
+    },
+    "sampling": {
+      "allocation": "分配",
+      "cpu": "CPU",
+      "hot_functions": "热点函数 · 按采样权重",
+      "no_samples_match_filter": "当前筛选条件下没有采样",
+      "sample_share": "采样占比",
+      "self_samples": "自身",
+      "total_samples": "总计"
     },
     "command": {
       "align_by_representative_marker": "按代表性标记对齐",
@@ -392,6 +410,17 @@
       "trace_or_manifest": "录制或清单",
       "trace_processor_not_installed": "打开此录制需要 Perfetto Trace Processor。",
       "updated_path": "已更新 %{name} 的终端配置，重新打开终端后生效。"
+    },
+    "live": {
+      "connecting_jfr": "正在 Attach 到 JVM",
+      "connecting_tracy": "正在连接 Tracy",
+      "jfr_connected": "JFR 已连接",
+      "no_analyzer": "未能启动实时分析器",
+      "reconnecting_tracy": "Tracy 连接中断，正在重连",
+      "segment_over_budget": "%{source} 实时片段超过内存预算",
+      "stopped": "实时采集已停止",
+      "target_failed": "无法启动实时目标 %{program}：%{err}",
+      "tracy_connected": "Tracy 已连接"
     },
     "mod": {
       "range_x": "选区 %{duration} ×"
@@ -681,7 +710,8 @@
       "searching": "正在搜索…",
       "toggle_analysis_panels_ctrl_j": "切换分析面板 (Ctrl+J)",
       "toggle_inspector_ctrl_i": "切换检查器 (Ctrl+I)",
-      "toggle_sidebar_ctrl_b": "显示或隐藏侧栏标题 (Ctrl+B)"
+      "toggle_sidebar_ctrl_b": "显示或隐藏侧栏标题 (Ctrl+B)",
+      "stop_live": "停止实时采集"
     },
     "workspace": {
       "base_f_head_f": "基准 %{p0} 帧 · %{p1}    对比 %{p2} 帧 · %{p3}",

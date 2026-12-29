@@ -10,9 +10,14 @@
       "language_of_human_readable_cli": "Language of human-readable CLI output. The GUI uses Settings",
       "list_built_in_readers_and_optional": "List built-in readers and optional local tools, without launching any",
       "list_or_look_up_events_in_a_trusted": "List or look up events in a trusted RenderDoc capture",
+      "live_jfr_pid": "Attach to a local JVM using JDK 17+",
+      "live_launch": "Start a target and attach JFR by default",
+      "live_no_jfr": "Launch a native Tracy target without attaching JFR",
+      "live_target_arg": "Pass an argument to the launched target. Repeat for multiple arguments",
+      "live_tracy": "Connect to a live Tracy target built with TRACY_ON_DEMAND",
       "offset_count": "Supply one --offset-ns per --add-source, or omit all offsets.",
       "offset_ns": "Signed start offset relative to the primary, in ns. Supply one per --add-source",
-      "open_a_timeline_or_a_pair_of_traces": "Open a timeline, related recordings or a comparison in the desktop workbench",
+      "open_a_timeline_or_a_pair_of_traces": "Open recordings, compare traces or start a live session in the desktop workbench",
       "save_a_directory_of_related_captures": "Save a directory of related captures as insights.manifest.json",
       "show_how_linked_evidence_maps_to_the": "Show how linked evidence maps to the primary trace",
       "unknown": "unknown"
@@ -159,6 +164,10 @@
     "wrapper_stripped_marker_path": "Wrapper-stripped marker path"
   },
   "ui": {
+    "analysis": {
+      "samples": "Samples",
+      "timed_events": "Timed events"
+    },
     "bottom_up": {
       "callers": "%{caller_count} callers",
       "from_root": "← (root)",
@@ -168,6 +177,15 @@
     "call_tree": {
       "call_hierarchy": "Call Hierarchy",
       "pct_of_parent": "% of Parent"
+    },
+    "sampling": {
+      "allocation": "Allocation",
+      "cpu": "CPU",
+      "hot_functions": "Hot Functions · weighted by samples",
+      "no_samples_match_filter": "No samples match the current filter",
+      "sample_share": "% of samples",
+      "self_samples": "Self",
+      "total_samples": "Total"
     },
     "command": {
       "align_by_representative_marker": "Align by representative marker",
@@ -392,6 +410,17 @@
       "trace_or_manifest": "Trace or manifest",
       "trace_processor_not_installed": "Perfetto Trace Processor is required to open this trace.",
       "updated_path": "Updated terminal access for %{name}. Reopen your terminal to apply the change."
+    },
+    "live": {
+      "connecting_jfr": "Attaching to JVM",
+      "connecting_tracy": "Connecting to Tracy",
+      "jfr_connected": "JFR connected",
+      "no_analyzer": "No live analyzer could be started",
+      "reconnecting_tracy": "Tracy connection lost. Reconnecting",
+      "segment_over_budget": "%{source} live segment exceeded the memory budget",
+      "stopped": "Live capture stopped",
+      "target_failed": "Could not start live target %{program}: %{err}",
+      "tracy_connected": "Tracy connected"
     },
     "mod": {
       "range_x": "Range %{duration} ×"
@@ -681,7 +710,8 @@
       "searching": "Searching…",
       "toggle_analysis_panels_ctrl_j": "Toggle analysis panels (Ctrl+J)",
       "toggle_inspector_ctrl_i": "Toggle inspector (Ctrl+I)",
-      "toggle_sidebar_ctrl_b": "Toggle sidebar labels (Ctrl+B)"
+      "toggle_sidebar_ctrl_b": "Toggle sidebar labels (Ctrl+B)",
+      "stop_live": "Stop live"
     },
     "workspace": {
       "base_f_head_f": "Base %{p0}f · %{p1}    Head %{p2}f · %{p3}",

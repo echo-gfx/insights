@@ -494,72 +494,123 @@ pub(crate) fn annotations_section(
 ) -> Option<AnyElement> {
     let track = session.tracks.iter().find(|t| t.id == slice.track_id)?;
     let anns = track.annotations_for(slice.depth, slice.slice_index);
-    if anns.is_empty() {
+    let sample_info = track.as_samples().and_then(|(kind, lane)| {
+        (slice.depth == 0 && slice.slice_index < lane.len()).then(|| {
+            let frames: Vec<String> = session
+                .stacks
+                .leaf_to_root(lane.stack_id(slice.slice_index))
+                .filter_map(|id| session.strings.get(id).map(str::to_owned))
+                .collect();
+            (kind, lane.weight(slice.slice_index), frames)
+        })
+    });
+    if anns.is_empty() && sample_info.is_none() {
         return None;
     }
+    let mut rows = Vec::new();
     let count = anns.len();
-    let rows = anns
+    let has_weight_ann = anns
         .iter()
-        .enumerate()
-        .map(|(idx, ann)| {
-            let mut key = session.strings.get(ann.key_id).unwrap_or("key");
-            let value = match &ann.value {
-                AnnotationValue::Bool(v) => v.to_string(),
-                AnnotationValue::Int(v) => v.to_string(),
-                AnnotationValue::Uint(v)
-                    if session.source_format == SourceFormat::Jfr && key.ends_with("_ns") =>
-                {
-                    key = match key {
-                        "time_ns" => t!("ui.sources.requested_sleep"),
-                        "timeout_ns" => t!("ui.sources.timeout"),
-                        "sum_of_pauses_ns" => t!("ui.sources.sum_of_pauses"),
-                        "longest_pause_ns" => t!("ui.sources.gc_pause"),
-                        _ => key,
-                    };
-                    format_duration(*v as f64, time_unit)
-                }
-                AnnotationValue::Uint(v) => format_count(*v),
-                AnnotationValue::Double(v) => format!("{v:.3}"),
-                AnnotationValue::String(sid) => session.strings.get(*sid).unwrap_or("").to_owned(),
-            };
-            if session.source_format == SourceFormat::Jfr {
-                if key == "stack" {
-                    return jfr_stack(theme, &value, workspace, search_query);
-                }
-                let label = match key {
-                    "sample_kind" => t!("ui.sources.kind"),
-                    "osThreadId" => t!("ui.sources.os_thread_id"),
-                    "previousOwner" => t!("ui.sources.previous_owner"),
-                    "notifier" => t!("ui.sources.notifier"),
-                    "monitorClass" => t!("ui.sources.monitor_class"),
-                    "parkedClass" => t!("ui.sources.parked_class"),
-                    "timedOut" => t!("ui.sources.timed_out"),
-                    "until" => t!("ui.sources.until"),
+        .any(|ann| session.strings.get(ann.key_id) == Some("weight"));
+    let has_sample_kind_ann = anns
+        .iter()
+        .any(|ann| session.strings.get(ann.key_id) == Some("sample_kind"));
+    let has_trailing_sample_rows = sample_info.as_ref().is_some_and(|(_, weight, frames)| {
+        !frames.is_empty() || !has_sample_kind_ann || (*weight > 1 && !has_weight_ann)
+    });
+    rows.extend(anns.iter().enumerate().map(|(idx, ann)| {
+        let mut key = session.strings.get(ann.key_id).unwrap_or("key");
+        let value = match &ann.value {
+            AnnotationValue::Bool(v) => v.to_string(),
+            AnnotationValue::Int(v) => v.to_string(),
+            AnnotationValue::Uint(v)
+                if session.source_format == SourceFormat::Jfr && key.ends_with("_ns") =>
+            {
+                key = match key {
+                    "time_ns" => t!("ui.sources.requested_sleep"),
+                    "timeout_ns" => t!("ui.sources.timeout"),
+                    "sum_of_pauses_ns" => t!("ui.sources.sum_of_pauses"),
+                    "longest_pause_ns" => t!("ui.sources.gc_pause"),
                     _ => key,
                 };
-                let value = if key == "sample_kind" {
-                    value.strip_prefix("jdk.").unwrap_or(&value).to_owned()
-                } else {
-                    value
-                };
-                return kv_row(
-                    theme,
-                    label.to_owned(),
-                    value.clone(),
-                    None,
-                    idx + 1 == count,
-                )
-                .id(("jfr-field", idx))
-                .tooltip(move |window, cx| {
-                    style::tooltip(value.clone(), cx.theme())
-                        .max_w(px(600.))
-                        .build(window, cx)
-                })
-                .into_any_element();
+                format_duration(*v as f64, time_unit)
             }
-            kv_row(theme, key.to_owned(), value, None, idx + 1 == count).into_any_element()
-        })
-        .collect::<Vec<_>>();
+            AnnotationValue::Uint(v) => format_count(*v),
+            AnnotationValue::Double(v) => format!("{v:.3}"),
+            AnnotationValue::String(sid) => session.strings.get(*sid).unwrap_or("").to_owned(),
+        };
+        if session.source_format == SourceFormat::Jfr {
+            if key == "stack" {
+                return jfr_stack(theme, &value, workspace, search_query);
+            }
+            let label = match key {
+                "sample_kind" => t!("ui.sources.kind"),
+                "osThreadId" => t!("ui.sources.os_thread_id"),
+                "previousOwner" => t!("ui.sources.previous_owner"),
+                "notifier" => t!("ui.sources.notifier"),
+                "monitorClass" => t!("ui.sources.monitor_class"),
+                "parkedClass" => t!("ui.sources.parked_class"),
+                "timedOut" => t!("ui.sources.timed_out"),
+                "until" => t!("ui.sources.until"),
+                _ => key,
+            };
+            let value = if key == "sample_kind" {
+                value.strip_prefix("jdk.").unwrap_or(&value).to_owned()
+            } else {
+                value
+            };
+            return kv_row(
+                theme,
+                label.to_owned(),
+                value.clone(),
+                None,
+                !has_trailing_sample_rows && idx + 1 == count,
+            )
+            .id(("jfr-field", idx))
+            .tooltip(move |window, cx| {
+                style::tooltip(value.clone(), cx.theme())
+                    .max_w(px(600.))
+                    .build(window, cx)
+            })
+            .into_any_element();
+        }
+        kv_row(
+            theme,
+            key.to_owned(),
+            value,
+            None,
+            !has_trailing_sample_rows && idx + 1 == count,
+        )
+        .into_any_element()
+    }));
+    if let Some((kind, weight, frames)) = sample_info {
+        if !frames.is_empty() {
+            rows.push(jfr_stack_frames(theme, &frames, workspace, search_query));
+        }
+        let show_weight = weight > 1 && !has_weight_ann;
+        if !has_sample_kind_ann {
+            let kind_label = match kind {
+                insights_model::SampleKind::Cpu => "ExecutionSample",
+                insights_model::SampleKind::Allocation => "ObjectAllocationSample",
+            };
+            rows.push(
+                kv_row(
+                    theme,
+                    t!("ui.sources.kind").to_owned(),
+                    kind_label.to_owned(),
+                    None,
+                    !show_weight,
+                )
+                .into_any_element(),
+            );
+        }
+        if show_weight {
+            rows.push(
+                kv_row(theme, "Weight".to_owned(), format_count(weight), None, true)
+                    .into_any_element(),
+            );
+        }
+    }
     Some(
         section(theme, t!("ui.inspector.debug_annotations"))
             .child(kv_group(theme, rows))
@@ -573,11 +624,21 @@ fn jfr_stack(
     workspace: &WeakEntity<Workspace>,
     search_query: &str,
 ) -> AnyElement {
-    let text = stack.replace(" ← ", "\n");
-    let frames = stack.split(" ← ").enumerate().map(|(i, frame)| {
+    let frames: Vec<String> = stack.split(" ← ").map(str::to_owned).collect();
+    jfr_stack_frames(theme, &frames, workspace, search_query)
+}
+
+fn jfr_stack_frames(
+    theme: &Theme,
+    frame_list: &[String],
+    workspace: &WeakEntity<Workspace>,
+    search_query: &str,
+) -> AnyElement {
+    let text = frame_list.join("\n");
+    let frames = frame_list.iter().enumerate().map(|(i, frame)| {
         let matched = !search_query.is_empty() && frame.to_lowercase().contains(search_query);
         let workspace = workspace.clone();
-        let frame = frame.to_owned();
+        let frame = frame.clone();
         let method = frame.clone();
         div()
             .id(("jfr-stack-frame", i))

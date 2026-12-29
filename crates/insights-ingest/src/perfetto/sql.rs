@@ -7,8 +7,8 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
 use insights_model::{
-    AnnotationValue, CounterSample, CounterTrack, FlowEdge, FlowKind, RawAnnotation, RawSlice,
-    SourceFormat, StringInterner, TraceSession, Track, TrackId, TrackKind,
+    AnnotationValue, CallStackTable, CounterSample, CounterTrack, FlowEdge, FlowKind,
+    RawAnnotation, RawSlice, SourceFormat, StringPool, TraceSession, Track, TrackId, TrackKind,
 };
 use insights_tools::cache::{self, FileFingerprint};
 use insights_tools::canonical_path;
@@ -415,7 +415,7 @@ pub(super) fn read_exported_sqlite(db_path: &Path) -> Result<TraceSession> {
         slices_by_db_track.entry(s.track_id).or_default().push(idx);
     }
 
-    let mut strings = StringInterner::default();
+    let mut strings = StringPool::default();
     let mut db_track_to_id: FxHashMap<i64, TrackId> = FxHashMap::default();
     for (seq, &db_tid) in slices_by_db_track.keys().enumerate() {
         db_track_to_id.insert(db_tid, seq as TrackId);
@@ -527,7 +527,7 @@ pub(super) fn read_exported_sqlite(db_path: &Path) -> Result<TraceSession> {
             })
             .collect();
         let track = CounterTrack::new(name, unit, samples);
-        if !track.samples.is_empty() {
+        if !track.is_empty() {
             counters.push(track);
         }
     }
@@ -542,6 +542,7 @@ pub(super) fn read_exported_sqlite(db_path: &Path) -> Result<TraceSession> {
         start_ns: 0,
         end_ns: session_end_ns,
         strings,
+        stacks: CallStackTable::default(),
         frames: Vec::new(),
         tracks,
         counters,

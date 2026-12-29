@@ -494,6 +494,10 @@ impl Workspace {
                 checks.done,
                 checks.total
             )
+        } else if self.page == AppPage::Workspace
+            && let Some(live) = &self.live
+        {
+            live.status_text(self.status_message.as_deref())
         } else if let Some(msg) = &self.status_message {
             msg.clone()
         } else if let Some(warning) = match self.page {
@@ -626,6 +630,14 @@ impl Workspace {
                             .test_support()
                             .role(Role::Status)
                             .aria_label(context_text.clone())
+                            .tooltip({
+                                let details = context_text.clone();
+                                move |window, cx| {
+                                    style::tooltip(details.clone(), cx.theme())
+                                        .max_w(px(540.))
+                                        .build(window, cx)
+                                }
+                            })
                             .min_w_0()
                             .text_ellipsis()
                             .overflow_hidden()
@@ -703,12 +715,8 @@ impl Workspace {
                                             )
                                         )
                                     } else if let Some((events, samples)) = slot.jfr_counts() {
-                                        let counters: usize = slot
-                                            .session
-                                            .counters
-                                            .iter()
-                                            .map(|c| c.samples.len())
-                                            .sum();
+                                        let counters: usize =
+                                            slot.session.counters.iter().map(|c| c.len()).sum();
                                         tf!(
                                             "ui.sources.totals",
                                             spans = format_count(events as u64),

@@ -3958,6 +3958,7 @@ name = "insights-ingest"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "criterion",
  "csv",
  "flate2",
  "insights-model",
@@ -4046,6 +4047,7 @@ dependencies = [
  "cc",
  "dunce",
  "insights-model",
+ "insights-tools",
  "thiserror 2.0.24",
  "zstd-sys",
 ]

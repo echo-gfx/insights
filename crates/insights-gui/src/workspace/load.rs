@@ -3,6 +3,7 @@ use insights_i18n::{t, tf};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::{AppPage, GPU_BUBBLE_THRESHOLD_NS, SourceId, Workspace};
 use crate::AdditionalSource;
@@ -12,9 +13,7 @@ use crate::session::{FrameSummaryStats, LoadedSession, load_session_with_options
 use gpui_kit::{App, Context, Task, Window};
 use insights_ingest::manifest::{LinkedAsset, ManifestAssetKind};
 use insights_model::{TraceSession, TrackId};
-use insights_query::{
-    GpuBubble, GpuBubbleReport, MarkerSummary, detect_gpu_bubbles, summarize_markers,
-};
+use insights_query::{GpuBubble, GpuBubbleReport, SessionAnalysis, detect_gpu_bubbles};
 use insights_tools::process::CancelToken;
 
 /// Owned in-flight load for one workspace slot (single-flight per side).
@@ -166,18 +165,117 @@ impl GpuGaps {
 #[derive(Clone)]
 pub(crate) struct SessionSlot {
     pub session: Arc<TraceSession>,
+    /// Only advancing streams should influence the automatic live viewport.
+    pub(super) last_live_progress: Option<Instant>,
     pub session_path: Option<PathBuf>,
     pub primary: Option<LinkedAsset>,
     pub manifest: Option<PathBuf>,
     pub linked_assets: Arc<Vec<LinkedAsset>>,
     pub resolutions: Arc<Vec<Option<insights_ingest::binding::Resolution>>>,
-    pub markers: Arc<Vec<MarkerSummary>>,
+    pub analysis: Arc<SessionAnalysis>,
     pub frame_stats: Arc<FrameSummaryStats>,
     pub gpu_bubbles: Arc<GpuGaps>,
     pub color_indices: Arc<Vec<u8>>,
 }
 
+struct SessionDerived {
+    analysis: Arc<SessionAnalysis>,
+    frame_stats: Arc<FrameSummaryStats>,
+    gpu_bubbles: Arc<GpuGaps>,
+    color_indices: Arc<Vec<u8>>,
+}
+
+impl SessionDerived {
+    fn new(session: &TraceSession) -> Self {
+        Self::with_analysis(session, Arc::new(SessionAnalysis::new(session, None)))
+    }
+
+    fn live(session: &Arc<TraceSession>) -> Self {
+        // Crossing Tracy zones keep their true start for selection identity.
+        // Charge only the retained part to the rolling summary.
+        let range = (session.start_ns > 0).then_some((session.start_ns, session.end_ns));
+        let analysis = SessionAnalysis::prepare_shared(session.clone(), range);
+        Self::with_analysis(session, Arc::new(analysis))
+    }
+
+    fn with_analysis(session: &TraceSession, analysis: Arc<SessionAnalysis>) -> Self {
+        Self {
+            analysis,
+            frame_stats: Arc::new(FrameSummaryStats::from_session(session)),
+            gpu_bubbles: Arc::new(GpuGaps::new(detect_gpu_bubbles(
+                session,
+                None,
+                GPU_BUBBLE_THRESHOLD_NS,
+            ))),
+            color_indices: Arc::new(
+                (0..session.strings.len())
+                    .map(|id| {
+                        crate::palette::name_color_index(
+                            session.strings.get(id as u32).unwrap_or_default(),
+                        )
+                    })
+                    .collect(),
+            ),
+        }
+    }
+}
+
+/// Derived live state prepared away from the UI thread before installation.
+pub(crate) struct PreparedLiveSession {
+    pub(crate) session: Arc<TraceSession>,
+    derived: SessionDerived,
+}
+
+impl PreparedLiveSession {
+    #[cfg(test)]
+    pub(crate) fn new(session: TraceSession) -> Self {
+        Self::from_shared(Arc::new(session))
+    }
+
+    pub(crate) fn from_shared(session: Arc<TraceSession>) -> Self {
+        Self {
+            derived: SessionDerived::live(&session),
+            session,
+        }
+    }
+
+    pub(crate) fn into_slot(self) -> SessionSlot {
+        let SessionDerived {
+            analysis,
+            frame_stats,
+            gpu_bubbles,
+            color_indices,
+        } = self.derived;
+        SessionSlot {
+            session: self.session,
+            last_live_progress: Some(Instant::now()),
+            session_path: None,
+            primary: None,
+            manifest: None,
+            linked_assets: Arc::new(Vec::new()),
+            resolutions: Arc::new(Vec::new()),
+            analysis,
+            frame_stats,
+            gpu_bubbles,
+            color_indices,
+        }
+    }
+}
+
 impl SessionSlot {
+    #[cfg(test)]
+    pub(crate) fn replace_live_session(&mut self, session: TraceSession) {
+        self.install_prepared_live_session(PreparedLiveSession::new(session));
+    }
+
+    pub(crate) fn install_prepared_live_session(&mut self, prepared: PreparedLiveSession) {
+        let mut next = prepared.into_slot();
+        if next.session.end_ns == self.session.end_ns && self.last_live_progress.is_some() {
+            next.last_live_progress = self.last_live_progress;
+        }
+        *self = next;
+    }
+
     /// The status bar and file menu should agree with the selection Inspector.
     /// A JFR stack sample is a point, even when it shares a name with an event.
     pub(super) fn jfr_counts(&self) -> Option<(usize, usize)> {
@@ -212,13 +310,7 @@ impl SessionSlot {
             manifest,
             linked_assets,
         } = loaded;
-        let mut markers = summarize_markers(&session);
-        markers.sort_by_key(|marker| std::cmp::Reverse(marker.inclusive_time_ns));
-        let color_indices = (0..session.strings.len())
-            .map(|id| {
-                crate::palette::name_color_index(session.strings.get(id as u32).unwrap_or_default())
-            })
-            .collect();
+        let derived = SessionDerived::new(&session);
         Self {
             resolutions: Arc::new(
                 linked_assets
@@ -230,19 +322,16 @@ impl SessionSlot {
                     })
                     .collect(),
             ),
-            markers: Arc::new(markers),
-            frame_stats: Arc::new(FrameSummaryStats::from_session(&session)),
-            gpu_bubbles: Arc::new(GpuGaps::new(detect_gpu_bubbles(
-                &session,
-                None,
-                GPU_BUBBLE_THRESHOLD_NS,
-            ))),
+            analysis: derived.analysis,
+            frame_stats: derived.frame_stats,
+            gpu_bubbles: derived.gpu_bubbles,
             session,
+            last_live_progress: None,
             session_path,
             primary,
             manifest,
             linked_assets,
-            color_indices: Arc::new(color_indices),
+            color_indices: derived.color_indices,
         }
     }
     pub(crate) fn label(&self) -> String {
@@ -646,11 +735,19 @@ impl Workspace {
         } else {
             self.evidence.reset();
             if target == LoadTarget::Comparison {
+                if self.live.is_some() {
+                    self.sources
+                        .retained_primary
+                        .get_or_insert_with(|| self.base.clone());
+                }
                 self.comparison = Some(slot);
                 self.recompute_search_matches(cx);
                 App::notify(cx, self.settings.entity_id());
             } else {
                 let retain = target == LoadTarget::CompareBase && self.retain_primary();
+                if !retain {
+                    self.clear_live();
+                }
                 self.base = slot;
                 self.has_loaded_session = true;
                 if retain {
@@ -698,7 +795,7 @@ impl Workspace {
         self.selection = None;
         self.selected_slice = None;
         self.active_time_range = None;
-        self.scoped_markers = None;
+        self.scoped_analysis = None;
         self.focus_generation += 1;
         self.panels
             .timeline
@@ -755,6 +852,35 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_replacement_refreshes_session_derived_statistics() {
+        let mut initial = TraceSession::empty();
+        initial.source_format = insights_model::SourceFormat::Jfr;
+        let mut slot = SessionSlot::new(
+            LoadedSession::from_session(initial),
+            Some("old-recording.jfr".into()),
+        );
+        let mut live = TraceSession::empty();
+        live.source_format = insights_model::SourceFormat::Jfr;
+        live.end_ns = 20_000_000;
+        live.frames.push(insights_model::FrameRecord {
+            frame_number: 1,
+            start_ns: 0,
+            end_ns: 20_000_000,
+        });
+
+        slot.replace_live_session(live);
+
+        assert_eq!(slot.frame_stats.frame_count, 1);
+        assert_eq!(slot.frame_stats.avg_ns, 20_000_000.);
+        assert!(slot.session_path.is_none());
+        assert_eq!(
+            slot.session.source_format,
+            insights_model::SourceFormat::Jfr
+        );
+    }
+
     #[test]
     fn nested_queue_gaps_are_visible_on_their_own_lane_only() {
         let gap = |track_id, start_ns, end_ns| GpuBubble {

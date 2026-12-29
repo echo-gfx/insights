@@ -21,3 +21,19 @@ workspace = true
 [[bench]]
 name = "timeline"
 harness = false
+
+[[bench]]
+name = "session_analysis"
+harness = false
+
+[[bench]]
+name = "sampling"
+harness = false
+
+[[bench]]
+name = "search"
+harness = false
+
+[[bench]]
+name = "tile_lod"
+harness = false
