@@ -69,7 +69,7 @@ insights gui --tracy 127.0.0.1:8086 --launch ./game --target-arg=--profile --no-
   ```sh
   cargo build --locked -p insights-cli --no-default-features
   ```
-- **内置读取器：** 支持 Perfetto（官方 `trace_processor_shell` + SQLite 缓存）、Chrome Trace、CSV/JSON 帧日志与计时导出、JFR（JDK `jfr print --json` 导出 + 缓存）、Windows PresentMon `.etl`（`PresentMon` CLI 自动转换 + 缓存）、Tracy（0.11.0–0.15.1 原生读取 + `tracy-csvexport` 透明回退）、AMD RGP 队列计时、Nsight Systems（SQLite 及 `nsys` 自动转换 `.nsys-rep`）、可选 Nsight Graphics `.ngfx-gputrace`（子进程隔离 `ngfx-trace`）、Unreal `.utrace`（`UnrealInsights` 自动导出）、PIX Timing/GPU 抓包（子进程隔离的 `PixStorage.dll` / `pixtool`）以及 RenderDoc `.rdc`（支持本机重放与磁盘缓存，无重放环境时降级为文件头和缩略图）。JFR 执行采样和分配采样按点事件显示，GC、等待、锁和 I/O 事件按录制区间显示。编译原生读取器需要 C/C++20 工具链；已验证的 Linux / Windows 构建配置见 [CI 工作流](.github/workflows/ci.yml)。
+- **内置读取器：** 支持 Perfetto（官方 `trace_processor_shell` + SQLite 缓存）、Chrome Trace、CSV/JSON 帧日志与计时导出、JFR（JDK `jfr print --json` 导出 + 缓存）、Windows PresentMon `.etl`（`PresentMon` CLI 自动转换 + 缓存）、Tracy（0.11.0–0.15.1 原生读取 + `tracy-csvexport` 透明回退）、AMD RGP 队列计时、Nsight Systems（SQLite 及 `nsys` 自动转换 `.nsys-rep`）、可选 Nsight Graphics `.ngfx-gputrace`（子进程隔离 `ngfx-trace`）、PIX Timing/GPU 抓包（子进程隔离的 `PixStorage.dll` / `pixtool`）以及 RenderDoc `.rdc`（支持本机重放与磁盘缓存，无重放环境时降级为文件头和缩略图）。JFR 执行采样和分配采样按点事件显示，GC、等待、锁和 I/O 事件按录制区间显示。编译原生读取器需要 C/C++20 工具链；已验证的 Linux / Windows 构建配置见 [CI 工作流](.github/workflows/ci.yml)。
 
 ## 文档导航
 

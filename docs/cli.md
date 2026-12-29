@@ -94,14 +94,13 @@ All executable overrides require an **absolute path** to an existing executable 
 | `INSIGHTS_NSYS_UI` | Nsight Systems | Opens `.nsys-rep` captures |
 | `INSIGHTS_NGFX` | Nsight Graphics | Opens `.ngfx-capture`, `.ngfx-gputrace`, `.ngfx-bincap` |
 | `INSIGHTS_PIX` | PIX on Windows | Opens `.wpix`, `.pix3` (Windows only) |
-| `INSIGHTS_UNREAL` | Unreal Insights | Opens `.utrace` captures |
 | `INSIGHTS_JMC` | JDK Mission Control | Opens `.jfr` captures |
 
 ### Replay, exporters, and storage
 
 The CLI shares **Settings → General → Storage** with the desktop. The default cache root is `$XDG_CACHE_HOME/echo-insights`, `%LOCALAPPDATA%\echo-insights`, or `$HOME/.cache/echo-insights`. Each format has its own subfolder. Large temporary outputs use the same volume when writable, including during `--no-cache` runs.
 
-A nonempty `INSIGHTS_<FORMAT>_CACHE_DIR` selects the exact folder for that format. Supported names are `PERFETTO`, `NSYS`, `UTRACE`, `PIX`, `TRACY`, `JFR`, `NGFX`, `ETL`, and `RDC`. Both PIX exporters use the same override. `insights doctor` and `--clear-cache` include these overrides. Changing the cache root leaves overridden locations in place. Clearing the cache removes only files with Echo Insights cache keys and the expected format extension.
+A nonempty `INSIGHTS_<FORMAT>_CACHE_DIR` selects the exact folder for that format. Supported names are `PERFETTO`, `NSYS`, `PIX`, `TRACY`, `JFR`, `NGFX`, `ETL`, and `RDC`. Both PIX exporters use the same override. `insights doctor` and `--clear-cache` include these overrides. Changing the cache root leaves overridden locations in place. Clearing the cache removes only files with Echo Insights cache keys and the expected format extension.
 
 | Variable | Purpose |
 | --- | --- |

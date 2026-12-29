@@ -2,7 +2,7 @@
 use crate::{
     events::{Events, ZoneRecord},
     manifest::ManifestAssetKind,
-    vendor_cli::converter_timeout,
+    vendors::converter_timeout,
 };
 use anyhow::{Context, Result, bail, ensure};
 use insights_model::{SourceFormat, TraceSession, TrackDomain};
@@ -367,7 +367,7 @@ mod tests {
     #[test]
     fn isolated_pix_worker_caches_success_and_contains_dll_crashes() {
         use std::os::unix::fs::PermissionsExt;
-        let _lock = crate::vendor_cli::tests::ENV_LOCK.lock().unwrap();
+        let _lock = crate::vendors::tests::ENV_LOCK.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
 
         let wpix = dir.path().join("timing.wpix");
@@ -393,7 +393,7 @@ mod tests {
         std::fs::set_permissions(&ok_worker, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let cache_dir = dir.path().join("pix_cache");
-        let mut guard = crate::vendor_cli::tests::EnvGuard::new();
+        let mut guard = crate::vendors::tests::EnvGuard::new();
         guard.set("INSIGHTS_PIX_STORAGE", &fake_dll);
         guard.set("INSIGHTS_PIX_WORKER_EXE", &ok_worker);
         guard.set("INSIGHTS_PIX_CACHE_DIR", &cache_dir);
@@ -422,8 +422,8 @@ mod tests {
     }
     #[test]
     fn native_pix_without_timing_tables_stays_available_but_invalid_timing_data_fails() {
-        let _lock = crate::vendor_cli::tests::ENV_LOCK.lock().unwrap();
-        let mut guard = crate::vendor_cli::tests::EnvGuard::new();
+        let _lock = crate::vendors::tests::ENV_LOCK.lock().unwrap();
+        let mut guard = crate::vendors::tests::EnvGuard::new();
         guard.isolate_tool_discovery();
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("native.wpix");
@@ -440,8 +440,8 @@ mod tests {
 
     #[test]
     fn pix_expanded_tables_preserve_queue_and_thread_domains() {
-        let _lock = crate::vendor_cli::tests::ENV_LOCK.lock().unwrap();
-        let mut guard = crate::vendor_cli::tests::EnvGuard::new();
+        let _lock = crate::vendors::tests::ENV_LOCK.lock().unwrap();
+        let mut guard = crate::vendors::tests::EnvGuard::new();
         guard.isolate_tool_discovery();
         let f = tempfile::NamedTempFile::new().unwrap();
         let db = Connection::open(f.path()).unwrap();

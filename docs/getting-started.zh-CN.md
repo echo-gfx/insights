@@ -154,7 +154,7 @@ RenderDoc 会打开原始 `.rdc` 文件。核对左侧 Event Browser 中选中�
 ![由 Echo 拉起的 RenderDoc，Event Browser 选中第 11 号动作，Texture Viewer 显示绘制出的立方体](images/renderdoc.png)
 
 - **未绑定 EID 时：** 点击**用 RenderDoc 打开**会直接打开原文件并复制调试上下文；若事件定位未获确认，可改点**打开并复制**手动查找。
-- **其他原厂查看器：** Tracy、RGP、PIX、Nsight Systems、Nsight Graphics 和 Unreal Insights 会打开对应的原生文件并复制调试上下文；CSV、SQLite 等计时导出文件留在 Echo 中查看（详见 [Supported Formats and Tools](tools.md#opening-native-viewers)）。
+- **其他原厂查看器：** Tracy、RGP、PIX、Nsight Systems 和 Nsight Graphics 会打开对应的原生文件并复制调试上下文；CSV、SQLite 等计时导出文件留在 Echo 中查看（详见 [Supported Formats and Tools](tools.md#opening-native-viewers)）。
 - **排查无法打开：** 在检查器中查看关联文件的路径和工具状态，再核对所选帧或 Pass 及其在抓包中的 EID。
 
 ## 下一步

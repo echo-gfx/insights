@@ -60,7 +60,7 @@ fn apply_track_prefix_filter(s: &mut TraceSession, prefix: &str) -> anyhow::Resu
 }
 
 /// Inspect an `anyhow::Error` chain to detect whether ingestion failed specifically because
-/// `trace_processor_shell` is not installed yet (used by CLI/GUI download prompts).
+/// `trace_processor_shell` is not installed yet.
 pub fn is_missing_trace_processor(err: &anyhow::Error) -> bool {
     err.chain()
         .any(|cause| cause.is::<insights_tools::trace_processor::TraceProcessorMissing>())
@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn trace_processor_shell_exports_caches_and_detects_missing_binary() {
         use std::os::unix::fs::PermissionsExt;
-        let _lock = crate::vendor_cli::tests::ENV_LOCK.lock().unwrap();
+        let _lock = crate::vendors::tests::ENV_LOCK.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
 
         let template_db = dir.path().join("template.sqlite");
@@ -229,7 +229,7 @@ mod tests {
         fs::set_permissions(&mock_tp, fs::Permissions::from_mode(0o755)).unwrap();
 
         let cache_dir = dir.path().join("pf_cache");
-        let mut guard = crate::vendor_cli::tests::EnvGuard::new();
+        let mut guard = crate::vendors::tests::EnvGuard::new();
         guard.set("INSIGHTS_TRACE_PROCESSOR", &mock_tp);
         guard.set("INSIGHTS_PERFETTO_CACHE_DIR", &cache_dir);
 

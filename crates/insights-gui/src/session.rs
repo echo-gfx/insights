@@ -170,7 +170,6 @@ pub(crate) fn format_source(source: insights_model::SourceFormat) -> &'static st
         insights_model::SourceFormat::MangoHud => "MangoHud",
         insights_model::SourceFormat::FrameLog => t!("ui.session.frame_log"),
         insights_model::SourceFormat::TracyCsv => "Tracy CSV",
-        insights_model::SourceFormat::Unreal => "Unreal",
         insights_model::SourceFormat::Jfr => "JFR",
         insights_model::SourceFormat::NsightGraphics => "Nsight Graphics",
         insights_model::SourceFormat::Pix => "PIX",

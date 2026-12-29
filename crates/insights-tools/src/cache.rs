@@ -224,7 +224,6 @@ pub fn atomic_write_bytes(dest: &Path, bytes: &[u8]) -> io::Result<()> {
 pub const DECODE_CACHE_NAMESPACES: &[&str] = &[
     "perfetto",
     "nsys",
-    "utrace",
     "pix",
     "pix-timing",
     "tracy",
@@ -298,7 +297,7 @@ fn visit(
         };
         let extension = match namespace {
             "perfetto" | "nsys" => "sqlite",
-            "pix" | "utrace" | "tracy" | "etl" => "csv",
+            "pix" | "tracy" | "etl" => "csv",
             _ => "json",
         };
         let mut scan_dir = || -> io::Result<()> {

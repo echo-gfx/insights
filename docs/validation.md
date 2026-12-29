@@ -131,4 +131,4 @@ cargo test --locked --workspace --all-targets --all-features
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 ```
 
-- **Unverified hardware and platform surfaces:** PIX and Nsight Systems SQLite ingestion use synthetic test databases. Viewer launch dispatch for PIX, Nsight, and Unreal Insights is covered by unit tests rather than live vendor UI checks. Windows desktop UI, live ETW collection, `WinPixEventRuntime` / `PixStorage.dll`, discrete-GPU RenderDoc replay, and NVIDIA/AMD native vendor GUIs still require validation on matching hardware.
+- **Unverified hardware and platform surfaces:** PIX and Nsight Systems SQLite ingestion use synthetic test databases. Unit tests cover viewer launch dispatch for PIX and Nsight. Windows desktop UI, live ETW collection, `WinPixEventRuntime` / `PixStorage.dll`, discrete-GPU RenderDoc replay, and NVIDIA/AMD native vendor GUIs still require validation on matching hardware.

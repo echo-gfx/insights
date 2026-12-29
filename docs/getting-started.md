@@ -150,7 +150,7 @@ RenderDoc opens the original `.rdc` file. Verify the selected draw (`vkCmdDraw(3
 ![RenderDoc launched from Echo with vkCmdDraw at EID 11 selected and the cube visible](images/renderdoc.png)
 
 - **No EID bound:** Click **Open in RenderDoc** to open the file and copy debug context. If event selection cannot be confirmed, use **Open & copy** to navigate manually.
-- **Other viewers:** Tracy, RGP, PIX, Nsight Systems, Nsight Graphics, and Unreal Insights open their native files and copy debug context. Timing exports (CSV, SQLite) stay inside Echo. See [Supported Formats and Tools](tools.md#opening-native-viewers).
+- **Other viewers:** Tracy, RGP, PIX, Nsight Systems, and Nsight Graphics open their native files and copy debug context. Timing exports (CSV, SQLite) stay inside Echo. See [Supported Formats and Tools](tools.md#opening-native-viewers).
 - **Troubleshooting:** Check the linked file path and tool status in the Inspector. Confirm the selected frame or pass and its EID in the capture.
 
 ## Next steps

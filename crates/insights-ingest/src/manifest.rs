@@ -14,30 +14,7 @@ pub use insights_model::CaptureMetadata as ManifestMetadata;
 pub const MANIFEST_FILE_NAME: &str = "insights.manifest.json";
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
-/// Canonical list of capture, timeline, and manifest file extensions supported by Echo Insights.
-/// Shared by `ManifestAssetKind::from_path` and desktop file dialogs so new formats stay in sync.
-pub const SUPPORTED_TRACE_EXTENSIONS: &[&str] = &[
-    "pftrace",
-    "perfetto-trace",
-    "pb",
-    "gz",
-    "json",
-    "csv",
-    "etl",
-    "tracy",
-    "rgp",
-    "sqlite",
-    "sqlite3",
-    "nsys-rep",
-    "utrace",
-    "pix3",
-    "wpix",
-    "ngfx-gputrace",
-    "ngfx-capture",
-    "ngfx-bincap",
-    "rdc",
-    "jfr",
-];
+pub use crate::registry::SUPPORTED_TRACE_EXTENSIONS;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InsightsManifest {
@@ -96,7 +73,6 @@ impl ManifestAsset {
             | ManifestAssetKind::FrameLog
             | ManifestAssetKind::MangoHud
             | ManifestAssetKind::PresentMon => 2,
-            ManifestAssetKind::Unreal if ext == "csv" => 2,
             ManifestAssetKind::Tracy => 3,
             // Prefer frame-bearing traces when discovering a Tracy + JFR directory.
             ManifestAssetKind::Jfr => 4,
@@ -134,61 +110,20 @@ pub enum ManifestAssetKind {
     PresentMon,
     #[serde(alias = "mangohud")]
     MangoHud,
-    Unreal,
     Jfr,
     NsightSystems,
     NsightGraphics,
     Pix,
+    // A linked format from another version must not block opening the primary trace.
+    #[serde(other)]
     Attachment,
 }
 impl ManifestAssetKind {
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Perfetto => "Perfetto trace",
-            Self::Tracy => "Tracy trace",
-            Self::RadeonGpuProfiler => "RGP trace",
-            Self::RenderDoc => "RenderDoc capture",
-            Self::ChromeTrace => "Chrome Trace",
-            Self::Csv => "CSV",
-            Self::FrameLog => "Frame log",
-            Self::PresentMon => "PresentMon",
-            Self::MangoHud => "MangoHud",
-            Self::Unreal => "Unreal Insights",
-            Self::Jfr => "JDK Flight Recorder",
-            Self::NsightSystems => "Nsight Systems",
-            Self::NsightGraphics => "Nsight Graphics",
-            Self::Pix => "PIX",
-            Self::Attachment => "Attachment",
-        }
+        crate::registry::label_for(self)
     }
     pub fn from_path(path: &Path) -> Self {
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_lowercase();
-        if name.trim_end_matches(".gz").ends_with(".jfr.json") {
-            return Self::Jfr;
-        }
-        match name
-            .trim_end_matches(".gz")
-            .rsplit_once('.')
-            .map_or("", |(_, ext)| ext)
-        {
-            "pftrace" | "perfetto-trace" | "pb" => Self::Perfetto,
-            "tracy" => Self::Tracy,
-            "rgp" => Self::RadeonGpuProfiler,
-            "rdc" => Self::RenderDoc,
-            "json" => Self::ChromeTrace,
-            "csv" => Self::Csv,
-            "etl" => Self::PresentMon,
-            "nsys-rep" | "sqlite" | "sqlite3" => Self::NsightSystems,
-            "wpix" | "pix3" => Self::Pix,
-            "ngfx-gputrace" | "ngfx-capture" | "ngfx-bincap" => Self::NsightGraphics,
-            "utrace" => Self::Unreal,
-            "jfr" => Self::Jfr,
-            _ => Self::Attachment,
-        }
+        crate::registry::kind_from_path(path)
     }
 }
 
@@ -678,12 +613,14 @@ mod tests {
         fs::write(root.path().join("trace.csv"), "FrameTime\n12\n14\n").unwrap();
         let original = r#"{"schema_version":1,"name":"v1","vendor":"intact","assets":[
             {"kind":"csv","path":"trace.csv","primary":true},
-            {"kind":"rdc","path":"missing.rdc","binding":{"frame_id":0,"run_id":"rerun","event_id":17,"vendor_id":24}}
+            {"kind":"rdc","path":"missing.rdc","binding":{"frame_id":0,"run_id":"rerun","event_id":17,"vendor_id":24}},
+            {"kind":"legacy_capture","path":"scene.bin"}
         ]}"#;
         fs::write(&file, original).unwrap();
         let bundle = load_bundle(&file).unwrap();
         assert!(bundle.primary.path.ends_with("trace.csv"));
-        assert_eq!(bundle.linked_assets.len(), 1);
+        assert_eq!(bundle.linked_assets.len(), 2);
+        assert_eq!(bundle.linked_assets[1].kind, ManifestAssetKind::Attachment);
         let b = Binding {
             manual: true,
             frame_id: Some(1),
@@ -699,6 +636,7 @@ mod tests {
         assert_eq!(stored.run_id.as_deref(), Some("rerun"));
         let updated: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         assert_eq!(updated["vendor"], "intact");
+        assert_eq!(updated["assets"][2]["kind"], "legacy_capture");
         assert_eq!(updated["assets"][1]["binding"]["vendor_id"], 24);
         assert_eq!(updated["assets"][1]["binding"]["frame_id"], 1);
         assert!(updated["assets"][1]["binding"]["event_id"].is_null());
@@ -858,7 +796,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         for file in [
             "demo.nsys-rep",
-            "demo.utrace",
             "demo.ngfx-bincap",
             "demo.ngfx-gputrace",
             "demo.wpix",
@@ -873,7 +810,7 @@ mod tests {
         fs::write(root.path().join("timing.csv"), "FrameTime\n10\n").unwrap();
         let preview = crate::open(root.path()).unwrap();
         assert!(preview.primary.path.ends_with("timing.csv"));
-        assert_eq!(preview.linked_assets.len(), 5);
+        assert_eq!(preview.linked_assets.len(), 4);
         assert!(!root.path().join(MANIFEST_FILE_NAME).exists());
     }
 

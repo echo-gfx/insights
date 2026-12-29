@@ -187,7 +187,7 @@ To export the comparison as JSON, use [`insights compare`](cli.md#compare).
 ### Frame tables and Chrome Trace
 
 - **CSV frame logs:** Map columns in a manifest using `columns.frame`, `duration`, `timestamp`, `unit`, and `counters` (see [pacing.manifest.json](../fixtures/pacing.manifest.json)). Auto-recognized frame-time headers include `MsBetweenPresents`, `FrameTime`, `FrameTimeMs`, `FrameMs`, `FrameTimeUs`, `FrameTimeNs`, `DisplayedTime`, and `fps`. Supported units are `ns`, `us`, `ms`, and `s`. When timestamps are absent, Echo accumulates frame durations sequentially.
-- **JSON frame logs & custom event tables:** JSON frame tables accept either a top-level array of row objects or an object with a `frames` array and optional `insights` metadata. Custom event tables additionally require timestamp and name columns and support `columns.name`, `track`, and `domain`.
+- **JSON frame logs & custom event tables:** JSON frame tables accept either a top-level array of row objects or an object with a `frames` array and optional `insights` metadata. For custom CSV or JSON events, map `columns.name`, `timestamp`, `duration` and `unit` in the manifest. Use `track` and `domain` to identify the event lane.
 - **Chrome Trace JSON:** Uses microsecond `ts` and `dur` values. Supports `X` / `B`+`E` slices, `C` counters, flows (`s`/`t`/`f`), `Frame` / `insights.frame` events with `args.frame_id`, `args.domain` (`cpu`/`gpu`), `args.submit_id`, `args.pass_id`, `insights.checkpoint`, and `insights.resource`. See [Engine Integration](capture.md) for the complete schema.
 
 ### PresentMon and Perfetto

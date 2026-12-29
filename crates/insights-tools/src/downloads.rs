@@ -141,13 +141,6 @@ const CATALOG: &[Package] = &[
         components: &[Pix, PixTool],
     },
     Package {
-        kind: Unreal,
-        name: "Unreal Insights",
-        folder: "unreal",
-        url: "https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-insights-in-unreal-engine",
-        components: &[Unreal],
-    },
-    Package {
         kind: Jfr,
         name: "JDK Flight Recorder CLI",
         folder: "jfr",
