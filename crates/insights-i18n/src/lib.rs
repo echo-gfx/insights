@@ -1,4 +1,4 @@
-//! Presentation strings for the desktop and human-readable CLI output.
+//! Presentation strings for the desktop workbench.
 //!
 //! Powered by `rust-i18n` with external `locales/en.json` and `locales/zh-CN.json` catalogs.
 //! Trace data, command names, serialization, and persistent IDs stay locale-independent.
@@ -131,8 +131,7 @@ static DYNAMIC_ZH_CN: LazyLock<HashMap<String, &'static str>> = LazyLock::new(||
     map
 });
 
-// Presentation runs on the application thread. Each CLI/test invocation can
-// select a language without changing worker data or the process environment.
+// Keep the language choice local to the presentation thread.
 thread_local! {
     static CURRENT: Cell<Locale> = const { Cell::new(Locale::English) };
 }
@@ -338,12 +337,10 @@ mod tests {
     }
 
     #[test]
-    fn all_workspace_keys_exist_in_locale_catalogs() {
-        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fn all_desktop_keys_exist_in_locale_catalogs() {
+        let gui = Path::new(env!("CARGO_MANIFEST_DIR")).join("../insights-gui/src");
         let mut files = Vec::new();
-        for sub in ["crates/insights-cli/src", "crates/insights-gui/src"] {
-            collect_rs_files(&workspace.join(sub), &mut files);
-        }
+        collect_rs_files(&gui, &mut files);
         let mut checked_rust_keys = 0usize;
         for file in files {
             let content = std::fs::read_to_string(&file).unwrap();
@@ -360,7 +357,7 @@ mod tests {
         }
         assert!(
             checked_rust_keys > 100,
-            "expected to scan workspace i18n keys"
+            "expected to scan desktop i18n keys"
         );
     }
 

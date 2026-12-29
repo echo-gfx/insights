@@ -12,9 +12,9 @@ cargo test --locked -p insights-cli --no-default-features
 cargo test --locked -p insights-gui --all-features
 ```
 
-- **CLI integration tests** ([cli.rs](../crates/insights-cli/tests/cli.rs)) verify English and Chinese output, JSON payloads, output format validation, and the tutorial reference numbers (13 measured frames with 3 over budget in `pacing.manifest.json`; GBuffer mean dropping from 9 ms to 5 ms in `base.json` vs. `head.json`).
+- **CLI integration tests** ([cli.rs](../crates/insights-cli/tests/cli.rs)) verify JSON output, argument validation and protection of input files. The tutorial measures 13 frames with 3 over budget in `pacing.manifest.json` and a drop in mean GBuffer time from 9 ms to 5 ms in `base.json` vs. `head.json`.
 - **Desktop tests** ([docking.rs](../crates/insights-gui/src/workspace/docking.rs), [docking_tests.rs](../crates/insights-gui/src/workspace/docking_tests.rs)) verify that switching languages preserves loaded sessions, English commands stay searchable in Chinese UI, and unbound or multi-candidate launches open the Inspector.
-- **Translations** live in [en.json](../crates/insights-i18n/locales/en.json) and [zh-CN.json](../crates/insights-i18n/locales/zh-CN.json) via `rust-i18n`. `insights-i18n` tests validate key parity, placeholder matching, and call-site coverage across the workspace. Keep file paths, capture markers, and JSON keys untranslated.
+- **Translations** live in [en.json](../crates/insights-i18n/locales/en.json) and [zh-CN.json](../crates/insights-i18n/locales/zh-CN.json) via `rust-i18n`. `insights-i18n` tests validate key parity, placeholder matching, and call-site coverage in the desktop app. Keep file paths, capture markers, and JSON keys untranslated.
 - **Screenshots & benchmarks:** Tutorial screenshots were captured under Xvfb and Mesa `llvmpipe`. Run query benchmarks with:
   ```sh
   cargo bench --locked -p insights-query --bench timeline
@@ -56,10 +56,6 @@ Opening the two raw files and manually aligning the start of Tracy's enclosing `
 
 This exercise verifies alignment on a controlled workload. Clock uncertainty depends on the recording setup. The live recordings and JNI test harness are local test artifacts. Production game captures, Windows and launching JDK Mission Control remain unverified.
 
-In a separate lock contention test, JDKs 17, 21 and 25 recorded a render thread entering a monitor and waiting for a notification. With each matching JDK, `insights analyze` reported the same totals for monitor entry, monitor wait and sleep as `RecordingFile`, to the nanosecond. The corresponding raw and JSON imports gave identical JSON analyses. The JDK 25 Inspector showed the previous owner `Worker/41` for the 40.265 ms entry and the notifier `Submit/42` for the 30.515 ms wait.
-
-In an isolated desktop configuration, importing without `jfr` left a viewer entry and a retry action. Setting the exporter path and retrying restored the tracks and removed the warning. A separate 73,400,695-byte export with 29,862 point samples and a trailing CPU counter verified that the importer reads past the 64 MiB subprocess capture limit. A second open reused the cached export.
-
 ### Live capture regressions
 
 Set `INSIGHTS_JAVA` to a JDK 17+ launcher to include JVM attach, cancellation and target exit in the live tests. The GUI tests cover either arrival order, rolling selection, search navigation and source-specific failures.
@@ -80,6 +76,10 @@ To exercise rolling with a local Tracy 0.15.1 `TRACY_ON_DEMAND` client, hold a p
 
 For the desktop check, `insights gui --tracy HOST:PORT --launch PATH` launched a JDK 17 process with a local Tracy client through JNI. The same window showed live Tracy frames, `BuildAndSubmit` and `WaitForWork` zones, JFR thread events and CPU counters. The workbench marked the two source clocks as uncalibrated.
 
+In a separate lock contention test, JDKs 17, 21 and 25 recorded a render thread entering a monitor and waiting for a notification. With each matching JDK, `insights analyze` reported the same totals for monitor entry, monitor wait and sleep as `RecordingFile`, to the nanosecond. The corresponding raw and JSON imports gave identical JSON analyses. The JDK 25 Inspector showed the previous owner `Worker/41` for the 40.265 ms entry and the notifier `Submit/42` for the 30.515 ms wait.
+
+In an isolated desktop configuration, importing without `jfr` left a viewer entry and a retry action. Setting the exporter path and retrying restored the tracks and removed the warning. A separate 73,400,695-byte export with 29,862 point samples and a trailing CPU counter verified that the importer reads past the 64 MiB subprocess capture limit. A second open reused the cached export.
+
 ## Public captures
 
 Build the headless CLI (or full binary), download and hash-verify the 6 public trace samples, and run the ignored public-trace test suite:
@@ -88,8 +88,8 @@ Build the headless CLI (or full binary), download and hash-verify the 6 public t
 cargo build --locked -p insights-cli --no-default-features
 export PATH="$PWD/target/debug:$PATH"
 scripts/check-captures.sh
-insights analyze fixtures/presentmon.manifest.json --format json
-insights analyze fixtures/vkcube.manifest.json --format json
+insights analyze fixtures/presentmon.manifest.json
+insights analyze fixtures/vkcube.manifest.json
 ```
 
 [scripts/check-captures.sh](../scripts/check-captures.sh) caches the 6 files in `target/real-traces` and verifies every SHA-256 checksum. Default `cargo test` runs skip these network-dependent tests; [public_traces.rs](../crates/insights-query/tests/public_traces.rs) checks the following reference numbers:
@@ -120,7 +120,7 @@ FROM frames;
 
 - **RenderDoc 1.47 (Linux, Xvfb, Mesa `llvmpipe`):** Captured a live `vkcube` `.rdc` with `renderdoccmd`, loaded it in `qrenderdoc`, and verified that the locate script confirmed action 11 while rejecting nonexistent IDs 2 and 1234567. Because that version can read back certain invalid selections, Echo checks `GetAction` before verifying `CurSelectedEvent` and `CurEvent`.
 - **Illustrated walkthrough screenshots:** Used a second local `vkcube` `.rdc`, recorded frame 253 and action 11's `EventGPUDuration` as a single-event replay Chrome Trace (`capture_mode: replay`, `args.frame_id`), bound EID 11 manually, and confirmed `qrenderdoc` selected `vkCmdDraw(36, 1)` via both `Ctrl+Enter` and the Inspector button. Only the screenshots are checked in.
-- **Paired comparison linking:** Verified Base/Head independent EID copying, viewport preservation, safe cancellation / zero-EID rejection when editing Base bindings, and `insights links --format json` verification without altering Head. These tests validate handoff mechanics rather than simultaneous multi-tool engine capture.
+- **Paired comparison linking:** Verified independent EID copying for Base and Head, viewport preservation, cancellation and zero-EID rejection when editing Base bindings. The manifest tests also check that edits preserve other assets. These tests validate handoff mechanics rather than simultaneous multi-tool engine capture.
 - **Protocol and manifest tests:** [scripts/check-replay.py](../scripts/check-replay.py) uses a driver-free RenderDoc API double to test replay cleanup, mismatched files, missing or mismatched actions, and unconfirmed selections. Manifest tests cover schema v1, primary/attachment separation, extension-field preservation, and cross-run guards.
 
 ## Full workspace checks and hardware boundaries

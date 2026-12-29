@@ -19,7 +19,7 @@ Echo Insights is a local graphics debugging workbench for rendering and engine d
 | **IR & Query** | Compact slice representation, on-demand aggregation, range selection, frame-pacing statistics, and domain/path regression diffs. |
 | **Ingest & Association** | Primary timeline ingestion, manifest attachment tracking, run-identity and clock validation, and ambiguous-candidate reporting. |
 | **Desktop & Tool Bridge** | Timeline and Compare share clock translation, navigation, search and debug context. Timeline clips the selection to each recording independently. Compare computes Base/Head differences over matching windows. External tools are grouped by role. |
-| **CLI** | Single-recording analysis, before/after comparison, manifest bundling/binding, RenderDoc event queries, and Markdown or JSON output. |
+| **CLI** | Desktop launch with files or live Tracy/JFR sources. JSON output for analysis, comparison, tool diagnostics and RenderDoc event queries. |
 
 **Explicitly outside Echo Insights:**
 

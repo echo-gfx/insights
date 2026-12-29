@@ -22,10 +22,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-latest,  kind: cli, toolchain: stable,  rustflags: "-C link-arg=-fuse-ld=mold"}
-          - {os: windows-latest, kind: cli, toolchain: stable,  rustflags: "-C linker=rust-lld"}
-          - {os: ubuntu-latest,  kind: gui, toolchain: nightly, rustflags: "-C link-arg=-fuse-ld=mold"}
-          - {os: windows-latest, kind: gui, toolchain: nightly, rustflags: "-C linker=rust-lld"}
+          - {os: ubuntu-latest,  rustflags: "-C link-arg=-fuse-ld=mold"}
+          - {os: windows-latest, rustflags: "-C linker=rust-lld"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -33,32 +31,32 @@ jobs:
     steps:
       - name: Exclude workspace and Cargo home from Defender
         if: runner.os == 'Windows'
+        shell: pwsh
         run: Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ matrix.toolchain }}
+      - uses: dtolnay/rust-toolchain@nightly
       - uses: ./.github/actions/setup-linux-deps
         if: runner.os == 'Linux'
         with:
-          gui: ${{ matrix.kind == 'gui' }}
+          gui: "true"
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v0
-          key: ${{ matrix.toolchain }}-${{ matrix.kind }}
           save-if: ${{ github.ref_type != 'tag' }}
           cache-bin: false
       - name: Build release binary
-        if: runner.os != 'Windows' || matrix.kind != 'gui'
-        run: cargo build --locked --release -p insights-cli ${{ matrix.kind == 'cli' && '--no-default-features' || '' }}
+        if: runner.os == 'Linux'
+        run: cargo build --locked --release -p insights-cli
       - name: Build Windows desktop binary and installer
-        if: runner.os == 'Windows' && matrix.kind == 'gui'
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           choco install nsis -y --no-progress
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./scripts/build-windows-installer.ps1
       - name: Test Windows installation and removal
-        if: runner.os == 'Windows' && matrix.kind == 'gui'
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           $app = "$env:ProgramFiles\Echo Insights"
           $setup = Start-Process ./target/release/setup.exe -ArgumentList /S -Wait -PassThru -WindowStyle Hidden
@@ -71,18 +69,18 @@ jobs:
         shell: bash
         run: |
           BIN="target/release/insights${{ runner.os == 'Windows' && '.exe' || '' }}"
-          "$BIN" analyze fixtures/pacing.manifest.json --format json -o "$RUNNER_TEMP/pacing-${{ matrix.kind }}.json"
-          "$BIN" --lang en doctor | grep -F "desktop ${{ matrix.kind == 'gui' && 'true' || 'false' }}"
+          "$BIN" analyze fixtures/pacing.manifest.json | python -c 'import json, sys; assert json.load(sys.stdin)["frames"]["over_budget"] == 3'
+          "$BIN" doctor | python -c 'import json, sys; assert json.load(sys.stdin)["gui"] is True'
       - name: Check replay protocol
-        if: runner.os == 'Windows' && matrix.kind == 'cli'
+        if: runner.os == 'Windows'
         shell: bash
         run: python scripts/check-replay.py target/release/insights.exe
       - uses: actions/upload-artifact@v7
         with:
-          name: insights-${{ matrix.kind }}-${{ runner.os }}-${{ runner.arch }}
+          name: insights-gui-${{ runner.os }}-${{ runner.arch }}
           path: |
             target/release/insights${{ runner.os == 'Windows' && '.exe' || '' }}
-            ${{ runner.os == 'Windows' && matrix.kind == 'gui' && 'target/release/setup.exe' || '' }}
+            ${{ runner.os == 'Windows' && 'target/release/setup.exe' || '' }}
           if-no-files-found: error
 
   publish:
@@ -101,13 +99,11 @@ jobs:
         run: |
           SAFE_TAG="${TAG//\//-}"
           mkdir -p dist
-          chmod +x artifacts/insights-gui-Linux-X64/insights artifacts/insights-cli-Linux-X64/insights
+          chmod +x artifacts/insights-gui-Linux-X64/insights
           tar -czf "dist/insights-${SAFE_TAG}-linux-x86_64.tar.gz" -C artifacts/insights-gui-Linux-X64 insights
-          tar -czf "dist/insights-cli-${SAFE_TAG}-linux-x86_64.tar.gz" -C artifacts/insights-cli-Linux-X64 insights
           (cd artifacts/insights-gui-Windows-X64 && zip -q "../../dist/insights-${SAFE_TAG}-windows-x86_64.zip" insights.exe)
-          (cd artifacts/insights-cli-Windows-X64 && zip -q "../../dist/insights-cli-${SAFE_TAG}-windows-x86_64.zip" insights.exe)
           cp artifacts/insights-gui-Windows-X64/setup.exe dist/setup.exe
-          (cd dist && sha256sum *.tar.gz *.zip setup.exe > SHA256SUMS.txt)
+          (cd dist && sha256sum -- *.tar.gz *.zip setup.exe > SHA256SUMS.txt)
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:

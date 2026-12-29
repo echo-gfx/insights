@@ -712,6 +712,95 @@ mod tests {
     }
 
     #[test]
+    fn binding_requires_an_exact_marker_and_valid_renderdoc_event() {
+        use crate::binding::{MatchKind, bind_any_domain, resolve};
+        use insights_model::TrackDomain;
+
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("trace.json"),
+            r#"{"insights":{"run_id":"first"},"traceEvents":[
+                {"ph":"X","name":"Frame","cat":"insights.frame","tid":1,"ts":0,"dur":10000,"args":{"frame_id":3,"domain":"cpu"}},
+                {"ph":"X","name":"Draw","cat":"gpu","tid":2,"ts":100,"dur":9000,"args":{"frame_id":3,"domain":"gpu"}}
+            ]}"#,
+        )
+        .unwrap();
+        fs::write(root.path().join("linked.rdc"), "corrupt").unwrap();
+        let file = save_directory(root.path(), Some(Path::new("trace.json"))).unwrap();
+        assert!(save_directory(root.path(), None).is_err());
+        let bundle = load_bundle(&file).unwrap();
+        let save = |binding: &Binding| {
+            save_binding(
+                &file,
+                &bundle.linked_assets[0].path,
+                &bundle.session,
+                binding,
+            )
+        };
+        let mut binding = Binding {
+            manual: true,
+            run_id: bundle.session.metadata.run_id.clone(),
+            frame_id: Some(3),
+            marker_path: vec!["Frame".into()],
+            ..Default::default()
+        };
+        let frame = bind_any_domain(&bundle.session, &binding).unwrap();
+        assert_eq!(save(&frame).unwrap().domain, Some(TrackDomain::Cpu));
+
+        let before = fs::read(&file).unwrap();
+        binding.marker_path = vec!["CommandBuffer".into(), "Draw".into()];
+        binding.event_id = Some(90);
+        for err in [
+            bind_any_domain(&bundle.session, &binding).unwrap_err(),
+            save(&binding).unwrap_err(),
+        ] {
+            assert!(err.to_string().contains("exact marker path"));
+        }
+        binding.marker_path.remove(0);
+        for id in [0, u64::from(u32::MAX) + 1] {
+            binding.event_id = Some(id);
+            assert!(
+                save(&binding)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("RenderDoc event ID")
+            );
+        }
+        assert_eq!(fs::read(&file).unwrap(), before);
+        binding.event_id = Some(90);
+        save(&binding).unwrap();
+        let loaded = load_bundle(&file).unwrap();
+        let stored = loaded.linked_assets[0].binding.as_ref().unwrap();
+        assert_eq!(stored.event_id, Some(90));
+        assert_eq!(resolve(&loaded.session, stored).kind, MatchKind::Manual);
+        binding.frame_id = Some(90);
+        assert!(save(&binding).is_err());
+    }
+
+    #[test]
+    fn binding_a_preview_with_multiple_streams_leaves_the_manifest_intact() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("streams.csv"),
+            "Application,ProcessID,FrameTime\none,1,12\ntwo,2,10\n",
+        )
+        .unwrap();
+        fs::write(root.path().join("scene.rgp"), "test").unwrap();
+        let file = save_directory(root.path(), None).unwrap();
+        let before = fs::read(&file).unwrap();
+        let bundle = load_bundle(&file).unwrap();
+        let binding = Binding {
+            manual: true,
+            frame_id: Some(0),
+            ..Default::default()
+        };
+        let err =
+            save_binding(&file, Path::new("scene.rgp"), &bundle.session, &binding).unwrap_err();
+        assert!(err.to_string().contains("select one application stream"));
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
     fn gzip_binding_preserves_edits_to_other_fields_and_rejects_stale_bindings() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("capture.manifest.json.gz");

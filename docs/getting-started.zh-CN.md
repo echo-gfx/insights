@@ -52,7 +52,7 @@ insights gui fixtures/pacing.manifest.json
 也可以在终端运行相同的分析（关闭窗口后运行，或在另一个已设置 `PATH` 的终端中执行）：
 
 ```sh
-insights analyze fixtures/pacing.manifest.json --fps 60 --lang zh-CN
+insights analyze fixtures/pacing.manifest.json --fps 60
 ```
 
 ## 3. 在时间线上定位一次 GPU Pass
@@ -123,10 +123,10 @@ insights gui fixtures/tutorial/base.json --compare fixtures/tutorial/head.json
 命令行中可执行等价的对比（完整参数见 [CLI Reference](cli.md#compare)）：
 
 ```sh
-insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --domain gpu --lang zh-CN
+insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --domain gpu
 ```
 
-命令行输出支持 `--lang en` / `--lang zh-CN` / `--lang system`，自动化脚本请使用 `--format json`（详见 [CLI Reference](cli.md)）。
+命令默认输出 JSON，追加 `-o comparison.json` 可将结果保存到文件。
 
 ## 可选：从选中调用直接打开 RenderDoc 抓包
 
@@ -155,7 +155,7 @@ RenderDoc 会打开原始 `.rdc` 文件。核对左侧 Event Browser 中选中�
 
 - **未绑定 EID 时：** 点击**用 RenderDoc 打开**会直接打开原文件并复制调试上下文；若事件定位未获确认，可改点**打开并复制**手动查找。
 - **其他原厂查看器：** Tracy、RGP、PIX、Nsight Systems、Nsight Graphics 和 Unreal Insights 会打开对应的原生文件并复制调试上下文；CSV、SQLite 等计时导出文件留在 Echo 中查看（详见 [Supported Formats and Tools](tools.md#opening-native-viewers)）。
-- **排查无法打开：** 先查看检查器中的文件、工具与平台状态提示，或运行 `insights links 目录 --format json` 核对路径、帧号与候选数量。切换时间线选中项后，Echo 绝不会沿用无关的 EID。
+- **排查无法打开：** 在检查器中查看关联文件的路径和工具状态，再核对所选帧或 Pass 及其在抓包中的 EID。
 
 ## 下一步
 

@@ -124,7 +124,7 @@ Run the equivalent comparison in the CLI (see [CLI Reference](cli.md#compare) fo
 insights compare fixtures/tutorial/base.json fixtures/tutorial/head.json --domain gpu
 ```
 
-Append `--lang zh-CN` for Chinese CLI output, or use `--format json` for scripts. See the [CLI Reference](cli.md) for all flags and output formats.
+The command prints JSON. Add `-o comparison.json` to save the result.
 
 ## Optional: Open a linked capture in RenderDoc
 
@@ -151,7 +151,7 @@ RenderDoc opens the original `.rdc` file. Verify the selected draw (`vkCmdDraw(3
 
 - **No EID bound:** Click **Open in RenderDoc** to open the file and copy debug context. If event selection cannot be confirmed, use **Open & copy** to navigate manually.
 - **Other viewers:** Tracy, RGP, PIX, Nsight Systems, Nsight Graphics, and Unreal Insights open their native files and copy debug context. Timing exports (CSV, SQLite) stay inside Echo. See [Supported Formats and Tools](tools.md#opening-native-viewers).
-- **Troubleshooting:** Check the file, tool, and platform status messages in the Inspector, or run `insights links DIR --format json` to verify file paths, frame numbers, and candidate counts. Changing your timeline selection never reuses an unrelated EID.
+- **Troubleshooting:** Check the linked file path and tool status in the Inspector. Confirm the selected frame or pass and its EID in the capture.
 
 ## Next steps
 

@@ -1,24 +1,21 @@
 use anyhow::{Result, ensure};
-use clap::{Args, ValueEnum};
+use clap::Args;
 use insights_ingest::manifest::SessionBundle;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-
-#[derive(Clone, Copy, ValueEnum, PartialEq)]
-pub enum Format {
-    Markdown,
-    Json,
-}
 
 #[derive(Args)]
 pub struct Output {
-    #[arg(long, default_value = "markdown")]
-    pub format: Format,
-    #[arg(long, short)]
-    pub(crate) output: Option<PathBuf>,
+    /// Write JSON to a file instead of stdout
+    #[arg(short, long, value_name = "FILE")]
+    output: Option<PathBuf>,
+    // Existing scripts explicitly requested JSON before it became the only format.
+    #[arg(long = "format", hide = true, value_parser = ["json"])]
+    _format: Option<String>,
 }
 
 impl Output {
-    pub(crate) fn check_input(&self, input: &Path) -> Result<()> {
+    pub fn check_input(&self, input: &Path) -> Result<()> {
         if let Some(file) = &self.output {
             ensure!(
                 file != input
@@ -43,28 +40,20 @@ impl Output {
         Ok(())
     }
 
-    pub fn write(
-        &self,
-        data: &impl serde::Serialize,
-        markdown: impl FnOnce() -> String,
-    ) -> Result<()> {
-        let text = match self.format {
-            Format::Json => serde_json::to_string_pretty(data)?,
-            Format::Markdown => markdown(),
-        };
-        self.emit(&text)
-    }
-
-    pub fn emit(&self, text: &str) -> Result<()> {
+    pub fn write(&self, data: &impl serde::Serialize) -> Result<()> {
         if let Some(file) = &self.output {
+            let bytes = serde_json::to_vec_pretty(data)?;
             if file.try_exists()? && !file.is_file() {
                 // Devices and named pipes must be written in place.
-                std::fs::write(file, text)?;
+                std::fs::write(file, bytes)?;
             } else {
-                insights_tools::cache::atomic_write_bytes(file, text.as_bytes())?;
+                insights_tools::cache::atomic_write_bytes(file, &bytes)?;
             }
         } else {
-            println!("{text}");
+            let mut stdout = BufWriter::new(std::io::stdout().lock());
+            serde_json::to_writer_pretty(&mut stdout, data)?;
+            writeln!(stdout)?;
+            stdout.flush()?;
         }
         Ok(())
     }

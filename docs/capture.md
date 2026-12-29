@@ -45,7 +45,7 @@ Echo reads standard Chrome Trace Event JSON (plain `.json` or gzip-compressed `.
 | `cat: "insights.checkpoint"` | Marks scene or phase boundaries so spike analysis picks normal reference frames from the same phase. |
 | `cat: "insights.resource"` + `args.resource_id`, `args.bytes`, `args.created` | Records resource allocations and releases to surface allocation pressure during frame spikes. |
 
-Place your emitted trace in the same directory as any native captures (`.rdc`, `.rgp`, etc.) and run `insights bundle DIR --primary trace.json` to generate a workspace manifest.
+Place your emitted trace alongside the native captures (`.rdc`, `.rgp`, etc.), drop the directory into Echo and click **Save manifest** in the Inspector. If the folder has several timelines, set `"primary": true` on the intended trace in `insights.manifest.json`. See [Binding captures in the workbench](guide.md#binding-captures-in-the-workbench).
 
 ## Calibrating Tracy and JFR from the same run
 
