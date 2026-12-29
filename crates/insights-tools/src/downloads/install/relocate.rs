@@ -1,7 +1,12 @@
 //! Move complete, receipted user installations. Never treat the selected
 //! directory as a package, or copy paths supplied by an untrusted receipt.
+use super::receipt::{RECEIPT, inventory};
 use super::*;
 use crate::storage::Change;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+};
 
 pub(crate) fn installed(root: &Path) -> io::Result<Vec<Package>> {
     let mut found = Vec::new();

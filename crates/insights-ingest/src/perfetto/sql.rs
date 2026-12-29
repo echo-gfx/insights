@@ -17,7 +17,7 @@ use insights_tools::trace_processor::{TraceProcessorMissing, discover_binary};
 use rusqlite::{Connection, OpenFlags};
 use rustc_hash::FxHashMap;
 
-use crate::vendor_cli::converter_timeout;
+use crate::vendors::converter_timeout;
 
 const PERFETTO_SQLITE_CACHE_SCHEMA: u32 = 1;
 

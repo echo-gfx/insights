@@ -1,48 +1,52 @@
 //! Echo Insights command line.
-use insights_cli::{output::Output, report, tools};
+mod output;
+mod tools;
 
 use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use insights_i18n::{Language, set_locale, t, tf};
-use insights_ingest::{OpenOptions, manifest};
-use insights_model::TrackDomain;
+use insights_ingest::{OpenOptions, sqlite};
+use insights_model::{TraceSession, TrackDomain};
 use insights_query::{
     analysis::{DEFAULT_BUDGET_NS, analyze},
     comparison::compare,
 };
-use insights_tools::downloads::Scope;
-use std::{path::PathBuf, process::ExitCode};
+use insights_tools::trace_processor;
+use output::Output;
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 #[derive(Parser)]
 #[command(
     name = "insights",
     version,
-    about = t!("cli.app.follow_a_frame_or_pass_from_a_local")
+    about = "Inspect performance traces and export JSON"
+)]
+#[cfg_attr(
+    feature = "gui",
+    command(after_help = "Run insights without arguments to open the workbench.")
 )]
 struct Cli {
-    #[arg(help = t!("cli.app.language_of_human_readable_cli"))]
-    #[arg(long, global = true, value_parser = ["en", "zh-CN", "system"], default_value = "en")]
-    lang: String,
     #[command(subcommand)]
     command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    #[command(about = t!("cli.app.open_a_timeline_or_a_pair_of_traces"))]
+    /// Open recordings or start a live session
     #[cfg(feature = "gui")]
     Gui(Gui),
-    #[command(about = t!("cli.app.analyze_spikes_over_budget_runs"))]
+    /// Analyze frame pacing, spikes and counters
     Analyze {
         path: PathBuf,
+        /// Maximum number of episodes to report
         #[arg(long, default_value_t = 10)]
         top: usize,
         #[command(flatten)]
         options: AnalyzeOptions,
-        #[command(flatten)]
-        output: Output,
     },
-    #[command(about = t!("cli.app.compare_two_recordings_for"))]
+    /// Compare frame times and markers
     Compare {
         base: PathBuf,
         head: PathBuf,
@@ -50,69 +54,39 @@ enum Command {
         domain: Domain,
         #[command(flatten)]
         options: AnalyzeOptions,
-        #[command(flatten)]
-        output: Output,
     },
-    #[command(about = t!("cli.app.list_built_in_readers_and_optional"))]
+    /// Inspect local tools, replay backends and cache usage
     Doctor {
-        #[arg(long, help = t!("cli.tools.download_trace_processor_help"))]
+        /// Install Perfetto Trace Processor for the current user
+        #[arg(long)]
         download_trace_processor: bool,
-        #[arg(long, requires = "download_trace_processor", help = t!("cli.tools.all_users_help"))]
-        all_users: bool,
-        #[arg(long, help = t!("cli.tools.clear_decode_cache_help"))]
+        /// Clear cached decodes and replays
+        #[arg(long)]
         clear_cache: bool,
         #[command(flatten)]
         output: Output,
     },
-    #[command(about = t!("cli.app.save_a_directory_of_related_captures"))]
-    Bundle {
-        directory: PathBuf,
-        #[arg(long)]
-        primary: Option<PathBuf>,
-    },
-    #[command(about = t!("cli.app.show_how_linked_evidence_maps_to_the"))]
-    Links {
-        path: PathBuf,
-        #[command(flatten)]
-        output: Output,
-    },
-    #[command(about = t!("cli.app.bind_a_linked_asset_to_an_explicit"))]
-    Bind {
-        manifest: PathBuf,
-        asset: PathBuf,
-        #[arg(long)]
-        frame: u64,
-        #[arg(long)]
-        event: Option<u64>,
-        #[arg(long)]
-        pass_id: Option<u64>,
-        #[arg(long)]
-        queue: Option<String>,
-        #[arg(long)]
-        marker: Vec<String>,
-        #[arg(long)]
-        occurrence: Option<usize>,
-        #[arg(long)]
-        domain: Option<Domain>,
-    },
-    #[command(about = t!("cli.app.list_or_look_up_events_in_a_trusted"))]
+    /// Export actions or one event from a trusted RenderDoc capture
     Replay(tools::Replay),
 }
 
 #[cfg(feature = "gui")]
 #[derive(Args)]
 struct Gui {
+    /// Trace, manifest or capture directory
     source: Option<PathBuf>,
+    /// Open a second recording in Compare
     #[arg(long, value_name = "HEAD", conflicts_with_all = ["add_source", "offset_ns"])]
     compare: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", requires = "source", help = t!("cli.app.add_source"))]
+    /// Add a timeline from the same run (repeatable)
+    #[arg(long, value_name = "PATH", requires = "source")]
     add_source: Vec<PathBuf>,
+    /// Signed offset from the primary start, one per added source
     #[arg(
         long,
         value_name = "NS",
         requires = "add_source",
-        allow_negative_numbers = true,
-        help = t!("cli.app.offset_ns")
+        allow_negative_numbers = true
     )]
     offset_ns: Vec<i64>,
     #[command(flatten)]
@@ -123,15 +97,20 @@ struct Gui {
 #[derive(Args)]
 #[group(conflicts_with_all = ["source", "compare", "add_source", "offset_ns"])]
 struct Live {
-    #[arg(long, value_name = "HOST:PORT", value_parser = parse_tracy_endpoint, help = t!("cli.app.live_tracy"))]
+    /// Connect to a live Tracy target
+    #[arg(long, value_name = "HOST:PORT", value_parser = parse_tracy_endpoint)]
     tracy: Option<(String, u16)>,
-    #[arg(long, value_name = "PID", conflicts_with_all = ["launch", "target_arg", "no_jfr"], help = t!("cli.app.live_jfr_pid"))]
+    /// Attach to a local JVM with JDK 17+
+    #[arg(long, value_name = "PID", conflicts_with_all = ["launch", "target_arg", "no_jfr"])]
     jfr_pid: Option<u32>,
-    #[arg(long, value_name = "PATH", help = t!("cli.app.live_launch"))]
+    /// Start a target and attach JFR
+    #[arg(long, value_name = "PATH")]
     launch: Option<PathBuf>,
-    #[arg(long, value_name = "ARG", requires = "launch", help = t!("cli.app.live_target_arg"))]
+    /// Pass an argument to the launched target (repeatable)
+    #[arg(long, value_name = "ARG", requires = "launch")]
     target_arg: Vec<String>,
-    #[arg(long, requires_all = ["launch", "tracy"], help = t!("cli.app.live_no_jfr"))]
+    /// Launch a Tracy target without attaching JFR
+    #[arg(long, requires_all = ["launch", "tracy"])]
     no_jfr: bool,
 }
 
@@ -140,7 +119,7 @@ impl Gui {
     fn run(self) -> Result<()> {
         ensure!(
             self.offset_ns.is_empty() || self.offset_ns.len() == self.add_source.len(),
-            t!("cli.app.offset_count")
+            "Supply one --offset-ns per --add-source, or omit all offsets."
         );
         let additional = self
             .add_source
@@ -182,17 +161,25 @@ impl Domain {
         }
     }
 }
+
 #[derive(Args)]
 struct AnalyzeOptions {
+    /// Frame budget in milliseconds
     #[arg(long, conflicts_with = "fps")]
     budget_ms: Option<f64>,
+    /// Target frame rate (default 60)
     #[arg(long)]
     fps: Option<u32>,
+    /// Minimum number of initial frames to skip
     #[arg(long, default_value_t = 0)]
     warmup_frames: usize,
-    #[arg(long, help = t!("cli.app.bypass_rdc_replay_cache"))]
+    /// Bypass decode and replay caches
+    #[arg(long)]
     no_cache: bool,
+    #[command(flatten)]
+    output: Output,
 }
+
 impl AnalyzeOptions {
     fn budget(&self) -> Result<u64> {
         if let Some(fps) = self.fps {
@@ -208,129 +195,73 @@ impl AnalyzeOptions {
         }
         Ok(DEFAULT_BUDGET_NS)
     }
-}
 
-// Clap constructs help before returning a parsed Cli. Read --lang early so
-// help output uses the requested locale, leaving validation to clap.
-fn requested_language() -> Language {
-    let mut args = std::env::args_os().skip(1);
-    let mut language = Language::English;
-    while let Some(arg) = args.next() {
-        let Some(arg) = arg.to_str() else { continue };
-        if arg == "--" {
-            break;
-        }
-        let value = if arg == "--lang" {
-            args.next().and_then(|v| v.into_string().ok())
-        } else if let Some(v) = arg.strip_prefix("--lang=") {
-            Some(v.to_owned())
-        } else {
-            continue;
+    fn open(&self, path: &Path) -> Result<TraceSession> {
+        let options = OpenOptions {
+            no_cache: self.no_cache,
+            ..Default::default()
         };
-        language = match value.as_deref() {
-            Some("zh-CN") => Language::SimplifiedChinese,
-            Some("system") => Language::System,
-            _ => Language::English,
+        let open = || insights_ingest::open_with_options(path, options.clone());
+        let bundle = match open() {
+            Err(err)
+                if insights_ingest::perfetto::is_missing_trace_processor(&err)
+                    && std::env::var("INSIGHTS_AUTO_DOWNLOAD_TRACE_PROCESSOR")
+                        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) =>
+            {
+                trace_processor::download_prebuilt()?;
+                open()?
+            }
+            result => result?,
         };
+        self.output.check_bundle(&bundle)?;
+        Ok(bundle.session)
     }
-    language
 }
 
-fn try_run_internal_worker() -> Option<ExitCode> {
+fn try_run_internal_worker() -> Option<Result<()>> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next()?;
     if first == "--internal-tool" {
-        return Some(match insights_tools::downloads::run_worker(args) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("error: {err}");
-                ExitCode::FAILURE
-            }
-        });
+        return Some(insights_tools::downloads::run_worker(args).map_err(Into::into));
     }
-    if first != insights_ingest::sqlite::INTERNAL_PIX_WORKER_ARG {
+    if first != sqlite::INTERNAL_PIX_WORKER_ARG {
         return None;
     }
     let (Some(capture), Some(dll), Some(out_json)) = (args.next(), args.next(), args.next()) else {
-        eprintln!("error: internal PIX SQLite worker expects <capture> <dll> <out_json>");
-        return Some(ExitCode::FAILURE);
+        return Some(Err(anyhow::anyhow!(
+            "internal PIX SQLite worker expects <capture> <dll> <out_json>"
+        )));
     };
-    match insights_ingest::sqlite::run_pix_sqlite_worker(
-        std::path::Path::new(&capture),
-        std::path::Path::new(&dll),
-        std::path::Path::new(&out_json),
-    ) {
-        Ok(()) => Some(ExitCode::SUCCESS),
-        Err(e) => {
-            eprintln!("error: {e:#}");
-            Some(ExitCode::FAILURE)
-        }
-    }
+    Some(sqlite::run_pix_sqlite_worker(
+        Path::new(&capture),
+        Path::new(&dll),
+        Path::new(&out_json),
+    ))
 }
 
 fn main() -> ExitCode {
-    if let Some(code) = try_run_internal_worker() {
-        return code;
-    }
-    insights_ingest::sqlite::enable_self_worker_isolation();
-    set_locale(requested_language().resolve());
-    let cli = match Cli::try_parse() {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = e.print();
-            return if e.use_stderr() {
-                ExitCode::FAILURE
-            } else {
-                ExitCode::SUCCESS
-            };
+    let result = if let Some(result) = try_run_internal_worker() {
+        result
+    } else {
+        sqlite::enable_self_worker_isolation();
+        match Cli::try_parse() {
+            Ok(cli) => run(cli.command),
+            Err(err) => {
+                let _ = err.print();
+                return if err.use_stderr() {
+                    ExitCode::FAILURE
+                } else {
+                    ExitCode::SUCCESS
+                };
+            }
         }
     };
-    match run(cli.command) {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("error: {e:#}");
+        Err(err) => {
+            eprintln!("error: {err:#}");
             ExitCode::FAILURE
         }
-    }
-}
-
-fn open_with_trace_processor_prompt(
-    path: &std::path::Path,
-    options: OpenOptions,
-) -> Result<manifest::SessionBundle> {
-    match insights_ingest::open_with_options(path, options.clone()) {
-        Ok(bundle) => Ok(bundle),
-        Err(err) if insights_ingest::perfetto::is_missing_trace_processor(&err) => {
-            use std::io::{IsTerminal, Write};
-            let auto = std::env::var("INSIGHTS_AUTO_DOWNLOAD_TRACE_PROCESSOR")
-                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-            let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-            if !auto && !interactive {
-                return Err(err);
-            }
-            let confirmed = if auto {
-                true
-            } else if let Some(spec) = insights_tools::trace_processor::current_prebuilt() {
-                eprintln!(
-                    "{}",
-                    tf!("cli.tools.trace_processor_missing_prompt", arch = spec.arch)
-                );
-                eprint!("{}", t!("cli.tools.trace_processor_download_confirm"));
-                let _ = std::io::stderr().flush();
-                let mut answer = String::new();
-                std::io::stdin().read_line(&mut answer)?;
-                let trimmed = answer.trim();
-                trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes")
-            } else {
-                false
-            };
-            if !confirmed {
-                return Err(err);
-            }
-            tools::install_trace_processor(Scope::User)?;
-            insights_ingest::open_with_options(path, options)
-        }
-        Err(err) => Err(err),
     }
 }
 
@@ -344,111 +275,46 @@ fn run(command: Option<Command>) -> Result<()> {
     };
     match command {
         #[cfg(feature = "gui")]
-        Command::Gui(gui) => gui.run()?,
-        Command::Analyze {
-            path,
-            top,
-            options,
-            output,
-        } => {
-            let bundle = open_with_trace_processor_prompt(
-                &path,
-                OpenOptions {
-                    no_cache: options.no_cache,
-                    ..OpenOptions::default()
-                },
-            )?;
-            output.check_bundle(&bundle)?;
-            let a = analyze(
-                &bundle.session,
-                options.budget()?,
-                options.warmup_frames,
-                top,
-            );
-            output.write(&a, || report::analysis(&a))?;
+        Command::Gui(gui) => gui.run(),
+        Command::Analyze { path, top, options } => {
+            let budget = options.budget()?;
+            let session = options.open(&path)?;
+            options
+                .output
+                .write(&analyze(&session, budget, options.warmup_frames, top))
         }
         Command::Compare {
             base,
             head,
             domain,
             options,
-            output,
         } => {
-            let open_opts = OpenOptions {
-                no_cache: options.no_cache,
-                ..OpenOptions::default()
-            };
-            let base = open_with_trace_processor_prompt(&base, open_opts.clone())?;
-            let head = open_with_trace_processor_prompt(&head, open_opts)?;
-            output.check_bundle(&base)?;
-            output.check_bundle(&head)?;
-            let c = compare(
-                &base.session,
-                &head.session,
+            let budget = options.budget()?;
+            let base = options.open(&base)?;
+            let head = options.open(&head)?;
+            options.output.write(&compare(
+                &base,
+                &head,
                 options.warmup_frames,
-                options.budget()?,
+                budget,
                 domain.optional(),
-            );
-            output.write(&c, || report::diff(&c))?;
+            ))
         }
         Command::Doctor {
             download_trace_processor,
-            all_users,
             clear_cache,
             output,
         } => {
-            let scope = if all_users {
-                Scope::System
-            } else {
-                Scope::User
-            };
-            tools::doctor(
-                &output,
-                download_trace_processor.then_some(scope),
-                clear_cache,
-            )?;
-        }
-        Command::Bundle { directory, primary } => {
-            let file = manifest::save_directory(&directory, primary.as_deref())?;
-            println!("{}", file.display());
-        }
-        Command::Links { path, output } => {
-            let bundle = open_with_trace_processor_prompt(&path, OpenOptions::default())?;
-            output.check_bundle(&bundle)?;
-            report::links(&bundle, &output)?;
-        }
-        Command::Bind {
-            manifest: file,
-            asset,
-            frame,
-            event,
-            pass_id,
-            queue,
-            marker,
-            occurrence,
-            domain,
-        } => {
-            let bundle = manifest::load_bundle(&file)?;
-            let mut b = manifest::Binding {
-                manual: true,
-                run_id: bundle.session.metadata.run_id.clone(),
-                frame_id: Some(frame),
-                pass_id,
-                event_id: event,
-                queue,
-                marker_path: marker,
-                occurrence,
-                domain: domain.and_then(Domain::optional),
-                ..Default::default()
-            };
-            if matches!(domain, Some(Domain::All)) {
-                b = insights_ingest::binding::bind_any_domain(&bundle.session, &b)?;
+            if clear_cache {
+                insights_tools::cache::clear_decode_caches()?;
             }
-            manifest::save_binding(&file, &asset, &bundle.session, &b)?;
+            if download_trace_processor {
+                trace_processor::download_prebuilt()?;
+            }
+            output.write(&tools::diagnostics())
         }
-        Command::Replay(args) => tools::replay(args)?,
+        Command::Replay(args) => args.run(),
     }
-    Ok(())
 }
 
 #[cfg(feature = "gui")]

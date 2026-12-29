@@ -48,7 +48,6 @@ tools! {
     MangoHud => ("MangoHud","MANGOHUD",["mangohud"],"Linux frame pacing"),
     Perfetto => ("Perfetto","PERFETTO",["perfetto"],"system tracing"),
     TraceProcessor => ("Perfetto Trace Processor","TRACE_PROCESSOR",["trace_processor_shell"],"Perfetto SQL trace decoder"),
-    Unreal => ("Unreal Insights","UNREAL",["UnrealInsights"],"timing viewer"),
     Jfr => ("JDK Flight Recorder CLI","JFR",["jfr"],"JFR event export"),
     JdkMissionControl => ("JDK Mission Control","JMC",["jmc","JDK Mission Control"],"JFR viewer"),
 }
@@ -158,7 +157,6 @@ pub fn discover(kind: ToolKind) -> Option<ToolInstallation> {
             "NVIDIA Corporation/Nsight Systems",
             "NVIDIA Corporation/Nsight Graphics",
             "PresentMon",
-            "Epic Games",
         ] {
             let base = root.join(name);
             directories.push(base.clone());
@@ -173,7 +171,6 @@ pub fn discover(kind: ToolKind) -> Option<ToolInstallation> {
                     directories.push(v.join("Host-Windows-x64"));
                     directories.push(v.join("host/windows-desktop-nomad-x64"));
                     directories.push(v.join("target-windows-x64"));
-                    directories.push(v.join("Engine/Binaries/Win64"));
                     directories.push(v);
                 }
             }
@@ -338,7 +335,6 @@ impl ToolKind {
                 "wpix" | "pix3" => Self::Pix,
                 "ngfx-capture" | "ngfx-gputrace" | "ngfx-bincap" => Self::NsightGraphics,
                 "nsys-rep" => Self::NsightSystems,
-                "utrace" => Self::Unreal,
                 "jfr" => Self::JdkMissionControl,
                 _ => return None,
             },
@@ -506,7 +502,6 @@ mod tests {
             ("a.ngfx-gputrace", NsightGraphics),
             ("a.ngfx-bincap", NsightGraphics),
             ("a.wpIX", Pix),
-            ("a.utrace", Unreal),
             ("a.jfr", JdkMissionControl),
         ] {
             let path = dir.path().join(name);

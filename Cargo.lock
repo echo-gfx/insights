@@ -3911,7 +3911,6 @@ dependencies = [
  "anyhow",
  "clap",
  "insights-gui",
- "insights-i18n",
  "insights-ingest",
  "insights-model",
  "insights-query",

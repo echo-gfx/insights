@@ -18,7 +18,6 @@ pub enum SourceFormat {
     NsightSystems,
     NsightGraphics,
     Pix,
-    Unreal,
     TracyCsv,
     Jfr,
 }

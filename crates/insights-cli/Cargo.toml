@@ -19,7 +19,6 @@ ui-inspector = ["gui", "insights-gui/ui-inspector"]
 anyhow.workspace = true
 clap.workspace = true
 insights-tools.workspace = true
-insights-i18n.workspace = true
 insights-ingest.workspace = true
 insights-model.workspace = true
 insights-query.workspace = true

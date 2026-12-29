@@ -39,11 +39,11 @@ jobs:
       - name: Smoke test the binary
         shell: bash
         run: |
-          ./target/debug/insights analyze fixtures/pacing.manifest.json --format json -o "$RUNNER_TEMP/pacing.json"
-          ./target/debug/insights --lang en doctor | grep -F "desktop true"
+          ./target/debug/insights analyze fixtures/pacing.manifest.json | python3 -c 'import json, sys; assert json.load(sys.stdin)["frames"]["over_budget"] == 3'
+          ./target/debug/insights doctor | python3 -c 'import json, sys; assert json.load(sys.stdin)["gui"] is True'
           python3 scripts/check-replay.py ./target/debug/insights
-      - name: Check the headless configuration
-        run: cargo check --locked -p insights-cli --no-default-features
+      - name: Test the headless configuration
+        run: cargo test --locked -p insights-cli --no-default-features
 
   lint:
     runs-on: ubuntu-latest

@@ -78,8 +78,7 @@ impl Layout {
         let col = |names: &[&str]| column(&h, names);
         let tracy_cpu = col(&["exec_time_ns"]).is_some();
         let tracy_gpu = col(&["GPU execution time"]).is_some();
-        let unreal = col(&["TimerName"]).is_some() && col(&["StartTime"]).is_some();
-        let timing = tracy_cpu || tracy_gpu || unreal || c.name.is_some();
+        let timing = tracy_cpu || tracy_gpu || c.name.is_some();
         let mango = col(&["fps"]).is_some()
             && col(&["gpu_load", "cpu_load", "elapsed", "gpu_temp"]).is_some();
         let pm = col(&[
@@ -125,8 +124,6 @@ impl Layout {
                 "ns",
                 &["ns_since_start", "Time from start of program"][..],
             )
-        } else if unreal {
-            (SourceFormat::Unreal, "s", &["StartTime"][..])
         } else if mango {
             (SourceFormat::MangoHud, "ms", &["elapsed"][..])
         } else if pm {
@@ -211,7 +208,7 @@ impl Layout {
             );
         }
         let name = if timing {
-            required(&c.name, &["TimerName", "name"])?
+            required(&c.name, &["name"])?
         } else {
             None
         };
@@ -524,10 +521,17 @@ mod tests {
         assert!(csv(b"frametime\n-1".as_slice(), &Columns::default()).is_err());
     }
     #[test]
-    fn imports_unreal_and_tracy() {
+    fn imports_mapped_timing_events_and_tracy() {
         let s = csv(
-            b"ThreadName,TimerName,StartTime,Duration\nGPU1,Draw,3,0.001\n".as_slice(),
-            &Columns::default(),
+            b"queue,pass,begin,length\nGPU1,Draw,3,0.001\n".as_slice(),
+            &Columns {
+                track: Some("queue".into()),
+                name: Some("pass".into()),
+                timestamp: Some("begin".into()),
+                duration: Some("length".into()),
+                unit: Some("s".into()),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert_eq!(s.tracks[0].domain(), TrackDomain::Gpu);
