@@ -14,14 +14,14 @@ serde_json.workspace = true
 sha2.workspace = true
 tar = { version = "0.4.47", default-features = false }
 tempfile.workspace = true
-zip = { version = "~9.7", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "~9.10", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_JobObjects",
