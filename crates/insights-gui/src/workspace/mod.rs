@@ -3,8 +3,10 @@ use insights_i18n::{t, tf};
 mod axis;
 mod chrome;
 mod commands;
+mod discovery;
 mod docking;
 mod evidence;
+mod live;
 mod load;
 mod pair;
 mod search;
@@ -21,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::actions::*;
-use crate::panels::WorkbenchPanels;
+use crate::panels::{AnalysisMode, WorkbenchPanels};
 use crate::session::LoadedSession;
 use crate::theme::{ThemePreference, UserPreferences, save_preferences};
 use crate::views::{ComparePage, SettingsPage, SettingsSection};
@@ -33,11 +35,12 @@ use gpui_kit::{
     App, Context, Entity, ExternalPaths, FocusHandle, Focusable, IntoElement, Render, Subscription,
     Window, div, prelude::*, px,
 };
-use insights_model::{TimeAlignment, TimeMapping, TraceSession, TrackDomain, TrackId};
+use insights_model::{
+    SourceFormat, TimeAlignment, TimeMapping, TraceSession, TrackDomain, TrackId, TrackKind,
+};
 use insights_query::{
-    MarkerSummary,
+    MarkerSummary, SessionAnalysis,
     comparison::{Instance, representative},
-    summarize_markers_in_range,
 };
 use insights_tools::{ToolInstallation, ToolKind, discover_all};
 
@@ -52,6 +55,13 @@ pub(crate) use source_stack::SourceStack;
 pub(crate) use sources::{SourceId, TimelineTarget};
 pub(crate) use tools::{PathSource, ToolAction, ToolComponent, ToolRow};
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum AnalysisQuery {
+    BottomUp,
+    CallTree,
+    SampleProfile,
+}
+
 /// Loads the initial sessions (or empty Welcome state when `source` is `None`)
 /// and creates the workspace entity with its panels and views.
 pub(crate) fn build_workspace(
@@ -60,6 +70,7 @@ pub(crate) fn build_workspace(
     source: Option<&Path>,
     compare: Option<&Path>,
     additional: Vec<crate::AdditionalSource>,
+    live: Option<crate::LiveConfig>,
     prefs: UserPreferences,
 ) -> Entity<Workspace> {
     let workspace = cx.new(|cx| {
@@ -77,6 +88,9 @@ pub(crate) fn build_workspace(
     });
     workspace.update(cx, |ws, cx| {
         ws.initialize(window, cx);
+        if source.is_none() && compare.is_none() && live.is_none() {
+            ws.show_page(AppPage::Home, cx);
+        }
         if let Some(path) = source {
             ws.load_primary(path.to_owned(), additional, cx);
         }
@@ -84,12 +98,16 @@ pub(crate) fn build_workspace(
             ws.page = AppPage::Compare;
             ws.load_path(path.to_owned(), true, cx);
         }
+        if let Some(live) = live {
+            ws.start_live(live, cx);
+        }
     });
     workspace
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AppPage {
+    Home,
     Workspace,
     Compare,
     Settings,
@@ -109,6 +127,8 @@ pub(crate) struct SelectedSlice {
     pub(crate) domain: TrackDomain,
     pub(crate) track_id: TrackId,
     pub(crate) track_name: String,
+    thread_id: Option<u64>,
+    open_zone: bool,
     pub(crate) depth: u16,
     pub(crate) slice_index: usize,
     pub(crate) name: String,
@@ -119,25 +139,74 @@ pub(crate) struct SelectedSlice {
 }
 
 impl SelectedSlice {
+    fn thread_id(kind: &TrackKind) -> Option<u64> {
+        match kind {
+            TrackKind::Thread { tid } => Some(*tid),
+            _ => None,
+        }
+    }
+
     pub(crate) fn from_hit(session: &TraceSession, hit: Instance) -> Option<Self> {
         let track = session.tracks.iter().find(|t| t.id == hit.track_id)?;
+        let track_name = session
+            .strings
+            .get(track.name_id)
+            .unwrap_or(t!("ui.common.track"))
+            .to_owned();
+        if let Some((_, sample_lane)) = track.as_samples() {
+            if hit.depth != 0 || hit.slice_index >= sample_lane.len() {
+                return None;
+            }
+            let stack_id = sample_lane.stack_id(hit.slice_index);
+            let name = session
+                .stacks
+                .frame_name(stack_id)
+                .and_then(|id| session.strings.get(id))
+                .unwrap_or(t!("ui.common.slice"))
+                .to_owned();
+            let marker_path = vec![name.clone()];
+            return Some(Self {
+                domain: track.domain(),
+                track_id: hit.track_id,
+                track_name,
+                thread_id: Self::thread_id(&track.kind),
+                open_zone: false,
+                depth: 0,
+                slice_index: hit.slice_index,
+                marker_path,
+                name,
+                start_ns: sample_lane.timestamp_ns(hit.slice_index),
+                dur_ns: 0,
+                sample: true,
+            });
+        }
         let slice = track.slice(hit.depth, hit.slice_index)?;
         let name = session.strings.get(slice.name_id)?.to_owned();
         Some(Self {
             domain: track.domain(),
             track_id: hit.track_id,
-            track_name: session
-                .strings
-                .get(track.name_id)
-                .unwrap_or(t!("ui.common.track"))
-                .to_owned(),
+            track_name,
+            thread_id: Self::thread_id(&track.kind),
+            // The native bridge marks unfinished zones explicitly. Other
+            // producers may only expose the snapshot boundary.
+            open_zone: session.source_format == SourceFormat::Tracy
+                && match session.strings.get(slice.category_id) {
+                    Some("tracy.cpu" | "tracy.gpu") => track
+                        .annotations_for(hit.depth, hit.slice_index)
+                        .iter()
+                        .any(|a| {
+                            session.strings.get(a.key_id) == Some("tracy.open")
+                                && a.value == insights_model::AnnotationValue::Bool(true)
+                        }),
+                    _ => slice.end_ns() == session.end_ns,
+                },
             depth: hit.depth,
             slice_index: hit.slice_index,
             marker_path: session.marker_path(track, hit.depth as usize, hit.slice_index),
             name,
             start_ns: slice.start_ns,
             dur_ns: slice.dur_ns,
-            sample: session.is_sample_track(track),
+            sample: false,
         })
     }
     pub(crate) fn key(&self) -> MarkerKey {
@@ -149,6 +218,79 @@ impl SelectedSlice {
 
     pub(crate) fn end_ns(&self) -> u64 {
         self.start_ns.saturating_add(self.dur_ns)
+    }
+
+    /// Re-finds a previously selected slice or sample inside a refreshed live snapshot.
+    /// Returns `None` once the event has been evicted from the rolling window.
+    pub(crate) fn relocate(
+        session: &TraceSession,
+        prev: &SelectedSlice,
+        timestamp_shift_ns: u64,
+    ) -> Option<Self> {
+        let target_start = prev.start_ns.saturating_add(timestamp_shift_ns);
+        for track in &session.tracks {
+            if track.domain() != prev.domain
+                || Self::thread_id(&track.kind) != prev.thread_id
+                || track.is_sample() != prev.sample
+                || session.strings.get(track.name_id) != Some(prev.track_name.as_str())
+            {
+                continue;
+            }
+            if let Some((_, sample_lane)) = track.as_samples() {
+                let range =
+                    sample_lane.interval_range(target_start, target_start.saturating_add(1));
+                let mut fallback = None;
+                for idx in range {
+                    let stack_id = sample_lane.stack_id(idx);
+                    let name = session
+                        .stacks
+                        .frame_name(stack_id)
+                        .and_then(|id| session.strings.get(id));
+                    if name == Some(prev.name.as_str()) {
+                        let hit = Instance {
+                            start_ns: target_start,
+                            track_id: track.id,
+                            depth: 0,
+                            slice_index: idx,
+                        };
+                        if idx == prev.slice_index {
+                            return Self::from_hit(session, hit);
+                        }
+                        if fallback.is_none() {
+                            fallback = Some(hit);
+                        }
+                    }
+                }
+                if let Some(hit) = fallback {
+                    return Self::from_hit(session, hit);
+                }
+            } else if let Some(lane) = track.lanes().get(prev.depth as usize) {
+                let starts = lane.starts();
+                let mut idx = starts.partition_point(|&s| s < target_start);
+                while idx < lane.len() && starts[idx] == target_start {
+                    let duration = lane.dur_ns(idx);
+                    let growing = prev.open_zone
+                        && session.source_format == SourceFormat::Tracy
+                        && duration > prev.dur_ns;
+                    if (duration == prev.dur_ns || growing)
+                        && session.strings.get(lane.name_id(idx)) == Some(prev.name.as_str())
+                        && session.marker_path(track, prev.depth as usize, idx) == prev.marker_path
+                    {
+                        return Self::from_hit(
+                            session,
+                            Instance {
+                                start_ns: target_start,
+                                track_id: track.id,
+                                depth: prev.depth,
+                                slice_index: idx,
+                            },
+                        );
+                    }
+                    idx += 1;
+                }
+            }
+        }
+        None
     }
 
     /// A second duration is useful only when a window cuts a timed event.
@@ -183,10 +325,13 @@ pub(crate) struct Workspace {
     pub(crate) bridge_tools: std::rc::Rc<Vec<ToolInstallation>>,
     /// False when started without a trace argument (displays the Welcome screen).
     pub(crate) has_loaded_session: bool,
-    /// Optional time range `(start_ns, end_ns)` scoping Summary and Call Tree aggregations.
+    /// Optional time range `(start_ns, end_ns)` scoping marker and sample aggregates.
     pub(crate) active_time_range: Option<(u64, u64)>,
+    /// Shared data source for the Call Tree and Bottom-Up analysis panels.
+    pub(crate) analysis_mode: AnalysisMode,
     /// Cached summaries scoped to `active_time_range` (computed on demand).
-    pub(crate) scoped_markers: Option<Arc<Vec<MarkerSummary>>>,
+    pub(crate) scoped_analysis: Option<Arc<SessionAnalysis>>,
+    pending_analysis: HashSet<(usize, AnalysisQuery)>,
     /// Active domain filter (`None` = All, `Some(Gpu)` / `Some(Cpu)`).
     pub(crate) domain_filter: Option<TrackDomain>,
     pub(crate) page: AppPage,
@@ -212,6 +357,9 @@ pub(crate) struct Workspace {
     pub(crate) downloads: Vec<ToolRow>,
     pub(crate) update_checks: Option<tools::UpdateChecks>,
     pub(crate) storage: storage::Storage,
+    discovery: discovery::Discovery,
+    live: Option<live::LiveRuntime>,
+    live_generation: u64,
     compare: Entity<ComparePage>,
     settings: Entity<SettingsPage>,
     focus: FocusHandle,
@@ -298,7 +446,9 @@ impl Workspace {
             show_performance: false,
             has_loaded_session,
             active_time_range: None,
-            scoped_markers: None,
+            analysis_mode: AnalysisMode::Automatic,
+            scoped_analysis: None,
+            pending_analysis: HashSet::new(),
             domain_filter: None,
             page,
             selection: None,
@@ -315,6 +465,9 @@ impl Workspace {
             pending_tp_retries: Vec::new(),
             update_checks: None,
             storage: storage::Storage::new(),
+            discovery: Default::default(),
+            live: None,
+            live_generation: 0,
             compare: cx.new(|cx| ComparePage::new(workspace.clone(), window, cx)),
             settings: cx.new(|cx| SettingsPage::new(workspace, cx)),
             focus: cx.focus_handle(),
@@ -348,12 +501,67 @@ impl Workspace {
     }
 
     /// Returns marker summaries for the active scope (time-range clipped if set, otherwise full session).
-    pub(crate) fn active_markers(&self) -> Arc<Vec<MarkerSummary>> {
+    pub(crate) fn active_analysis(&self) -> Arc<SessionAnalysis> {
         if self.sources.scope.is_some() {
-            self.scoped_markers.clone().unwrap_or_default()
+            self.scoped_analysis.clone().unwrap_or_default()
         } else {
-            self.active_slot().markers.clone()
+            self.active_slot().analysis.clone()
         }
+    }
+
+    pub(crate) fn prepare_analysis_view(
+        &mut self,
+        analysis: Arc<SessionAnalysis>,
+        query: AnalysisQuery,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (Arc::as_ptr(&analysis) as usize, query);
+        if !self.pending_analysis.insert(key) {
+            return;
+        }
+        let calculation = cx.background_executor().spawn(async move {
+            match query {
+                AnalysisQuery::BottomUp => drop(analysis.bottom_up()),
+                AnalysisQuery::CallTree => drop(analysis.call_tree()),
+                AnalysisQuery::SampleProfile => drop(analysis.sample_profile()),
+            }
+            analysis
+        });
+        let workspace = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let analysis = calculation.await;
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.pending_analysis.remove(&key);
+                if Arc::ptr_eq(&workspace.active_analysis(), &analysis) {
+                    match query {
+                        AnalysisQuery::BottomUp => {
+                            App::notify(cx, workspace.panels.bottom_up.entity_id())
+                        }
+                        AnalysisQuery::CallTree => {
+                            App::notify(cx, workspace.panels.call_tree.entity_id())
+                        }
+                        AnalysisQuery::SampleProfile => {
+                            App::notify(cx, workspace.panels.call_tree.entity_id());
+                            App::notify(cx, workspace.panels.bottom_up.entity_id());
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn set_analysis_mode(&mut self, mode: AnalysisMode, cx: &mut Context<Self>) {
+        if self.analysis_mode == mode {
+            return;
+        }
+        self.analysis_mode = mode;
+        App::notify(cx, self.panels.call_tree.entity_id());
+        App::notify(cx, self.panels.bottom_up.entity_id());
+    }
+
+    pub(crate) fn active_markers(&self) -> Arc<Vec<MarkerSummary>> {
+        self.active_analysis().markers()
     }
 
     pub(crate) fn clear_time_range(&mut self, cx: &mut Context<Self>) {
@@ -388,39 +596,53 @@ impl Workspace {
     }
 
     fn refresh_active_scope(&mut self, cx: &mut Context<Self>) {
+        self.update_scope_analysis(false, cx);
+    }
+
+    fn update_scope_analysis(&mut self, live_refresh: bool, cx: &mut Context<Self>) {
         let range = self
             .sources
             .scope
             .and_then(|axis| self.active_source().local_range(axis));
+        // A refreshed snapshot of the same source can keep displaying its
+        // last completed summary until the replacement is ready.
+        if !live_refresh || range.is_none() || self.active_time_range != range {
+            self.scoped_analysis = None;
+        }
         self.active_time_range = range;
-        self.scoped_markers = None;
+        self.sources.scope_task.take();
         self.focus_generation += 1;
         if let Some(range) = range {
             let session = self.active_slot().session.clone();
+            let source = self.sources.active;
             let task = cx.background_executor().spawn(async move {
-                let rows = summarize_markers_in_range(&session, Some(range), None);
-                (session, rows)
+                let analysis = SessionAnalysis::prepare_shared(session.clone(), Some(range));
+                (session, analysis)
             });
-            cx.spawn(async move |this, cx| {
-                let (session, rows) = task.await;
+            self.sources.scope_task = Some(cx.spawn(async move |this, cx| {
+                let (session, analysis) = task.await;
                 let _ = this.update(cx, |ws, cx| {
                     if ws.active_time_range == Some(range)
+                        && ws.sources.active == source
                         && Arc::ptr_eq(&session, &ws.active_slot().session)
                     {
-                        ws.scoped_markers = Some(Arc::new(rows));
+                        ws.scoped_analysis = Some(Arc::new(analysis));
                         ws.panels.notify_all(cx);
                         cx.notify();
                     }
                 });
-            })
-            .detach();
+            }));
         }
+        self.notify_analysis(cx);
+        cx.notify();
+    }
+
+    fn notify_analysis(&self, cx: &mut App) {
         App::notify(cx, self.panels.inspector.entity_id());
         App::notify(cx, self.panels.stack.entity_id());
         App::notify(cx, self.panels.summary.entity_id());
         App::notify(cx, self.panels.call_tree.entity_id());
         App::notify(cx, self.panels.bottom_up.entity_id());
-        cx.notify();
     }
 
     /// Filters Summary and Call Tree rows by `TrackDomain` (`None` = All).
@@ -453,7 +675,13 @@ impl Workspace {
 
     fn show_page(&mut self, page: AppPage, cx: &mut Context<Self>) {
         if self.page != page {
+            if self.page == AppPage::Home {
+                self.leave_discovery();
+            }
             self.page = page;
+            if page == AppPage::Home {
+                self.scan_targets(cx);
+            }
             self.refresh_storage(cx);
             self.focus_generation += 1;
             self.search_cursor = None;
@@ -507,16 +735,22 @@ impl Workspace {
         let key = MarkerKey { domain, path };
         self.select_marker(key.clone(), cx);
         let generation = self.focus_generation;
+        let source = self.sources.active;
         let session = self.active_slot().session.clone();
         let range = self.active_time_range;
         let job = cx.background_executor().spawn(async move {
             let hit = representative(&session, domain, &key.path, None, range)?;
-            SelectedSlice::from_hit(&session, hit)
+            let slice = SelectedSlice::from_hit(&session, hit)?;
+            Some((session, slice))
         });
         cx.spawn(async move |this, cx| {
-            if let Some(slice) = job.await {
+            if let Some((session, slice)) = job.await {
                 let _ = this.update(cx, |ws, cx| {
-                    if ws.focus_generation == generation && ws.active_time_range == range {
+                    if ws.focus_generation == generation
+                        && ws.active_time_range == range
+                        && ws.sources.active == source
+                        && Arc::ptr_eq(&session, &ws.active_slot().session)
+                    {
                         ws.focus_instance(slice, cx);
                     }
                 });
@@ -524,6 +758,13 @@ impl Workspace {
         })
         .detach();
     }
+
+    pub(crate) fn focus_sample_timestamp(&mut self, timestamp_ns: u64, cx: &mut Context<Self>) {
+        self.show_page(AppPage::Workspace, cx);
+        let timeline = self.active_source().timeline.clone();
+        timeline.update(cx, |panel, cx| panel.focus_sample_at(timestamp_ns, cx));
+    }
+
     fn focus_instance(&mut self, slice: SelectedSlice, cx: &mut Context<Self>) {
         self.show_page(AppPage::Workspace, cx);
         self.source_timeline().update(cx, |panel, cx| {
@@ -556,7 +797,7 @@ impl Workspace {
             && match self.page {
                 AppPage::Workspace => true,
                 AppPage::Compare => self.comparison.is_some(),
-                AppPage::Settings => false,
+                AppPage::Home | AppPage::Settings => false,
             }
     }
 
@@ -714,6 +955,7 @@ impl Render for Workspace {
         );
         // Data views keep a stable origin and full contrast during navigation.
         let content = match self.page {
+            AppPage::Home => self.render_welcome(cx).into_any_element(),
             AppPage::Workspace if !self.has_loaded_session => {
                 self.render_welcome(cx).into_any_element()
             }
@@ -765,6 +1007,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleTheme, window, cx| this.toggle_theme(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoHome, window, cx| {
+                    this.navigate(AppPage::Home, window, cx)
+                }),
             )
             .on_action(cx.listener(|this, _: &GoWorkspace, window, cx| {
                 this.navigate(AppPage::Workspace, window, cx)

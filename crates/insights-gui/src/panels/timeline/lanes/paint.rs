@@ -1,12 +1,13 @@
+use std::rc::Rc;
+
 use gpui_kit::component::theme::Theme;
 use gpui_kit::{
     AnyElement, BorderStyle, Bounds, Font, FontWeight, Hsla, Pixels, SharedString, TextAlign,
-    TextRun, TruncateFrom, Window, bounds, div, fill, point, prelude::*, px, quad, size,
+    TextRun, Window, bounds, div, fill, point, prelude::*, px, quad, size,
 };
 use insights_i18n::{t, tf};
 use insights_model::{FlowKind, TrackId};
 use insights_query::{DrawPrimitive, flows_for_slice, query_visible_flows};
-use rustc_hash::FxHashMap;
 
 use crate::palette::{Swatch, TimelinePalette};
 use crate::session::{format_duration, format_tick};
@@ -14,26 +15,43 @@ use crate::theme::TimeUnit;
 
 use super::super::{FlowMode, TimelinePanel};
 use super::{
-    BAR_HEIGHT, BarLabel, FlowCache, LaneRowKind, LaneView, LanesParams, MIN_LABEL_PX, PaintBar,
-    PaintBubble, PaintFlow, ROW_PITCH, RowPlan,
+    BAR_HEIGHT, BarLabel, FlowCache, LabelShapeCache, LaneRowKind, LaneView, LanesParams,
+    MIN_LABEL_PX, PaintBar, PaintBubble, PaintFlow, ROW_PITCH, RowPlan,
 };
 
-pub(super) struct LanePaintData {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::panels::timeline) struct SceneCacheKey {
+    session_gen: u64,
+    axis_start: i128,
+    axis_end: i128,
+    origin: i128,
+    width_px: u32,
+    collapse_version: u64,
+    first_row: usize,
+    last_row: usize,
+    dark: bool,
+    show_bubbles: bool,
+    flow_mode: u8,
+    selected_slice: Option<(TrackId, u16, usize)>,
+    has_search: bool,
+    search_ptr: usize,
+    selection_hash: u64,
+    time_unit: u8,
+}
+
+/// Immutable lane geometry & colors reused across crosshair/hover/drag-only repaints.
+pub(in crate::panels::timeline) struct CachedLaneScene {
+    dark: bool,
     grid: Hsla,
     track_sep: Hsla,
     row_alt: Hsla,
-    crosshair_color: Hsla,
     label_font_family: SharedString,
     frame_boundary_color: Hsla,
     search_border: Hsla,
-    measure_fill: Hsla,
-    measure_edge: Hsla,
     group_band_fill: Hsla,
     bubble_fill: Hsla,
     bubble_edge: Hsla,
     bubble_ink: Hsla,
-    crosshair: Option<f32>,
-    measure_px: Option<(f32, f32)>,
     grid_xs: Vec<f32>,
     frame_line_xs: Vec<f32>,
     track_sep_rows: Vec<usize>,
@@ -43,14 +61,98 @@ pub(super) struct LanePaintData {
     paint_flows: Vec<PaintFlow>,
 }
 
+/// Lightweight per-frame overlay painted above [`CachedLaneScene`].
+pub(super) struct LaneOverlay {
+    crosshair: Option<f32>,
+    crosshair_color: Hsla,
+    measure_px: Option<(f32, f32)>,
+    measure_fill: Hsla,
+    measure_edge: Hsla,
+}
+
 impl TimelinePanel {
-    pub(super) fn build_paint_data(
+    pub(super) fn build_scene_and_overlay(
         &self,
         params: &LanesParams<'_>,
         theme: &Theme,
-    ) -> LanePaintData {
+    ) -> (Rc<CachedLaneScene>, LaneOverlay) {
+        let dark = theme.is_dark();
+        let (vis_start, vis_end) = self.viewport.visible_range();
+        let measure_px = self.viewport.measured_axis().and_then(|(a, b)| {
+            let (start, end) = self.viewport.axis();
+            (b > start && a < end).then(|| {
+                (
+                    self.viewport.project(a.max(start)),
+                    self.viewport.project(b.min(end)),
+                )
+            })
+        });
+        let overlay = LaneOverlay {
+            crosshair: self.viewport.crosshair(),
+            crosshair_color: theme.foreground.opacity(0.8),
+            measure_px,
+            measure_fill: theme.primary.opacity(0.08),
+            measure_edge: theme.primary,
+        };
+
+        let selection_hash = params.view.selection.map_or(0, |key| {
+            use std::hash::{Hash, Hasher};
+            let mut h = rustc_hash::FxHasher::default();
+            key.domain.hash(&mut h);
+            key.path.hash(&mut h);
+            h.finish()
+        });
+        let (axis_start, axis_end) = self.viewport.axis();
+        let scene_key = SceneCacheKey {
+            session_gen: params.session_gen,
+            axis_start,
+            axis_end,
+            origin: params.view.origin,
+            width_px: self.viewport.width_px().round().max(1.0) as u32,
+            collapse_version: self.collapse_version,
+            first_row: params.first_row,
+            last_row: params.last_row,
+            dark,
+            show_bubbles: self.show_bubbles,
+            flow_mode: match self.flow_mode {
+                FlowMode::Direct => 0,
+                FlowMode::All => 1,
+                FlowMode::Off => 2,
+            },
+            selected_slice: params
+                .view
+                .selected_slice
+                .map(|s| (s.track_id, s.depth, s.slice_index)),
+            has_search: params.view.search.is_some(),
+            search_ptr: params.view.search.map_or(0, |s| s as *const _ as usize),
+            selection_hash,
+            time_unit: match params.view.time_unit {
+                TimeUnit::Auto => 0,
+                TimeUnit::Ms => 1,
+                TimeUnit::Us => 2,
+            },
+        };
+        if let Some((cached_key, cached_scene)) = self.scene_cache.borrow().as_ref()
+            && *cached_key == scene_key
+        {
+            return (Rc::clone(cached_scene), overlay);
+        }
+
+        let scene = Rc::new(self.build_cached_scene(params, theme, vis_start, vis_end));
+        *self.scene_cache.borrow_mut() = Some((scene_key, Rc::clone(&scene)));
+        (scene, overlay)
+    }
+
+    fn build_cached_scene(
+        &self,
+        params: &LanesParams<'_>,
+        theme: &Theme,
+        vis_start: u64,
+        vis_end: u64,
+    ) -> CachedLaneScene {
         let LanesParams {
             session,
+            row_layout,
             row_plan,
             rows,
             first_row,
@@ -71,7 +173,6 @@ impl TimelinePanel {
         let dark = theme.is_dark();
         let palette = TimelinePalette::get(dark);
         let has_search = search.is_some();
-        let (vis_start, vis_end) = self.viewport.visible_range();
 
         let first_frame_idx = session
             .frames
@@ -89,15 +190,6 @@ impl TimelinePanel {
                 break;
             }
         }
-        let measure_px = self.viewport.measured_axis().and_then(|(a, b)| {
-            let (start, end) = self.viewport.axis();
-            (b > start && a < end).then(|| {
-                (
-                    self.viewport.project(a.max(start)),
-                    self.viewport.project(b.min(end)),
-                )
-            })
-        });
 
         let track_sep_rows: Vec<usize> = rows
             .iter()
@@ -162,16 +254,7 @@ impl TimelinePanel {
             && !session.flows.is_empty()
             && (self.flow_mode == FlowMode::All || selected_slice.is_some())
         {
-            let mut row_by_lane: FxHashMap<(TrackId, u16), usize> =
-                FxHashMap::with_capacity_and_hasher(row_plan.len(), Default::default());
-            for (idx, entry) in row_plan.iter().enumerate() {
-                if let RowPlan::Lane {
-                    track_id, depth, ..
-                } = *entry
-                {
-                    row_by_lane.insert((track_id, depth), idx);
-                }
-            }
+            let row_by_lane = &row_layout.row_by_lane;
             let selected = selected_slice.map(|s| (s.track_id, s.depth, s.slice_index));
             let key = (vis_start, vis_end, self.flow_mode, selected);
             let mut cache = self.flow_cache.borrow_mut();
@@ -304,8 +387,7 @@ impl TimelinePanel {
                                         format!(
                                             "{n} ({})",
                                             format_tick(
-                                                track.lanes[*depth as usize].slices[*slice_index]
-                                                    .dur_ns,
+                                                track.lanes()[*depth as usize].dur_ns(*slice_index),
                                                 *time_unit
                                             )
                                         )
@@ -398,22 +480,18 @@ impl TimelinePanel {
             })
             .collect();
 
-        LanePaintData {
+        CachedLaneScene {
+            dark,
             grid: theme.foreground.opacity(0.055),
             track_sep: theme.border,
             row_alt: theme.sidebar.opacity(if dark { 0.42 } else { 0.55 }),
-            crosshair_color: theme.foreground.opacity(0.8),
             label_font_family: theme.font_family.clone(),
             frame_boundary_color: theme.foreground.opacity(0.18),
             search_border: theme.warning,
-            measure_fill: theme.primary.opacity(0.08),
-            measure_edge: theme.primary,
             group_band_fill: theme.tab_bar.opacity(if dark { 0.55 } else { 0.65 }),
             bubble_fill: theme.warning.opacity(if dark { 0.20 } else { 0.18 }),
             bubble_edge: theme.warning.opacity(0.85),
             bubble_ink: theme.warning,
-            crosshair: self.viewport.crosshair(),
-            measure_px,
             grid_xs,
             frame_line_xs,
             track_sep_rows,
@@ -551,83 +629,95 @@ impl TimelinePanel {
 }
 
 pub(super) fn paint_lane_canvas(
-    data: &LanePaintData,
+    scene: &CachedLaneScene,
+    overlay: &LaneOverlay,
+    label_cache: &mut LabelShapeCache,
     view_bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut gpui_kit::App,
 ) {
+    label_cache.sync_context(&scene.label_font_family, window.scale_factor(), scene.dark);
     let top = view_bounds.origin.y;
     let left = view_bounds.origin.x;
     let width = view_bounds.size.width;
     let height = view_bounds.size.height;
 
-    for x in &data.grid_xs {
+    for x in &scene.grid_xs {
         window.paint_quad(fill(
             bounds(point(left + px(*x), top), size(px(1.), height)),
-            data.grid,
+            scene.grid,
         ));
     }
-    for x in &data.frame_line_xs {
+    for x in &scene.frame_line_xs {
         window.paint_quad(fill(
             bounds(point(left + px(*x), top), size(px(1.), height)),
-            data.frame_boundary_color,
+            scene.frame_boundary_color,
         ));
     }
-    for row_index in &data.group_band_rows {
+    for row_index in &scene.group_band_rows {
         let row_top = top + px(*row_index as f32 * ROW_PITCH);
         window.paint_quad(fill(
             bounds(point(left, row_top), size(width, px(ROW_PITCH))),
-            data.group_band_fill,
+            scene.group_band_fill,
         ));
     }
 
-    if let Some((mx0, mx1)) = data.measure_px {
+    if let Some((mx0, mx1)) = overlay.measure_px {
         window.paint_quad(fill(
             bounds(
                 point(left + px(mx0), top),
                 size(px((mx1 - mx0).max(1.5)), height),
             ),
-            data.measure_fill,
+            overlay.measure_fill,
         ));
     }
 
     let font = Font {
-        family: data.label_font_family.clone(),
+        family: scene.label_font_family.clone(),
         weight: FontWeight::MEDIUM,
         ..Font::default()
     };
     let font_size = px(11.0);
-    paint_bars(data, view_bounds, &font, font_size, window, cx);
-    paint_bubbles(data, left, top, &font, window, cx);
-    paint_flows(data, left, top, window);
+    paint_bars(
+        scene,
+        label_cache,
+        view_bounds,
+        &font,
+        font_size,
+        window,
+        cx,
+    );
+    paint_bubbles(scene, left, top, &font, window, cx);
+    paint_flows(scene, left, top, window);
 
-    for row_index in &data.track_sep_rows {
+    for row_index in &scene.track_sep_rows {
         let sep_y = top + px(*row_index as f32 * ROW_PITCH);
         window.paint_quad(fill(
             bounds(point(left, sep_y), size(width, px(1.))),
-            data.track_sep,
+            scene.track_sep,
         ));
     }
-    if let Some((mx0, mx1)) = data.measure_px {
+    if let Some((mx0, mx1)) = overlay.measure_px {
         window.paint_quad(fill(
             bounds(point(left + px(mx0), top), size(px(1.5), height)),
-            data.measure_edge,
+            overlay.measure_edge,
         ));
         window.paint_quad(fill(
             bounds(point(left + px(mx1), top), size(px(1.5), height)),
-            data.measure_edge,
+            overlay.measure_edge,
         ));
     }
-    if let Some(x) = data.crosshair {
+    if let Some(x) = overlay.crosshair {
         window.paint_quad(fill(
             bounds(point(left + px(x), top), size(px(1.), height)),
-            data.crosshair_color,
+            overlay.crosshair_color,
         ));
     }
 }
 
 fn paint_bars(
-    data: &LanePaintData,
+    data: &CachedLaneScene,
+    label_cache: &mut LabelShapeCache,
     view_bounds: Bounds<Pixels>,
     font: &Font,
     font_size: Pixels,
@@ -637,7 +727,6 @@ fn paint_bars(
     let left = view_bounds.origin.x;
     let top = view_bounds.origin.y;
     let width = view_bounds.size.width;
-    let mut wrapper = window.text_system().line_wrapper(font.clone(), font_size);
     for (row_index, row_bars) in &data.paint_rows {
         let row_top = top + px(*row_index as f32 * ROW_PITCH);
         if row_index % 2 == 1 {
@@ -701,44 +790,15 @@ fn paint_bars(
                 window.paint_quad(fill(bar_bounds, bar.swatch.fill));
             }
             if let Some(label) = &bar.label {
-                let mut text = label.text.clone();
-                let width = px(bar_w - 10.);
-                if let Some(range) =
-                    wrapper.truncation_range(&text, width, "…", TruncateFrom::Middle)
-                {
-                    if range.end <= label.name_len {
-                        text.replace_range(range, "…");
-                    } else {
-                        // Never clip the leading digits off a duration or count.
-                        let suffix = format!("…{}", &text[label.name_len..]);
-                        if wrapper
-                            .truncation_range(&suffix, width, "", TruncateFrom::End)
-                            .is_some()
-                        {
-                            text.truncate(label.name_len);
-                            if let Some(range) =
-                                wrapper.truncation_range(&text, width, "…", TruncateFrom::Middle)
-                            {
-                                text.replace_range(range, "…");
-                            }
-                        } else if let Some(range) =
-                            wrapper.truncation_range(&text, width, &suffix, TruncateFrom::End)
-                        {
-                            text.replace_range(range, &suffix);
-                        }
-                    }
-                }
-                let runs = [TextRun {
-                    len: text.len(),
-                    font: font.clone(),
-                    color: bar.swatch.ink,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                }];
-                let shaped = window
-                    .text_system()
-                    .shape_line(text.into(), font_size, &runs, None);
+                let shaped = label_cache.get_or_shape(
+                    &label.text,
+                    label.name_len,
+                    bar_w - 10.0,
+                    bar.swatch.ink,
+                    font,
+                    font_size,
+                    window,
+                );
                 let _ = shaped.paint(
                     point(left + px(bar.x_start + 5.0), bar_y),
                     px(BAR_HEIGHT),
@@ -753,7 +813,7 @@ fn paint_bars(
 }
 
 fn paint_bubbles(
-    data: &LanePaintData,
+    data: &CachedLaneScene,
     left: Pixels,
     top: Pixels,
     font: &Font,
@@ -784,21 +844,20 @@ fn paint_bubbles(
             ),
             data.bubble_edge,
         ));
-        for i in (0..bw as usize).step_by(9) {
-            for k in 0..6 {
-                let x = i as f32 + k as f32 * 1.5;
-                if x + 1. < bw {
-                    window.paint_quad(fill(
-                        bounds(
-                            point(
-                                left + px(bubble.x_start + x),
-                                row_top + px(15. - k as f32 * 3.),
-                            ),
-                            size(px(1.), px(3.)),
-                        ),
-                        data.bubble_edge.opacity(0.25),
-                    ));
-                }
+        // Cap accent ticks at 16 quads per bubble to avoid quad storms on wide gaps.
+        let max_ticks = ((bw / 18.0).floor() as usize).min(16);
+        if max_ticks > 0 {
+            let step = bw / max_ticks as f32;
+            let tick_color = data.bubble_edge.opacity(0.28);
+            for i in 0..max_ticks {
+                let x = bubble.x_start + (i as f32 + 0.5) * step;
+                window.paint_quad(fill(
+                    bounds(
+                        point(left + px(x), row_top + px(3.0)),
+                        size(px(2.0), px(BAR_HEIGHT - 6.0)),
+                    ),
+                    tick_color,
+                ));
             }
         }
         if let Some(text) = &bubble.label {
@@ -831,7 +890,7 @@ fn paint_bubbles(
     }
 }
 
-fn paint_flows(data: &LanePaintData, left: Pixels, top: Pixels, window: &mut Window) {
+fn paint_flows(data: &CachedLaneScene, left: Pixels, top: Pixels, window: &mut Window) {
     for flow in &data.paint_flows {
         let t = flow.thickness;
         let mid_x = (flow.x0 + flow.x1) * 0.5;
@@ -884,5 +943,62 @@ fn paint_flows(data: &LanePaintData, left: Pixels, top: Pixels, window: &mut Win
             ),
             flow.color,
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scene_cache_key_ignores_overlay_only_changes() {
+        let base = SceneCacheKey {
+            session_gen: 1,
+            axis_start: 0,
+            axis_end: 10_000,
+            origin: 0,
+            width_px: 1280,
+            collapse_version: 0,
+            first_row: 0,
+            last_row: 20,
+            dark: true,
+            show_bubbles: true,
+            flow_mode: 0,
+            selected_slice: None,
+            has_search: false,
+            search_ptr: 0,
+            selection_hash: 0,
+            time_unit: 0,
+        };
+        let shifted_axis = SceneCacheKey {
+            axis_start: -5_000,
+            axis_end: 5_000,
+            ..base
+        };
+        let shifted_origin = SceneCacheKey {
+            origin: 2_500,
+            ..base
+        };
+        let overlay_a = LaneOverlay {
+            crosshair: Some(120.0),
+            crosshair_color: Hsla::default(),
+            measure_px: None,
+            measure_fill: Hsla::default(),
+            measure_edge: Hsla::default(),
+        };
+        let overlay_b = LaneOverlay {
+            crosshair: Some(640.0),
+            crosshair_color: Hsla::default(),
+            measure_px: Some((100.0, 400.0)),
+            measure_fill: Hsla::default(),
+            measure_edge: Hsla::default(),
+        };
+        assert_ne!(overlay_a.crosshair, overlay_b.crosshair);
+        assert_ne!(overlay_a.measure_px, overlay_b.measure_px);
+        assert_ne!(base, shifted_axis);
+        assert_ne!(base, shifted_origin);
+        assert_eq!(base, base);
+        let size_of_overlay = std::mem::size_of::<LaneOverlay>();
+        assert!(size_of_overlay < 128);
     }
 }

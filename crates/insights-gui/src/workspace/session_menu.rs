@@ -54,7 +54,10 @@ pub(crate) fn slot_path(slot: &SessionSlot) -> String {
     slot.session_path
         .as_ref()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|| t!("ui.session_menu.built_in_synthetic_trace").to_owned())
+        .unwrap_or_else(|| match slot.session.source_format {
+            SourceFormat::Synthetic => t!("ui.session_menu.built_in_synthetic_trace").to_owned(),
+            format => format_source(format).to_owned(),
+        })
 }
 
 fn session_icon(format: SourceFormat) -> IconName {

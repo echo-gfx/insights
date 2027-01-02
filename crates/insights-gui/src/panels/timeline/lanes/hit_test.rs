@@ -93,7 +93,6 @@ impl TimelinePanel {
         width_px: u32,
     ) -> Option<(HitTarget, HoverInfo)> {
         let (track, depth) = self.resolve_row(session, row_index)?;
-        let lane = track.lanes.get(depth as usize)?;
         let ns = self.viewport.local_time_at(x_px)?;
         let ns_per_px = self.viewport.visible_duration() as f64 / width_px.max(1) as f64;
         let tol_ns = (ns_per_px * 2.0).ceil() as u64;
@@ -102,6 +101,90 @@ impl TimelinePanel {
             .get(track.name_id)
             .unwrap_or(t!("ui.common.track"))
             .to_owned();
+
+        if let Some((_, sample_lane)) = track.as_samples() {
+            if depth != 0 {
+                return None;
+            }
+            let sample_idx = sample_lane.find_sample_at(ns, tol_ns)?;
+            let bucket_start = self.viewport.timestamp_at(x_px.floor());
+            let bucket_end = self
+                .viewport
+                .timestamp_at(x_px.floor() + 1.)
+                .max(bucket_start.saturating_add(1));
+            let range = sample_lane.interval_range(bucket_start, bucket_end);
+            if range.len() > 1 {
+                let min_start = sample_lane.timestamp_ns(range.start);
+                let max_end = sample_lane.timestamp_ns(range.end - 1);
+                let mut common_name = session.stacks.frame_name(sample_lane.stack_id(range.start));
+                for idx in range.clone() {
+                    if common_name != session.stacks.frame_name(sample_lane.stack_id(idx)) {
+                        common_name = None;
+                        break;
+                    }
+                }
+                let name = common_name
+                    .and_then(|id| session.strings.get(id))
+                    .map(str::to_owned);
+                let title = match &name {
+                    Some(n) => format!("{n} (×{})", range.len()),
+                    None => tf!("ui.timeline.aggregated_x", v = range.len()),
+                };
+                let hover = HoverInfo {
+                    x_px,
+                    y_px,
+                    title,
+                    track_name,
+                    depth: 0,
+                    start_ns: min_start,
+                    dur_ns: max_end.saturating_sub(min_start).max(1),
+                    sample: true,
+                    aggregate_count: Some(range.len()),
+                    active_duration_ns: None,
+                };
+                return Some((
+                    HitTarget::Aggregate {
+                        start_ns: min_start,
+                        end_ns: max_end,
+                        marker_path: None,
+                    },
+                    hover,
+                ));
+            }
+            let ts = sample_lane.timestamp_ns(sample_idx);
+            let name = session
+                .stacks
+                .frame_name(sample_lane.stack_id(sample_idx))
+                .and_then(|id| session.strings.get(id))
+                .unwrap_or(t!("ui.common.slice"))
+                .to_owned();
+            let hover = HoverInfo {
+                x_px,
+                y_px,
+                title: name,
+                track_name,
+                depth: 0,
+                start_ns: ts,
+                dur_ns: 0,
+                sample: true,
+                aggregate_count: None,
+                active_duration_ns: None,
+            };
+            return Some((
+                HitTarget::Slice(
+                    Instance {
+                        track_id: track.id,
+                        depth: 0,
+                        slice_index: sample_idx,
+                        start_ns: ts,
+                    },
+                    ts,
+                ),
+                hover,
+            ));
+        }
+
+        let lane = track.lanes().get(depth as usize)?;
 
         let Some(slice_idx) = lane.find_slice_at(ns, tol_ns) else {
             if self.show_bubbles
@@ -135,8 +218,11 @@ impl TimelinePanel {
             }
             return None;
         };
-        let slice = lane.slices.get(slice_idx)?;
-        let slice_width_px = slice.dur_ns as f64 / ns_per_px;
+        let slice_start = lane.start_ns(slice_idx);
+        let slice_end = lane.end_ns(slice_idx);
+        let slice_dur = slice_end.saturating_sub(slice_start);
+        let slice_name_id = lane.name_id(slice_idx);
+        let slice_width_px = slice_dur as f64 / ns_per_px;
 
         // If the slice is narrower than 1.5px, summarize its pixel bucket with active busy duration.
         if slice_width_px < 1.5 {
@@ -150,15 +236,16 @@ impl TimelinePanel {
                 let mut active_ns = 0_u64;
                 let mut min_start = u64::MAX;
                 let mut max_end = 0_u64;
-                let mut common_name: Option<StringId> = Some(lane.slices[range.start].name_id);
-                for s in &lane.slices[range.clone()] {
-                    let s_end = s.end_ns();
-                    min_start = min_start.min(s.start_ns);
+                let mut common_name: Option<StringId> = Some(lane.name_id(range.start));
+                for idx in range.clone() {
+                    let s_start = lane.start_ns(idx);
+                    let s_end = lane.end_ns(idx);
+                    min_start = min_start.min(s_start);
                     max_end = max_end.max(s_end);
-                    let clipped_s = s.start_ns.max(bucket_start);
+                    let clipped_s = s_start.max(bucket_start);
                     let clipped_e = s_end.min(bucket_end);
                     active_ns = active_ns.saturating_add(clipped_e.saturating_sub(clipped_s));
-                    if common_name != Some(s.name_id) {
+                    if common_name != Some(lane.name_id(idx)) {
                         common_name = None;
                     }
                 }
@@ -168,7 +255,7 @@ impl TimelinePanel {
                     .map(str::to_owned);
                 let marker_path = name
                     .as_deref()
-                    .filter(|_| !session.is_sample_track(track))
+                    .filter(|_| !track.is_sample())
                     .filter(|_| {
                         // An aggregate spanning different parents has no single marker path.
                         let d = depth as usize;
@@ -193,9 +280,9 @@ impl TimelinePanel {
                     depth,
                     start_ns: min_start,
                     dur_ns: span_ns,
-                    sample: session.is_sample_track(track),
+                    sample: track.is_sample(),
                     aggregate_count: Some(range.len()),
-                    active_duration_ns: (!session.is_sample_track(track)).then_some(active_ns),
+                    active_duration_ns: (!track.is_sample()).then_some(active_ns),
                 };
                 return Some((
                     HitTarget::Aggregate {
@@ -210,7 +297,7 @@ impl TimelinePanel {
 
         let name = session
             .strings
-            .get(slice.name_id)
+            .get(slice_name_id)
             .unwrap_or(t!("ui.common.slice"))
             .to_owned();
         let hover = HoverInfo {
@@ -219,9 +306,9 @@ impl TimelinePanel {
             title: name,
             track_name,
             depth,
-            start_ns: slice.start_ns,
-            dur_ns: slice.dur_ns,
-            sample: session.is_sample_track(track),
+            start_ns: slice_start,
+            dur_ns: slice_dur,
+            sample: track.is_sample(),
             aggregate_count: None,
             active_duration_ns: None,
         };
@@ -231,9 +318,9 @@ impl TimelinePanel {
                     track_id: track.id,
                     depth,
                     slice_index: slice_idx,
-                    start_ns: slice.start_ns,
+                    start_ns: slice_start,
                 },
-                slice.end_ns(),
+                slice_end,
             ),
             hover,
         ))

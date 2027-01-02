@@ -14,6 +14,39 @@ pub(super) fn configure<'a>(
     linked: bool,
     cx: &mut App,
 ) {
+    configure_limits(panels, active, linked, None, cx);
+}
+
+struct LiveAxis {
+    primary_shift_ns: i128,
+    tails: Option<(i128, i128)>,
+}
+
+/// Navigation spans all recordings, but automatic following tracks only
+/// the ends of live streams that are still advancing.
+pub(super) fn sync_live<'a>(
+    panels: impl Iterator<Item = Entry<'a>> + Clone,
+    primary_shift_ns: i128,
+    mut ends: impl Iterator<Item = i128>,
+    cx: &mut App,
+) {
+    let tails = ends
+        .next()
+        .map(|first| ends.fold((first, first), |(lo, hi), t| (lo.min(t), hi.max(t))));
+    let live = LiveAxis {
+        primary_shift_ns,
+        tails,
+    };
+    configure_limits(panels, 0, true, Some(live), cx);
+}
+
+fn configure_limits<'a>(
+    panels: impl Iterator<Item = Entry<'a>> + Clone,
+    active: usize,
+    linked: bool,
+    live: Option<LiveAxis>,
+    cx: &mut App,
+) {
     let limits = if linked {
         let (mappings, bounds): (Vec<_>, Vec<_>) = panels
             .clone()
@@ -26,10 +59,21 @@ pub(super) fn configure<'a>(
     } else {
         None
     };
-    for (panel, mapping) in panels.clone() {
+    for (index, (panel, mapping)) in panels.clone().enumerate() {
         let local = limits.map(|(lo, hi)| (mapping.from_axis(lo), mapping.from_axis(hi)));
         panel.update(cx, |panel, cx| {
-            panel.viewport.set_limits(local);
+            if index == active
+                && let (Some(live), Some(bounds)) = (&live, local)
+            {
+                let tails = live
+                    .tails
+                    .map(|(lo, hi)| (mapping.from_axis(lo), mapping.from_axis(hi)));
+                panel
+                    .viewport
+                    .update_live_limits(bounds, live.primary_shift_ns, tails);
+            } else {
+                panel.viewport.set_limits(local);
+            }
             panel.clear_hover();
             cx.notify();
         });

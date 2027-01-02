@@ -78,8 +78,7 @@ impl Layout {
         let col = |names: &[&str]| column(&h, names);
         let tracy_cpu = col(&["exec_time_ns"]).is_some();
         let tracy_gpu = col(&["GPU execution time"]).is_some();
-        let unreal = col(&["TimerName"]).is_some() && col(&["StartTime"]).is_some();
-        let timing = tracy_cpu || tracy_gpu || unreal || c.name.is_some();
+        let timing = tracy_cpu || tracy_gpu || c.name.is_some();
         let mango = col(&["fps"]).is_some()
             && col(&["gpu_load", "cpu_load", "elapsed", "gpu_temp"]).is_some();
         let pm = col(&[
@@ -125,8 +124,6 @@ impl Layout {
                 "ns",
                 &["ns_since_start", "Time from start of program"][..],
             )
-        } else if unreal {
-            (SourceFormat::Unreal, "s", &["StartTime"][..])
         } else if mango {
             (SourceFormat::MangoHud, "ms", &["elapsed"][..])
         } else if pm {
@@ -211,7 +208,7 @@ impl Layout {
             );
         }
         let name = if timing {
-            required(&c.name, &["TimerName", "name"])?
+            required(&c.name, &["name"])?
         } else {
             None
         };
@@ -479,7 +476,6 @@ mod tests {
                 .iter()
                 .find(|c| c.name == "MsGPUBusy")
                 .unwrap()
-                .samples
                 .len(),
             1
         );
@@ -503,7 +499,7 @@ mod tests {
         let s = csv(b"FrameTimeMs,GPUClock\n10,1.5\n".as_slice(), &columns).unwrap();
         let clock = s.counters.iter().find(|c| c.name == "GPUClock").unwrap();
         assert_eq!(clock.unit.as_deref(), Some("GHz"));
-        assert_eq!(clock.samples[0].value, 1.5);
+        assert_eq!(clock.values()[0], 1.5);
     }
 
     #[test]
@@ -525,10 +521,17 @@ mod tests {
         assert!(csv(b"frametime\n-1".as_slice(), &Columns::default()).is_err());
     }
     #[test]
-    fn imports_unreal_and_tracy() {
+    fn imports_mapped_timing_events_and_tracy() {
         let s = csv(
-            b"ThreadName,TimerName,StartTime,Duration\nGPU1,Draw,3,0.001\n".as_slice(),
-            &Columns::default(),
+            b"queue,pass,begin,length\nGPU1,Draw,3,0.001\n".as_slice(),
+            &Columns {
+                track: Some("queue".into()),
+                name: Some("pass".into()),
+                timestamp: Some("begin".into()),
+                duration: Some("length".into()),
+                unit: Some("s".into()),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert_eq!(s.tracks[0].domain(), TrackDomain::Gpu);
@@ -565,8 +568,8 @@ mod tests {
             .iter()
             .find(|c| c.name == "gpu_load")
             .expect("sparse column from later row preserved");
-        assert_eq!(gpu_load.samples.len(), 1);
-        assert!((gpu_load.samples[0].value - 85.0).abs() < 1e-6);
+        assert_eq!(gpu_load.len(), 1);
+        assert!((gpu_load.values()[0] - 85.0).abs() < 1e-6);
         // clock_origin_ns must include the 2000ms (2_000_000_000 ns) first-frame shift.
         assert_eq!(s.metadata.clock_origin_ns, Some(2_000_001_000));
     }

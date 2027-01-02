@@ -26,7 +26,6 @@ The [external tools settings](guide.md#language-preferences-and-external-tool-pa
 | Nsight Systems | — | — | NVIDIA downloads or a supported distribution package for the viewer and `nsys` |
 | Nsight Graphics | — | — | NVIDIA downloads and optional `ngfx-trace` path |
 | PIX | — | — | Windows winget or Microsoft downloads for PIX and `pixtool` |
-| Unreal Insights | — | — | Unreal Engine installation or manual executable path |
 | JDK Flight Recorder CLI | — | — | Use the `jfr` executable from the JDK to import binary recordings. |
 | JDK Mission Control | — | — | Choose the separate `jmc` executable to open the original recording. |
 
@@ -42,7 +41,6 @@ Bind a linked capture to a frame or pass in the Inspector, then select that item
 | `.nsys-rep` | Nsight Systems | `INSIGHTS_NSYS_UI` |
 | `.ngfx-capture`, `.ngfx-gputrace`, `.ngfx-bincap` | Nsight Graphics | `INSIGHTS_NGFX` |
 | `.wpix`, `.pix3` | PIX (Windows only) | `INSIGHTS_PIX` |
-| `.utrace` | Unreal Insights | `INSIGHTS_UNREAL` |
 | `.jfr` | JDK Mission Control | `INSIGHTS_JMC` |
 
 Run `insights doctor` to inspect detection results. Override paths in **Settings → External tools** or via the environment variables above (environment variables take precedence). Detection only confirms that an executable exists at that path.
@@ -64,13 +62,14 @@ Run `insights doctor` to inspect detection results. Override paths in **Settings
 | **[Nsight Systems](https://docs.nvidia.com/nsight-systems/AnalysisGuide/)** | Read-only SQLite reader for NVTX, Vulkan, and D3D12 API/GPU workloads, transparent `.nsys-rep` conversion via `nsys export --type=sqlite` + cache, plus viewer bridge | Falls back to viewer-only when `nsys` is not installed. Cannot reconstruct full scheduling if tables or correlation keys are absent. |
 | **[PIX on Windows](https://devblogs.microsoft.com/pix/querying-the-pix-timing-capture-file-format/)** | Read-only Timing Capture SQLite reader, subprocess-isolated `PixStorage.dll` (`INSIGHTS_PIX_STORAGE`) with cache, transparent GPU Capture conversion via `pixtool` + cache, and PIX viewer bridge | Targets D3D12 on Windows. Native vendor DLLs run inside a child subprocess for crash isolation; GPU Captures fall back to viewer-only when `pixtool` is unavailable. |
 | **AMD RGP** | Vendored `libamdrdf` reader for validated PAL RDF chunks (`AsicInfo`, `ApiInfo`, `ClockCalibration`, `QueueInfo`, `QueueEvent`, `StringTable`, `UserMarkerHist`) and selected legacy RADV captures, plus RGP viewer bridge | Command-buffer-granularity timings enriched with PAL user debug markers when present. Events lacking exact timestamps remain hints; shader-level SQTT inspection stays in RGP. |
-| **Unreal Insights** | Imports Timing Events CSV (`TimerName`, `StartTime`, `Duration`, `ThreadName`); transparent `.utrace` export via headless `UnrealInsights` + cache | Falls back to viewer-only when `UnrealInsights` (`INSIGHTS_UNREAL`) is not installed. |
 | **[JDK Flight Recorder](#jdk-flight-recorder)** | Imports `.jfr` using the JDK `jfr` exporter and a local JSON cache. Reads `.jfr.json` and `.jfr.json.gz` directly. | Preserves Unix-realtime origin. Uses separate tracks for point samples. Frame boundaries come from a companion timeline. |
 | **Nsight Graphics** | Recognizes `.ngfx-bincap`, `.ngfx-gputrace`, and `.ngfx-capture`, launches the viewer, and copies debug context; optional subprocess-isolated `.ngfx-gputrace` timeline decoding via `ngfx-trace` (`INSIGHTS_NGFX_TRACE`) + cache | Falls back cleanly to viewer-only when `ngfx-trace` is not installed; automated GUI event selection is not verified on NVIDIA hardware. |
 
 ## JDK Flight Recorder
 
 For a binary `.jfr`, Echo runs the JDK's `jfr print --json --stack-depth 8 --events …` command. Echo looks for `jfr` on `PATH`, then in `JAVA_HOME/bin` when `JAVA_HOME` is absolute. To choose a specific JDK, set `INSIGHTS_JFR` to the executable or select it in **Settings → External tools**. Run `insights doctor` to check which executable Echo found.
+
+Live capture uses a JDK 17+ `java` launcher to attach to a local JVM and stream selected JFR events. Set `INSIGHTS_JAVA` to choose the launcher. Use `insights gui --tracy HOST:PORT --jfr-pid PID` to show both live sources in the workbench.
 
 Echo streams the export to disk and parses one event at a time. Successfully decoded exports are cached under `jfr` in the decode cache, configurable with `INSIGHTS_JFR_CACHE_DIR`. Allow space for the expanded JSON. See [CLI storage options](cli.md#replay-exporters-and-storage) for timeouts and cache paths.
 
@@ -108,7 +107,7 @@ The local origin is the earliest retained timestamp. The import preserves that o
 ## Deferred scope and trade-offs
 
 - **Rebuilding a full graphics debugger:** Pixel history, shader stepping, pipeline/descriptor inspection, wave occupancy, and ISA analysis stay in native debuggers. Cross-vendor low-level counters are rarely equivalent one-to-one.
-- **Reverse-engineering every proprietary container:** Raw ETL, `.nsys-rep`, `.utrace`, PIX GPU Captures, and full SQTT are high-maintenance formats. Echo prefers official timing exports and leaves unavailable fields explicitly empty.
+- **Reverse-engineering every proprietary container:** Raw ETL, `.nsys-rep`, PIX GPU Captures, and full SQTT are high-maintenance formats. Echo prefers official timing exports and leaves unavailable fields explicitly empty.
 - **Redundant frame loggers and overlays:** Compatible frame tables from FRAPS, OCAT, FrameView, and CapFrameX work via CSV column mapping; dedicated MSI Afterburner / RTSS integration is deferred unless it adds evidence existing sources cannot explain.
 - **Additional CPU/compute profilers:** Dedicated parsers for Intel GPA, VTune, Superluminal, Optick, Nsight Compute, and ROCm Profiler are lower priority than graphics frame regressions.
 - **Specialized diagnostic workflows:** RMV memory allocation traces, GPUView / WPA system scheduling, GFXReconstruct API replay, and Aftermath / RGD crash dumps can be attached to manifests as generic files, without custom parsing or automated navigation.

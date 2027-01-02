@@ -10,9 +10,17 @@ struct Lane {
     label: Option<String>,
 }
 
+struct SampleLaneBuf {
+    kind: SampleKind,
+    samples: Vec<RawSample>,
+    annotations: Vec<(usize, RawAnnotation)>,
+    label: Option<String>,
+}
+
 pub(crate) struct Events {
     pub session: TraceSession,
     lanes: BTreeMap<(TrackDomain, String), Lane>,
+    sample_lanes: BTreeMap<(TrackDomain, SampleKind, String), SampleLaneBuf>,
     first: u64,
     counters: HashMap<(String, Option<String>), usize>,
     points: Vec<(String, u64, String, u8)>,
@@ -37,6 +45,7 @@ impl Events {
                 ..TraceSession::empty()
             },
             lanes: BTreeMap::new(),
+            sample_lanes: BTreeMap::new(),
             first: u64::MAX,
             points: vec![],
             counters: HashMap::new(),
@@ -97,10 +106,7 @@ impl Events {
                 ));
                 self.session.counters.len() - 1
             });
-        self.session.counters[i].samples.push(CounterSample {
-            timestamp_ns,
-            value,
-        });
+        self.session.counters[i].push_raw(timestamp_ns, value);
     }
 
     pub fn checkpoint(&mut self, ts: u64, name: String) {
@@ -135,6 +141,40 @@ impl Events {
         ensure!(point.start < u64::MAX, "point timestamp overflow");
         self.record(point.start, point.start + 1);
         self.push_slice(point);
+        Ok(())
+    }
+
+    /// Record a first-class sampled point observation backed by `session.stacks`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample(
+        &mut self,
+        domain: TrackDomain,
+        kind: SampleKind,
+        track: &str,
+        timestamp_ns: u64,
+        stack_id: StackId,
+        weight: u64,
+        annotations: Vec<RawAnnotation>,
+    ) -> Result<()> {
+        ensure!(timestamp_ns < u64::MAX, "sample timestamp overflow");
+        self.record(timestamp_ns, timestamp_ns + 1);
+        let buf = self
+            .sample_lanes
+            .entry((domain, kind, track.to_owned()))
+            .or_insert_with(|| SampleLaneBuf {
+                kind,
+                samples: Vec::new(),
+                annotations: Vec::new(),
+                label: None,
+            });
+        let i = buf.samples.len();
+        buf.samples.push(RawSample {
+            timestamp_ns,
+            stack_id,
+            weight,
+        });
+        buf.annotations
+            .extend(annotations.into_iter().map(|ann| (i, ann)));
         Ok(())
     }
 
@@ -184,9 +224,7 @@ impl Events {
             "duplicate frame number"
         );
         for c in &mut s.counters {
-            for p in &mut c.samples {
-                p.timestamp_ns -= self.first;
-            }
+            c.shift_timestamps_sub(self.first);
             c.normalize();
         }
         for p in &mut s.checkpoints {
@@ -235,6 +273,39 @@ impl Events {
             );
             s.tracks.push(track);
         }
+        for ((domain, _kind, id), mut buf) in self.sample_lanes {
+            if buf.samples.is_empty() {
+                continue;
+            }
+            for sample in &mut buf.samples {
+                sample.timestamp_ns -= self.first;
+            }
+            let label = buf.label.unwrap_or_else(|| id.clone());
+            let index = s.tracks.len() as TrackId;
+            let kind = match domain {
+                TrackDomain::Cpu => TrackKind::Thread {
+                    tid: id
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("")
+                        .parse()
+                        .unwrap_or(index as u64),
+                },
+                TrackDomain::Gpu => TrackKind::GpuQueue {
+                    queue_name: label.clone(),
+                },
+                TrackDomain::Other => TrackKind::Generic,
+            };
+            let lane = SampleLane::from_raw(buf.samples, buf.annotations);
+            s.tracks.push(Track::from_samples(
+                index,
+                s.strings.intern(label),
+                kind,
+                None,
+                buf.kind,
+                lane,
+            ));
+        }
         // A sampled method named Present or Frame is not a frame boundary.
         if s.frames.is_empty() && s.source_format != SourceFormat::Jfr {
             crate::perfetto::detect_frames(s);
@@ -244,7 +315,7 @@ impl Events {
         // Only explicit source correlations can link CPU submissions to GPU work.
         let mut submits = HashMap::new();
         for t in s.tracks.iter().filter(|t| t.domain() == TrackDomain::Cpu) {
-            for c in &t.correlations {
+            for c in t.correlations() {
                 if let Some(slice) = t.slice(c.depth, c.slice_index as usize) {
                     submits
                         .entry(c.key)
@@ -254,7 +325,7 @@ impl Events {
             }
         }
         for t in s.tracks.iter().filter(|t| t.domain() == TrackDomain::Gpu) {
-            for c in &t.correlations {
+            for c in t.correlations() {
                 if let Some(Some((src, a, ts))) = submits.get(&c.key)
                     && let Some(slice) = t.slice(c.depth, c.slice_index as usize)
                 {
@@ -288,7 +359,7 @@ impl Events {
             let Some(point) = tracks.iter().find_map(|&n| {
                 let track = &s.tracks[n as usize];
                 track
-                    .lanes
+                    .lanes()
                     .iter()
                     .enumerate()
                     .rev()

@@ -434,7 +434,7 @@ fn changing_pages_dismisses_the_previous_inspector_sheet(cx: &mut TestAppContext
             ws.update(cx, |ws, cx| match page {
                 AppPage::Workspace => ws.add_sources(vec![related("runtime.jfr.json", None)], cx),
                 AppPage::Compare => ws.load_path(fixture("head.json"), true, cx),
-                AppPage::Settings => ws.navigate(page, window, cx),
+                AppPage::Home | AppPage::Settings => ws.navigate(page, window, cx),
             })
         });
         cx.run_until_parked();

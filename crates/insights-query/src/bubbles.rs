@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
-use insights_model::{Slice, StringId, TraceSession, TrackDomain, TrackId};
+use insights_model::{StringId, TraceSession, TrackDomain, TrackId};
 use serde::Serialize;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -118,12 +118,13 @@ pub(crate) fn gpu_coverage(
     // Each depth is sorted and non-overlapping. Merge the next endpoint
     // from each lane, counting a queue once even when several depths are busy.
     let (lo, hi) = time_range.unwrap_or((0, u64::MAX));
-    let next_work = |slices: &[Slice], from: usize| {
-        (from..slices.len()).find(|&i| {
-            let slice = &slices[i];
-            slice.end_ns().min(hi) > slice.start_ns.max(lo)
-                && !is_frame_container_name(session.strings.get(slice.name_id).unwrap_or_default())
-                && session.strings.get(slice.category_id) != Some("insights.frame")
+    let next_work = |lane: &insights_model::DepthLane, from: usize, end: usize| {
+        (from..end).find(|&i| {
+            lane.end_ns(i).min(hi) > lane.start_ns(i).max(lo)
+                && !is_frame_container_name(
+                    session.strings.get(lane.name_id(i)).unwrap_or_default(),
+                )
+                && session.strings.get(lane.category_id(i)) != Some("insights.frame")
         })
     };
     struct Queue<'a> {
@@ -150,14 +151,14 @@ pub(crate) fn gpu_coverage(
             busy_lanes: 0,
             previous: None,
         });
-        for (depth, lane) in track.lanes.iter().enumerate() {
-            let slices = match time_range {
-                Some((t0, t1)) => &lane.slices[lane.interval_range(t0, t1)],
-                None => &lane.slices[..],
+        for (depth, lane) in track.lanes().iter().enumerate() {
+            let range = match time_range {
+                Some((t0, t1)) => lane.interval_range(t0, t1),
+                None => 0..lane.len(),
             };
-            if let Some(i) = next_work(slices, 0) {
-                endpoints.push(Reverse((slices[i].start_ns.max(lo), lanes.len(), i, false)));
-                lanes.push((queue, depth as u16, slices));
+            if let Some(i) = next_work(lane, range.start, range.end) {
+                endpoints.push(Reverse((lane.start_ns(i).max(lo), lanes.len(), i, false)));
+                lanes.push((queue, depth as u16, lane, range.end));
             }
         }
     }
@@ -167,7 +168,7 @@ pub(crate) fn gpu_coverage(
     let mut active_class = [0usize; 3];
     let mut observed = [false; 3];
     let mut pair_overlap = [0u64; 3];
-    while let Some(Reverse((ts, lane, i, end))) = endpoints.pop() {
+    while let Some(Reverse((ts, lane_idx, i, end))) = endpoints.pop() {
         let dt = ts.saturating_sub(last);
         if dt > 0 && active >= 2 {
             for (j, (a, b, _)) in QUEUE_PAIRS.iter().copied().enumerate() {
@@ -185,20 +186,20 @@ pub(crate) fn gpu_coverage(
             overlap_ns += dt;
         }
         last = ts;
-        let (queue, depth, slices) = lanes[lane];
+        let (queue, depth, lane, range_end) = lanes[lane_idx];
         let queue = &mut queues[queue];
-        let slice = &slices[i];
+        let name_id = lane.name_id(i);
         if end {
             queue.busy_lanes -= 1;
             if queue.busy_lanes == 0 {
                 active -= 1;
-                queue.previous = Some((ts, slice.name_id));
+                queue.previous = Some((ts, name_id));
                 if let Some(class) = queue.class {
                     active_class[class] -= 1;
                 }
             }
-            if let Some(j) = next_work(slices, i + 1) {
-                endpoints.push(Reverse((slices[j].start_ns.max(lo), lane, j, false)));
+            if let Some(j) = next_work(lane, i + 1, range_end) {
+                endpoints.push(Reverse((lane.start_ns(j).max(lo), lane_idx, j, false)));
             }
         } else {
             if queue.busy_lanes == 0 {
@@ -222,7 +223,7 @@ pub(crate) fn gpu_coverage(
                                 .to_owned(),
                             next_slice_name: session
                                 .strings
-                                .get(slice.name_id)
+                                .get(name_id)
                                 .unwrap_or("Unknown")
                                 .to_owned(),
                         });
@@ -235,7 +236,7 @@ pub(crate) fn gpu_coverage(
                 }
             }
             queue.busy_lanes += 1;
-            endpoints.push(Reverse((slice.end_ns().min(hi), lane, i, true)));
+            endpoints.push(Reverse((lane.end_ns(i).min(hi), lane_idx, i, true)));
         }
     }
     bubbles.sort_unstable_by_key(|b| (b.start_ns, b.track_id));

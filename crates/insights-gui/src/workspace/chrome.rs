@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use insights_i18n::{t, tf, tr};
 
-use crate::actions::{GoCompare, GoSettings, GoWorkspace, WORKSPACE_CONTEXT};
+use crate::actions::{GoCompare, GoHome, GoSettings, GoWorkspace, WORKSPACE_CONTEXT};
 use crate::session::{format_count, format_duration, format_source};
 use crate::style;
 use crate::views::SettingsSection;
@@ -127,7 +127,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let selection = [AppPage::Workspace, AppPage::Compare, AppPage::Settings].map(|page| {
+        let selection = [
+            AppPage::Home,
+            AppPage::Workspace,
+            AppPage::Compare,
+            AppPage::Settings,
+        ]
+        .map(|page| {
             style::control_progress(
                 (page as usize, "rail-selection"),
                 self.page == page,
@@ -265,6 +271,13 @@ impl Workspace {
                     .w(px(1.))
                     .bg(theme.sidebar_border),
             )
+            .child(item(
+                "rail-home",
+                AppPage::Home,
+                IconName::House,
+                t!("ui.live.home"),
+                &GoHome,
+            ))
             .child(item(
                 "rail-timeline",
                 AppPage::Workspace,
@@ -420,21 +433,20 @@ impl Workspace {
                     .child(directory)
             });
         let content = div()
-            .w(px(548.))
+            .id("welcome-content")
+            .overflow_y_scrollbar()
+            .w(px(620.))
             .max_h_full()
             .flex()
             .flex_col()
             .gap_2()
             .child(drop_area)
+            .when(self.page == AppPage::Home, |el| {
+                el.child(self.discovery_panel(cx))
+            })
             .when(!self.prefs.recent_files.is_empty(), |el| {
                 el.child(style::panel_label(theme, t!("ui.common.recent_files")))
-                    .child(
-                        div()
-                            .id("recent-list")
-                            .min_h_0()
-                            .overflow_y_scrollbar()
-                            .children(recent),
-                    )
+                    .child(div().id("recent-list").flex_shrink_0().children(recent))
             });
         div()
             .id("welcome")
@@ -464,7 +476,7 @@ impl Workspace {
         let selection_path = match self.page {
             AppPage::Workspace => self.selection.as_ref(),
             AppPage::Compare => self.pair.selected.as_ref(),
-            AppPage::Settings => None,
+            AppPage::Home | AppPage::Settings => None,
         }
         .map(|key| format!("{} · {}", tr(key.domain.label()), key.path.join(" / ")));
         let active_load = self
@@ -494,6 +506,10 @@ impl Workspace {
                 checks.done,
                 checks.total
             )
+        } else if self.page == AppPage::Workspace
+            && let Some(live) = &self.live
+        {
+            live.status_text(self.status_message.as_deref())
         } else if let Some(msg) = &self.status_message {
             msg.clone()
         } else if let Some(warning) = match self.page {
@@ -501,7 +517,7 @@ impl Workspace {
             AppPage::Compare => slot
                 .viewer_warning()
                 .or_else(|| self.comparison.as_ref()?.viewer_warning()),
-            AppPage::Settings => None,
+            AppPage::Home | AppPage::Settings => None,
         } {
             warning.to_owned()
         } else if compare {
@@ -522,7 +538,8 @@ impl Workspace {
             } else {
                 t!("ui.workspace.full_captures_marker_start").into()
             }
-        } else if self.page == AppPage::Settings || !self.has_loaded_session {
+        } else if matches!(self.page, AppPage::Home | AppPage::Settings) || !self.has_loaded_session
+        {
             t!("ui.workspace.ready").into()
         } else {
             format!(
@@ -626,6 +643,14 @@ impl Workspace {
                             .test_support()
                             .role(Role::Status)
                             .aria_label(context_text.clone())
+                            .tooltip({
+                                let details = context_text.clone();
+                                move |window, cx| {
+                                    style::tooltip(details.clone(), cx.theme())
+                                        .max_w(px(540.))
+                                        .build(window, cx)
+                                }
+                            })
                             .min_w_0()
                             .text_ellipsis()
                             .overflow_hidden()
@@ -682,7 +707,8 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .when(
-                        self.page != AppPage::Settings && self.has_loaded_session,
+                        matches!(self.page, AppPage::Compare | AppPage::Workspace)
+                            && self.has_loaded_session,
                         |row| {
                             row.child(
                                 div()
@@ -703,12 +729,8 @@ impl Workspace {
                                             )
                                         )
                                     } else if let Some((events, samples)) = slot.jfr_counts() {
-                                        let counters: usize = slot
-                                            .session
-                                            .counters
-                                            .iter()
-                                            .map(|c| c.samples.len())
-                                            .sum();
+                                        let counters: usize =
+                                            slot.session.counters.iter().map(|c| c.len()).sum();
                                         tf!(
                                             "ui.sources.totals",
                                             spans = format_count(events as u64),

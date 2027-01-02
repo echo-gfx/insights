@@ -116,21 +116,45 @@ impl DebugContext {
         };
         if let Some((id, depth, i)) = hit
             && let Some(t) = s.tracks.iter().find(|t| t.id == id)
-            && let Some(v) = t.slice(depth, i)
         {
-            location.frame_id = attribute(s, t, depth, i, "frame_id")
-                .or_else(|| frame_at(s, v.start_ns).map(|f| f.frame_number));
-            location.pass_id = attribute(s, t, depth, i, "pass_id");
-            location.domain = Some(t.domain());
-            location.queue = s.strings.get(t.name_id).map(str::to_owned);
-            let sample = s.is_sample_track(t);
-            location.marker_path = s.marker_path(t, depth as usize, i);
-            return Self {
-                location,
-                interval: Some((v.start_ns, v.end_ns())),
-                slice: hit,
-                sample,
-            };
+            if let Some((_kind, sample_lane)) = t.as_samples()
+                && depth == 0
+                && i < sample_lane.len()
+            {
+                let start_ns = sample_lane.timestamp_ns(i);
+                location.frame_id = attribute(s, t, depth, i, "frame_id")
+                    .or_else(|| frame_at(s, start_ns).map(|f| f.frame_number));
+                location.pass_id = attribute(s, t, depth, i, "pass_id");
+                location.domain = Some(t.domain());
+                location.queue = s.strings.get(t.name_id).map(str::to_owned);
+                let mut frame_ids = Vec::new();
+                s.stacks
+                    .root_to_leaf(sample_lane.stack_id(i), &mut frame_ids);
+                location.marker_path = frame_ids
+                    .into_iter()
+                    .filter_map(|sid| s.strings.get(sid).map(str::to_owned))
+                    .collect();
+                return Self {
+                    location,
+                    interval: Some((start_ns, start_ns)),
+                    slice: hit,
+                    sample: true,
+                };
+            }
+            if let Some(v) = t.slice(depth, i) {
+                location.frame_id = attribute(s, t, depth, i, "frame_id")
+                    .or_else(|| frame_at(s, v.start_ns).map(|f| f.frame_number));
+                location.pass_id = attribute(s, t, depth, i, "pass_id");
+                location.domain = Some(t.domain());
+                location.queue = s.strings.get(t.name_id).map(str::to_owned);
+                location.marker_path = s.marker_path(t, depth as usize, i);
+                return Self {
+                    location,
+                    interval: Some((v.start_ns, v.end_ns())),
+                    slice: hit,
+                    sample: false,
+                };
+            }
         }
         if let Some((start, end)) = range
             && let Some(f) = frame_at(s, start)
@@ -201,7 +225,7 @@ impl DebugContext {
             let mut occurrence = 0;
             let mut found = false;
             visit_markers(s, &b, b.domain, time, |track, depth, index, _| {
-                let start = track.lanes[depth].slices[index].start_ns;
+                let start = track.lanes()[depth].start_ns(index);
                 if (track.id, depth, index) == (id, d as usize, i) {
                     found = true;
                 } else if (start, track.id, depth, index) < (time, id, d as usize, i)
@@ -283,22 +307,22 @@ fn visit_markers(
         {
             continue;
         }
-        for (depth, lane) in t.lanes.iter().enumerate() {
+        for (depth, lane) in t.lanes().iter().enumerate() {
             let range = if let Some(f) = bounds
-                && t.annotations.is_empty()
+                && t.annotations().is_empty()
             {
                 lane.interval_range(f.start_ns, f.end_ns)
             } else {
-                0..lane.slices.len()
+                0..lane.len()
             };
             for i in range {
-                let slice = &lane.slices[i];
-                if slice.start_ns > until {
+                let start_ns = lane.start_ns(i);
+                if start_ns > until {
                     break;
                 }
                 if b.marker_path
                     .last()
-                    .is_some_and(|name| s.strings.get(slice.name_id) != Some(name.as_str()))
+                    .is_some_and(|name| s.strings.get(lane.name_id(i)) != Some(name.as_str()))
                 {
                     continue;
                 }
@@ -306,8 +330,8 @@ fn visit_markers(
                 if same && b.pass_id.is_some_and(|id| attr("pass_id") != Some(id)) {
                     continue;
                 }
-                let frame_id = attr("frame_id")
-                    .or_else(|| frame_at(s, slice.start_ns).map(|f| f.frame_number));
+                let frame_id =
+                    attr("frame_id").or_else(|| frame_at(s, start_ns).map(|f| f.frame_number));
                 if b.frame_id.is_some() && b.frame_id != frame_id {
                     continue;
                 }
@@ -398,13 +422,15 @@ fn resolve_in(s: &TraceSession, b: &Binding, domain: Option<TrackDomain>) -> Res
         }
     } else {
         visit_markers(s, b, domain, u64::MAX, |t, depth, i, frame_id| {
-            let slice = &t.lanes[depth].slices[i];
-            if !in_clock(slice.start_ns, slice.end_ns()) || !in_phase(slice.start_ns) {
+            let lane = &t.lanes()[depth];
+            let start_ns = lane.start_ns(i);
+            let end_ns = lane.end_ns(i);
+            if !in_clock(start_ns, end_ns) || !in_phase(start_ns) {
                 return;
             }
             let candidate = || Candidate {
                 frame_id,
-                start_ns: slice.start_ns,
+                start_ns,
                 track_id: Some(t.id),
                 depth: Some(depth as u16),
                 index: Some(i),
@@ -496,7 +522,10 @@ mod tests {
             .as_slice(),
         )
         .unwrap();
-        s.tracks[0].lanes[0].slices[0].dur_ns = 0;
+        let start = s.tracks[0].lanes()[0].start_ns(0);
+        if let Some(timed) = s.tracks[0].as_timed_mut() {
+            timed.lanes[0].set_end_ns(0, start);
+        }
         let ctx = DebugContext::new(&s, Some((s.tracks[0].id, 0, 0)), None);
         assert_eq!(ctx.interval, Some((0, 0)));
         assert!(!ctx.describe(&s).contains("Sample"));
@@ -522,7 +551,7 @@ mod tests {
         let t = session
             .tracks
             .iter()
-            .find(|t| t.lanes[0].slices.len() == 25)
+            .find(|t| t.lanes()[0].len() == 25)
             .unwrap();
         let ctx = DebugContext::new(&session, Some((t.id, 0, 23)), None);
         assert_eq!(ctx.location.frame_id, Some(70));

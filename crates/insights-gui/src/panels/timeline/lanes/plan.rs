@@ -1,13 +1,12 @@
 use gpui_kit::{point, px};
 use insights_i18n::t;
 use insights_model::{TraceSession, Track, TrackDomain, TrackId, TrackKind};
-use insights_query::query_lane_lod;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::workspace::SelectedSlice;
 
 use super::super::TimelinePanel;
-use super::{LaneRow, LaneRowKind, LaneWindowQuery, OVERSCAN_ROWS, ROW_PITCH, RowPlan};
+use super::{LaneRow, LaneRowKind, LaneWindowQuery, OVERSCAN_ROWS, ROW_PITCH, RowLayout, RowPlan};
 
 impl TimelinePanel {
     pub(crate) fn reveal(&mut self, session: &TraceSession, slice: &SelectedSlice) {
@@ -33,7 +32,14 @@ impl TimelinePanel {
             let top = (idx as f32 * ROW_PITCH - (height * 0.4).max(ROW_PITCH)).max(0.);
             self.track_scroll.set_offset(point(px(0.), px(-top)));
         }
-        self.row_plan = Some((self.collapse_version, rows));
+        self.row_plan = Some((
+            crate::panels::timeline::RowPlanKey {
+                session_ptr: session as *const TraceSession as usize,
+                session_gen: self.session_gen,
+                collapse_version: self.collapse_version,
+            },
+            RowLayout::from_rows(rows),
+        ));
     }
 
     /// Builds the ordered list of visible rows (pinned tracks first, then process groups and
@@ -57,10 +63,11 @@ impl TimelinePanel {
             .collect();
 
         let visible_depths_of = |track: &Track| -> usize {
+            let total = track.depth_count();
             if self.collapsed_tracks.contains(&track.id) {
-                track.lanes.len().min(1)
+                total.min(1)
             } else {
-                track.lanes.len()
+                total
             }
         };
 
@@ -95,7 +102,7 @@ impl TimelinePanel {
                 .iter()
                 .enumerate()
                 .find(|(_, t)| t.id == pinned_id)
-                && !track.lanes.is_empty()
+                && track.depth_count() > 0
             {
                 emit_track_lanes(&mut plan, track_index, track, false, true);
                 emitted_tracks.insert(track.id);
@@ -123,7 +130,7 @@ impl TimelinePanel {
                         t.parent_id == Some(proc_id)
                             && !self.hidden_tracks.contains(&t.id)
                             && !emitted_tracks.contains(&t.id)
-                            && !t.lanes.is_empty()
+                            && t.depth_count() > 0
                     })
                     .collect();
                 if children.is_empty() {
@@ -157,7 +164,7 @@ impl TimelinePanel {
                     &mut emitted_tracks,
                     &mut emitted_groups,
                 );
-                if !track.lanes.is_empty() && emitted_tracks.insert(track.id) {
+                if track.depth_count() > 0 && emitted_tracks.insert(track.id) {
                     emit_track_lanes(&mut plan, track_index, track, false, false);
                 }
                 continue;
@@ -173,7 +180,7 @@ impl TimelinePanel {
                 );
                 continue;
             }
-            if !track.lanes.is_empty() {
+            if track.depth_count() > 0 {
                 emit_track_lanes(&mut plan, track_index, track, false, false);
                 emitted_tracks.insert(track.id);
             }
@@ -209,6 +216,7 @@ impl TimelinePanel {
     ) -> Vec<LaneRow> {
         let LaneWindowQuery {
             session,
+            session_gen,
             row_plan,
             start,
             end,
@@ -216,6 +224,7 @@ impl TimelinePanel {
             first_row,
             last_row,
         } = query;
+        let mut tile_cache = self.tile_cache.borrow_mut();
         let mut rows = Vec::with_capacity(last_row.saturating_sub(first_row));
         for (offset, entry) in row_plan[first_row..last_row.min(row_plan.len())]
             .iter()
@@ -262,12 +271,33 @@ impl TimelinePanel {
                         .unwrap_or(t!("ui.common.track"))
                         .to_owned();
                     let is_gpu = track.domain() == TrackDomain::Gpu;
-                    let track_depth_count = track.lanes.len();
+                    let track_depth_count = track.depth_count();
                     let has_children = track_depth_count > 1;
                     let collapsed = self.collapsed_tracks.contains(&track_id);
                     let mut primitives = Vec::new();
-                    if let Some(lane) = track.lanes.get(depth as usize) {
-                        query_lane_lod(lane, depth, start, end, width_px, &mut primitives);
+                    if let Some((_, sample_lane)) = track.as_samples() {
+                        if depth == 0 {
+                            tile_cache.query_sample_lane(
+                                session_gen,
+                                track,
+                                sample_lane,
+                                start,
+                                end,
+                                width_px,
+                                &mut primitives,
+                            );
+                        }
+                    } else if let Some(lane) = track.lanes().get(depth as usize) {
+                        tile_cache.query_lane(
+                            session_gen,
+                            track,
+                            lane,
+                            depth,
+                            start,
+                            end,
+                            width_px,
+                            &mut primitives,
+                        );
                     }
                     rows.push(LaneRow {
                         row_index,
@@ -297,11 +327,14 @@ impl TimelinePanel {
         session: &'a TraceSession,
         row_index: usize,
     ) -> Option<(&'a Track, u16)> {
-        let plan = &self.row_plan.as_ref()?.1;
-        match *plan.get(row_index)? {
+        let (key, layout) = self.row_plan.as_ref()?;
+        if key.session_ptr != (session as *const TraceSession as usize) {
+            return None;
+        }
+        match *layout.rows.get(row_index)? {
             RowPlan::Lane {
                 track_index, depth, ..
-            } => Some((&session.tracks[track_index], depth)),
+            } => Some((session.tracks.get(track_index)?, depth)),
             RowPlan::ProcessGroup { .. } => None,
         }
     }

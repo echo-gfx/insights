@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use insights_model::{
-    AnnotationValue, CaptureMetadata, CounterSample, CounterTrack, DepthLane, DeviceInfo,
-    FrameRecord, RawAnnotation, Slice, SliceAnnotation, SliceCorrelation, SourceFormat,
-    StringInterner, TraceSession, Track, TrackKind,
+    AnnotationValue, CallStackTable, CaptureMetadata, CounterSample, CounterTrack, DepthLane,
+    DeviceInfo, FrameRecord, RawAnnotation, SliceAnnotation, SliceCorrelation, SourceFormat,
+    StringPool, TimedTrack, TraceSession, Track, TrackKind, TrackPayload,
 };
 
 use crate::header::RdcMetadata;
@@ -16,7 +16,7 @@ pub const NO_TIMING_WARNING: &str = "RenderDoc replay succeeded without GPU timi
 
 /// Convert a [`ReplayCapture`] into an honest [`TraceSession`].
 pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> TraceSession {
-    let mut strings = StringInterner::default();
+    let mut strings = StringPool::default();
     let mut lanes: Vec<DepthLane> = Vec::new();
     let mut correlations: Vec<SliceCorrelation> = Vec::with_capacity(capture.actions.len());
     let mut annotations: Vec<SliceAnnotation> = Vec::with_capacity(capture.actions.len() * 3);
@@ -84,7 +84,7 @@ pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> Trace
                         lanes.resize_with(depth_usize + 1, DepthLane::default);
                     }
                     let lane = &mut lanes[depth_usize];
-                    let slice_slot = lane.slices.len();
+                    let slice_slot = lane.len();
                     // Untimed siblings share the same timestamp, so containment is ambiguous.
                     if let Some(parent) = parent {
                         lane.parent_indices.push(parent);
@@ -100,12 +100,7 @@ pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> Trace
 
                     // Push directly onto the exact tree depth lane so 0 ns siblings never spill
                     // under a following positive-duration sibling.
-                    lane.slices.push(Slice {
-                        start_ns,
-                        dur_ns: 0,
-                        name_id,
-                        category_id,
-                    });
+                    lane.push_raw(start_ns, start_ns, name_id, category_id);
                     if let Ok(slice_index) = u32::try_from(slice_slot) {
                         correlations.push(SliceCorrelation {
                             depth,
@@ -154,8 +149,9 @@ pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> Trace
                     };
                     let children_span = cursor_ns.saturating_sub(start_ns);
                     let dur_ns = children_span.max(own_gpu_ns);
-                    lanes[depth_usize].slices[slice_slot].dur_ns = dur_ns;
-                    cursor_ns = start_ns.saturating_add(dur_ns);
+                    let end_ns = start_ns.saturating_add(dur_ns);
+                    lanes[depth_usize].set_end_ns(slice_slot, end_ns);
+                    cursor_ns = end_ns;
 
                     for (cname, &val) in &action.counters {
                         if val.is_finite() {
@@ -195,9 +191,11 @@ pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> Trace
         name_id: track_name_id,
         kind: TrackKind::GpuQueue { queue_name },
         parent_id: None,
-        lanes,
-        correlations,
-        annotations,
+        payload: TrackPayload::Timed(TimedTrack {
+            lanes,
+            correlations,
+            annotations,
+        }),
     };
     track.rebuild_indexes();
 
@@ -216,7 +214,7 @@ pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> Trace
                 .map(str::to_owned);
             CounterTrack::new(name, unit, samples)
         })
-        .filter(|track| !track.samples.is_empty())
+        .filter(|track| !track.is_empty())
         .collect();
 
     let total_ns = cursor_ns;
@@ -265,6 +263,7 @@ pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> Trace
         start_ns: 0,
         end_ns: total_ns,
         strings,
+        stacks: CallStackTable::default(),
         frames,
         tracks: vec![track],
         counters,
@@ -272,7 +271,7 @@ pub fn to_trace_session(capture: &ReplayCapture, _header: &RdcMetadata) -> Trace
     }
 }
 
-fn build_annotations(action: &ReplayAction, strings: &mut StringInterner) -> Vec<RawAnnotation> {
+fn build_annotations(action: &ReplayAction, strings: &mut StringPool) -> Vec<RawAnnotation> {
     let mut anns = Vec::new();
     anns.push(RawAnnotation {
         key_id: strings.intern("rdc.event_id"),

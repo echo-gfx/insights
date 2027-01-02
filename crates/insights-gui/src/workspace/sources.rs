@@ -1,14 +1,16 @@
 //! Same-run investigation. Source identity is stable across insertion and
 //! removal. Local track/string IDs, bindings and timestamps never leave a slot.
-use super::load::{LoadRequest, SOURCE_LOAD};
+use super::load::{LoadRequest, PreparedLiveSession, SOURCE_LOAD};
 use super::*;
 use crate::panels::ViewportChanged;
+use crate::viewport::DEFAULT_LIVE_WINDOW_NS;
 use gpui_kit::ScrollHandle;
 use insights_query::window::{
     BoundaryEvent, ClockSensitivity, WindowEvidence, boundary_event, clock_sensitivity,
     inspect_window,
 };
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct SourceId(usize);
@@ -63,7 +65,7 @@ pub(super) struct Sources {
     added: Vec<AddedSource>,
     // The workspace normally shares Base. Keep a cheap handle to the original
     // recording if the user swaps or replaces Base during an investigation.
-    retained_primary: Option<SessionSlot>,
+    pub(super) retained_primary: Option<SessionSlot>,
     pub(super) active: SourceId,
     pub(super) reference: Option<u64>,
     pub(super) collapsed: HashSet<SourceId>,
@@ -74,6 +76,8 @@ pub(super) struct Sources {
     // Mirroring a selection must never count as a second, independent anchor.
     pub(super) scope_owner: Option<SourceId>,
     pub(super) evidence: Vec<SourceEvidence>,
+    pub(super) live_primary_anchor_ns: Option<u64>,
+    pub(super) scope_task: Option<gpui_kit::Task<()>>,
     evidence_task: Option<gpui_kit::Task<()>>,
     next_id: usize,
     pub(super) pending: VecDeque<LoadRequest>,
@@ -137,7 +141,163 @@ fn initial_mapping(primary: &TraceSession, source: &TraceSession) -> (TimeMappin
     }
 }
 
+fn clock_origin_shift(prev: &TraceSession, next: &TraceSession) -> u64 {
+    match (
+        prev.metadata.clock_id.as_deref(),
+        next.metadata.clock_id.as_deref(),
+        prev.metadata.clock_origin_ns,
+        next.metadata.clock_origin_ns,
+    ) {
+        (Some(a), Some(b), Some(old), Some(new)) if a == b && new < old => old - new,
+        _ => 0,
+    }
+}
+
 impl Workspace {
+    #[cfg(test)]
+    pub(super) fn update_live_primary(&mut self, session: TraceSession, cx: &mut Context<Self>) {
+        self.update_live_primary_prepared(PreparedLiveSession::new(session), cx);
+    }
+
+    pub(super) fn update_live_primary_prepared(
+        &mut self,
+        prepared: PreparedLiveSession,
+        cx: &mut Context<Self>,
+    ) {
+        // Freeze the Compare Base snapshot so rolling live updates never mutate or crash Compare.
+        if self.comparison.is_some() {
+            self.sources
+                .retained_primary
+                .get_or_insert_with(|| self.base.clone());
+        }
+        let primary_slot = self
+            .sources
+            .retained_primary
+            .as_mut()
+            .unwrap_or(&mut self.base);
+        let shift = clock_origin_shift(&primary_slot.session, &prepared.session);
+        if let Some(reference) = &mut self.sources.reference {
+            *reference = reference.saturating_add(shift);
+        }
+        let previous_anchor = self
+            .sources
+            .live_primary_anchor_ns
+            .unwrap_or(primary_slot.session.start_ns);
+        // Keep the shared axis origin fixed as the rolling window advances or rebases earlier.
+        let anchor = self
+            .sources
+            .live_primary_anchor_ns
+            .map_or(prepared.session.start_ns, |a| a.saturating_add(shift));
+        self.sources.live_primary_anchor_ns = Some(anchor);
+        primary_slot.install_prepared_live_session(prepared);
+        let session = primary_slot.session.clone();
+        self.panels
+            .timeline
+            .update(cx, |panel, cx| panel.sync_live_session(&session, cx));
+        self.has_loaded_session = true;
+        self.relocate_live_selection(SourceId::PRIMARY, &session, shift);
+        self.sync_live_axes(i128::from(anchor) - i128::from(previous_anchor), cx);
+        self.live_session_changed(SourceId::PRIMARY, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn add_live_source(
+        &mut self,
+        session: TraceSession,
+        cx: &mut Context<Self>,
+    ) -> SourceId {
+        self.add_live_prepared_source(PreparedLiveSession::new(session), cx)
+    }
+
+    pub(super) fn add_live_prepared_source(
+        &mut self,
+        prepared: PreparedLiveSession,
+        cx: &mut Context<Self>,
+    ) -> SourceId {
+        let id = self.push_source(prepared.into_slot(), None, cx);
+        self.sync_live_axes(0, cx);
+        self.live_session_changed(id, cx);
+        App::notify(cx, self.settings.entity_id());
+        App::notify(cx, self.panels.stack.entity_id());
+        id
+    }
+
+    #[cfg(test)]
+    pub(super) fn update_live_source(
+        &mut self,
+        id: SourceId,
+        session: TraceSession,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_live_source_prepared(id, PreparedLiveSession::new(session), cx);
+    }
+
+    pub(super) fn update_live_source_prepared(
+        &mut self,
+        id: SourceId,
+        prepared: PreparedLiveSession,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.sources.added.iter_mut().find(|source| source.id == id) else {
+            return;
+        };
+        let shift = clock_origin_shift(&source.slot.session, &prepared.session);
+        if shift > 0 {
+            source.mapping = source.mapping.shift_source(shift);
+        }
+        // Rolling windows advance their local start. Keep the source's original axis mapping.
+        source.slot.install_prepared_live_session(prepared);
+        let slot_session = source.slot.session.clone();
+        source
+            .timeline
+            .update(cx, |panel, cx| panel.sync_live_session(&slot_session, cx));
+        self.relocate_live_selection(id, &slot_session, shift);
+        self.sync_live_axes(0, cx);
+        self.live_session_changed(id, cx);
+    }
+
+    fn sync_live_axes(&self, shift: i128, cx: &mut App) {
+        let now = Instant::now();
+        let recent = self.source_views().filter_map(|source| {
+            let last = source.slot.last_live_progress?;
+            if now.duration_since(last) > Duration::from_nanos(DEFAULT_LIVE_WINDOW_NS)
+                || self.sources.collapsed.contains(&source.id)
+            {
+                return None;
+            }
+            Some(source.mapping.to_axis(source.slot.session.end_ns.into()))
+        });
+        axis::sync_live(self.source_axes(), shift, recent, cx);
+    }
+
+    fn relocate_live_selection(&mut self, id: SourceId, session: &TraceSession, shift: u64) {
+        if self.sources.active != id {
+            return;
+        }
+        let Some(prev) = self.selected_slice.take() else {
+            return;
+        };
+        let relocated = SelectedSlice::relocate(session, &prev, shift);
+        if relocated.is_none() && self.selection.as_ref() == Some(&prev.key()) {
+            self.selection = None;
+        }
+        self.selected_slice = relocated;
+    }
+
+    fn live_session_changed(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        if self.sources.scope.is_some() {
+            self.refresh_source_evidence(Some(id), cx);
+        }
+        if self.sources.active == id {
+            if self.sources.scope.is_some() {
+                self.update_scope_analysis(true, cx);
+                return;
+            }
+            self.notify_analysis(cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn primary_slot(&self) -> &SessionSlot {
         self.sources.retained_primary.as_ref().unwrap_or(&self.base)
     }
@@ -146,8 +306,13 @@ impl Workspace {
         !self.sources.added.is_empty()
     }
 
-    fn primary_mapping(&self) -> TimeMapping {
-        TimeMapping::new(self.primary_slot().session.start_ns, 0)
+    pub(super) fn primary_mapping(&self) -> TimeMapping {
+        TimeMapping::new(
+            self.sources
+                .live_primary_anchor_ns
+                .unwrap_or(self.primary_slot().session.start_ns),
+            0,
+        )
     }
 
     pub(super) fn source_views(&self) -> impl Iterator<Item = SourceView<'_>> + Clone {
@@ -272,6 +437,7 @@ impl Workspace {
         if self.has_sources()
             || self.active_loads[SOURCE_LOAD].is_some()
             || self.sources.retained_primary.is_some()
+            || self.live.is_some()
         {
             self.sources
                 .retained_primary
@@ -323,6 +489,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if replace == Some(SourceId::PRIMARY) {
+            self.clear_live();
+            self.sources.live_primary_anchor_ns = None;
             let previous = self.primary_slot().session.clone();
             self.sources.reference = None;
             self.sources.editor = None;
@@ -365,37 +533,47 @@ impl Workspace {
                 self.evidence.reset();
             }
         } else {
-            self.sources.next_id += 1;
-            let id = SourceId(self.sources.next_id);
-            let (mapping, alignment) = match offset_ns {
-                Some(offset) => (
-                    TimeMapping::new(slot.session.start_ns, i128::from(offset)),
-                    Alignment::Manual,
-                ),
-                None => initial_mapping(&self.primary_slot().session, &slot.session),
-            };
-            let workspace = cx.weak_entity();
-            // Off-screen rows may not be painted until scrolled into the stack.
-            // Give them the current lane width for accurate navigation meanwhile.
-            let width = self.panels.timeline.read(cx).viewport.width_px();
-            let timeline = cx.new(|cx| {
-                let mut panel = TimelinePanel::new(workspace, &slot.session, cx);
-                panel.target = TimelineTarget::Source(id);
-                panel.viewport.set_width(width);
-                panel.counters_collapsed = !slot.session.tracks.is_empty();
-                panel
-            });
-            let subscription = Self::subscribe_source(&timeline, cx);
-            self.sources.added.push(AddedSource {
-                id,
-                slot,
-                timeline,
-                mapping,
-                alignment,
-                _subscription: subscription,
-            });
+            self.push_source(slot, offset_ns, cx);
         }
         self.sources_changed(cx);
+    }
+
+    fn push_source(
+        &mut self,
+        slot: SessionSlot,
+        offset_ns: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> SourceId {
+        self.sources.next_id += 1;
+        let id = SourceId(self.sources.next_id);
+        let (mapping, alignment) = match offset_ns {
+            Some(offset) => (
+                TimeMapping::new(slot.session.start_ns, i128::from(offset)),
+                Alignment::Manual,
+            ),
+            None => initial_mapping(&self.primary_slot().session, &slot.session),
+        };
+        let workspace = cx.weak_entity();
+        // Off-screen rows may not be painted until scrolled into the stack.
+        // Give them the current lane width for accurate navigation meanwhile.
+        let width = self.panels.timeline.read(cx).viewport.width_px();
+        let timeline = cx.new(|cx| {
+            let mut panel = TimelinePanel::new(workspace, &slot.session, cx);
+            panel.target = TimelineTarget::Source(id);
+            panel.viewport.set_width(width);
+            panel.counters_collapsed = !slot.session.tracks.is_empty();
+            panel
+        });
+        let subscription = Self::subscribe_source(&timeline, cx);
+        self.sources.added.push(AddedSource {
+            id,
+            slot,
+            timeline,
+            mapping,
+            alignment,
+            _subscription: subscription,
+        });
+        id
     }
 
     pub(super) fn remove_source(&mut self, id: SourceId, cx: &mut Context<Self>) {
@@ -633,7 +811,15 @@ impl Workspace {
 
     pub(super) fn refresh_source_scope(&mut self, cx: &mut Context<Self>) {
         self.refresh_active_scope(cx);
-        self.sources.evidence.clear();
+        self.refresh_source_evidence(None, cx);
+    }
+
+    fn refresh_source_evidence(&mut self, changed: Option<SourceId>, cx: &mut Context<Self>) {
+        // An unchanged source still has valid local slice indices. Drop
+        // only the replaced source while its new evidence is computed.
+        self.sources
+            .evidence
+            .retain(|row| changed.is_some_and(|id| row.id != id));
         self.sources.evidence_task.take();
         let Some(axis) = self.evidence_scope() else {
             return;
@@ -643,6 +829,7 @@ impl Workspace {
             .find(|s| Some(s.id) == self.sources.scope_owner);
         let requests = self
             .source_views()
+            .filter(|s| !self.sources.evidence.iter().any(|row| row.id == s.id))
             .map(|s| {
                 let error = owner.as_ref().and_then(|o| s.clock_error_from(o));
                 (s.id, s.slot.session.clone(), s.mapping, error)
@@ -668,7 +855,8 @@ impl Workspace {
         self.sources.evidence_task = Some(cx.spawn(async move |this, cx| {
             let evidence = job.await;
             let _ = this.update(cx, |ws, cx| {
-                ws.sources.evidence = evidence;
+                ws.sources.evidence.extend(evidence);
+                ws.sources.evidence.sort_by_key(|row| row.id.0);
                 App::notify(cx, ws.panels.inspector.entity_id());
                 App::notify(cx, ws.panels.stack.entity_id());
                 cx.notify();

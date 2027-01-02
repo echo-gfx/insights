@@ -8,7 +8,7 @@ use insights_ingest::manifest::LinkedAsset;
 #[cfg(test)]
 use insights_ingest::synthetic::{SyntheticConfig, generate};
 use insights_model::TraceSession;
-use insights_query::analysis::{DEFAULT_BUDGET_NS, frame_stats};
+use insights_query::analysis::{DEFAULT_BUDGET_NS, frame_stats_from_sorted_durations};
 
 use crate::theme::TimeUnit;
 
@@ -69,7 +69,8 @@ impl FrameSummaryStats {
         durations.sort_unstable();
         // Budget-dependent FrameStats fields are ignored; budgets are applied on demand
         // through over_budget_count.
-        let stats = frame_stats(frames, DEFAULT_BUDGET_NS).unwrap_or_default();
+        let stats = frame_stats_from_sorted_durations(&durations, DEFAULT_BUDGET_NS)
+            .expect("non-empty frames have frame statistics");
         let avg_fps = if stats.mean_ns > 0.0 {
             1_000_000_000.0 / stats.mean_ns
         } else {
@@ -84,12 +85,16 @@ impl FrameSummaryStats {
                 duration_ns: frame.duration_ns(),
             })
             .collect();
-        slowest_frames.sort_by(|a, b| {
+        let compare_slowest = |a: &SlowFrameEntry, b: &SlowFrameEntry| {
             b.duration_ns
                 .cmp(&a.duration_ns)
                 .then_with(|| a.frame_number.cmp(&b.frame_number))
-        });
+        };
+        if slowest_frames.len() > 5 {
+            slowest_frames.select_nth_unstable_by(5, compare_slowest);
+        }
         slowest_frames.truncate(5);
+        slowest_frames.sort_unstable_by(compare_slowest);
         Self {
             frame_count: stats.count,
             avg_ns: stats.mean_ns,
@@ -165,7 +170,6 @@ pub(crate) fn format_source(source: insights_model::SourceFormat) -> &'static st
         insights_model::SourceFormat::MangoHud => "MangoHud",
         insights_model::SourceFormat::FrameLog => t!("ui.session.frame_log"),
         insights_model::SourceFormat::TracyCsv => "Tracy CSV",
-        insights_model::SourceFormat::Unreal => "Unreal",
         insights_model::SourceFormat::Jfr => "JFR",
         insights_model::SourceFormat::NsightGraphics => "Nsight Graphics",
         insights_model::SourceFormat::Pix => "PIX",
@@ -302,7 +306,7 @@ pub(crate) fn status_label(status: insights_query::comparison::Status) -> &'stat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use insights_model::{DeviceInfo, FrameRecord, SourceFormat, StringInterner};
+    use insights_model::{CallStackTable, DeviceInfo, FrameRecord, SourceFormat, StringPool};
 
     #[test]
     fn format_duration_respects_time_unit() {
@@ -354,7 +358,8 @@ mod tests {
             tracks: Vec::new(),
             counters: Vec::new(),
             flows: Vec::new(),
-            strings: StringInterner::default(),
+            strings: StringPool::default(),
+            stacks: CallStackTable::default(),
         };
         let stats = FrameSummaryStats::from_session(&session);
         assert_eq!(stats.frame_count, 10);

@@ -1,10 +1,15 @@
 //! Viewport arithmetic shared by the timeline and both comparison tracks.
 //! Signed presentation bounds allow empty space before the start of either recording.
+pub(crate) const DEFAULT_LIVE_WINDOW_NS: u64 = 5_000_000_000;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TimelineViewport {
     world: (u64, u64),
     limits: (i128, i128),
     visible: (i128, i128),
+    // Empty live workspaces start fitted. Only explicit navigation selects a
+    // fixed zoom, even when the first real batch spans just a few microseconds.
+    live_fit: bool,
     width_px: f32,
     crosshair_px: Option<f32>,
     measure: Option<(i128, i128)>,
@@ -19,6 +24,7 @@ impl TimelineViewport {
             world: (start, end),
             limits,
             visible: limits,
+            live_fit: end - start <= 1,
             width_px: width_px.max(1.),
             crosshair_px: None,
             measure: None,
@@ -41,16 +47,21 @@ impl TimelineViewport {
     }
     pub(crate) fn set_limits(&mut self, limits: Option<(i128, i128)>) {
         self.limits = limits.unwrap_or((self.world.0 as i128, self.world.1 as i128));
-        self.set_axis(self.visible.0, self.visible.1);
+        self.clamp_axis(self.visible.0, self.visible.1);
     }
     pub(crate) fn set_axis(&mut self, start: i128, end: i128) {
+        self.live_fit = false;
+        self.clamp_axis(start, end);
+    }
+    fn clamp_axis(&mut self, start: i128, end: i128) {
         let (lo, hi) = self.limits;
         let span = (end - start).clamp(1, hi - lo);
         let start = start.clamp(lo, hi - span);
         self.visible = (start, start + span);
     }
     pub(crate) fn mirror(&mut self, source: Self, delta: i128) {
-        self.set_axis(source.visible.0 + delta, source.visible.1 + delta);
+        self.live_fit = source.live_fit;
+        self.clamp_axis(source.visible.0 + delta, source.visible.1 + delta);
         self.measure = source.measure.map(|(a, b)| (a + delta, b + delta));
         self.crosshair_px = source
             .crosshair_px
@@ -124,8 +135,47 @@ impl TimelineViewport {
     }
     pub fn reset(&mut self) {
         self.visible = self.limits;
+        self.live_fit = self.limits.1 - self.limits.0 <= i128::from(DEFAULT_LIVE_WINDOW_NS);
         self.crosshair_px = None;
         self.measure = None;
+    }
+
+    pub(crate) fn set_world(&mut self, start: u64, end: u64) {
+        let start = start.min(u64::MAX - 1);
+        let end = end.max(start + 1);
+        self.world = (start, end);
+    }
+
+    /// Apply new bounds in primary coordinates. A late event can move the
+    /// local origin without moving the user's measurement on the shared axis.
+    pub(crate) fn update_live_limits(
+        &mut self,
+        limits: (i128, i128),
+        shift: i128,
+        live_tails: Option<(i128, i128)>,
+    ) {
+        let (lo, hi) = self.visible;
+        let span = hi - lo;
+        let near_tail = self.limits.1 - hi <= span / 20;
+        self.measure = self.measure.map(|(a, b)| (a + shift, b + shift));
+        self.limits = limits;
+        if self.live_fit {
+            // A late connection can put an entire stream outside the default
+            // window. Grow in five-second steps with one second of context
+            // at the earlier tail. Require three seconds before shrinking
+            // again so staggered batches don't keep flipping the zoom.
+            let (first, last) = live_tails.unwrap_or((limits.1, limits.1));
+            let step = i128::from(DEFAULT_LIVE_WINDOW_NS);
+            let round_up = |ns: i128| (ns + step - 1) / step * step;
+            let gap = last - first;
+            let width =
+                round_up(span).clamp(round_up(gap + 1_000_000_000), round_up(gap + 3_000_000_000));
+            self.clamp_axis(last - width, last);
+        } else if near_tail {
+            self.clamp_axis(limits.1 - span, limits.1);
+        } else {
+            self.clamp_axis(lo + shift, hi + shift);
+        }
     }
     pub fn set_measure_range(&mut self, range: Option<(u64, u64)>) {
         self.measure = range.map(|(a, b)| (a.min(b) as i128, a.max(b) as i128));
@@ -301,5 +351,52 @@ mod tests {
         assert_eq!(vp.visible_range(), (51, 52));
         vp.pan_fraction(-0.2);
         assert_eq!(vp.visible_range(), (50, 51));
+    }
+
+    #[test]
+    fn live_sub_millisecond_history_stays_fixed_until_reset() {
+        let mut view = TimelineViewport::new(0, 1_000_000, 200.);
+        view.set_axis(100, 101);
+        view.update_live_limits((0, 2_000_000), 0, None);
+        assert_eq!(view.axis(), (100, 101));
+        view.reset();
+        view.update_live_limits((0, 3_000_000), 0, None);
+        assert_eq!(view.axis(), (0, 3_000_000));
+    }
+
+    #[test]
+    fn live_world_extension_follows_tail_only_when_requested() {
+        let mut viewport = TimelineViewport::new(0, 0, 100.0);
+        viewport.set_world(0, 50_000);
+        viewport.update_live_limits((0, 50_000), 0, None);
+        assert_eq!(viewport.axis(), (0, 50_000));
+        viewport.set_world(0, 6_000_000_000);
+        viewport.update_live_limits((0, 6_000_000_000), 0, None);
+        assert_eq!(viewport.axis(), (1_000_000_000, 6_000_000_000));
+        viewport.set_axis(5_900_000_000, 6_000_000_000);
+        viewport.update_live_limits((0, 7_000_000_000), 0, None);
+        assert_eq!(viewport.axis(), (6_900_000_000, 7_000_000_000));
+        viewport.set_axis(50, 51);
+        viewport.measure_axis(50, 51);
+        viewport.update_live_limits((0, 8_000_000_000), 100, None);
+        assert_eq!(viewport.axis(), (150, 151));
+        assert_eq!(viewport.measured_axis(), Some((150, 151)));
+    }
+
+    #[test]
+    fn live_follow_does_not_oscillate_when_batches_arrive_out_of_phase() {
+        const SECOND: i128 = 1_000_000_000;
+        let mut view = TimelineViewport::new(0, 1, 500.);
+        let mut advance = |early: i128, late: i128| {
+            view.update_live_limits((0, 60 * SECOND), 0, Some((early * SECOND, late * SECOND)));
+            let (lo, hi) = view.axis();
+            assert_eq!(hi, late * SECOND);
+            (hi - lo) / SECOND
+        };
+        assert_eq!(advance(10, 13), 5);
+        assert_eq!(advance(10, 15), 10);
+        assert_eq!(advance(11, 15), 10);
+        assert_eq!(advance(11, 16), 10);
+        assert_eq!(advance(14, 16), 5);
     }
 }

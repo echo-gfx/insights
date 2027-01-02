@@ -14,30 +14,7 @@ pub use insights_model::CaptureMetadata as ManifestMetadata;
 pub const MANIFEST_FILE_NAME: &str = "insights.manifest.json";
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
-/// Canonical list of capture, timeline, and manifest file extensions supported by Echo Insights.
-/// Shared by `ManifestAssetKind::from_path` and desktop file dialogs so new formats stay in sync.
-pub const SUPPORTED_TRACE_EXTENSIONS: &[&str] = &[
-    "pftrace",
-    "perfetto-trace",
-    "pb",
-    "gz",
-    "json",
-    "csv",
-    "etl",
-    "tracy",
-    "rgp",
-    "sqlite",
-    "sqlite3",
-    "nsys-rep",
-    "utrace",
-    "pix3",
-    "wpix",
-    "ngfx-gputrace",
-    "ngfx-capture",
-    "ngfx-bincap",
-    "rdc",
-    "jfr",
-];
+pub use crate::registry::SUPPORTED_TRACE_EXTENSIONS;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InsightsManifest {
@@ -96,7 +73,6 @@ impl ManifestAsset {
             | ManifestAssetKind::FrameLog
             | ManifestAssetKind::MangoHud
             | ManifestAssetKind::PresentMon => 2,
-            ManifestAssetKind::Unreal if ext == "csv" => 2,
             ManifestAssetKind::Tracy => 3,
             // Prefer frame-bearing traces when discovering a Tracy + JFR directory.
             ManifestAssetKind::Jfr => 4,
@@ -134,61 +110,20 @@ pub enum ManifestAssetKind {
     PresentMon,
     #[serde(alias = "mangohud")]
     MangoHud,
-    Unreal,
     Jfr,
     NsightSystems,
     NsightGraphics,
     Pix,
+    // A linked format from another version must not block opening the primary trace.
+    #[serde(other)]
     Attachment,
 }
 impl ManifestAssetKind {
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Perfetto => "Perfetto trace",
-            Self::Tracy => "Tracy trace",
-            Self::RadeonGpuProfiler => "RGP trace",
-            Self::RenderDoc => "RenderDoc capture",
-            Self::ChromeTrace => "Chrome Trace",
-            Self::Csv => "CSV",
-            Self::FrameLog => "Frame log",
-            Self::PresentMon => "PresentMon",
-            Self::MangoHud => "MangoHud",
-            Self::Unreal => "Unreal Insights",
-            Self::Jfr => "JDK Flight Recorder",
-            Self::NsightSystems => "Nsight Systems",
-            Self::NsightGraphics => "Nsight Graphics",
-            Self::Pix => "PIX",
-            Self::Attachment => "Attachment",
-        }
+        crate::registry::label_for(self)
     }
     pub fn from_path(path: &Path) -> Self {
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_lowercase();
-        if name.trim_end_matches(".gz").ends_with(".jfr.json") {
-            return Self::Jfr;
-        }
-        match name
-            .trim_end_matches(".gz")
-            .rsplit_once('.')
-            .map_or("", |(_, ext)| ext)
-        {
-            "pftrace" | "perfetto-trace" | "pb" => Self::Perfetto,
-            "tracy" => Self::Tracy,
-            "rgp" => Self::RadeonGpuProfiler,
-            "rdc" => Self::RenderDoc,
-            "json" => Self::ChromeTrace,
-            "csv" => Self::Csv,
-            "etl" => Self::PresentMon,
-            "nsys-rep" | "sqlite" | "sqlite3" => Self::NsightSystems,
-            "wpix" | "pix3" => Self::Pix,
-            "ngfx-gputrace" | "ngfx-capture" | "ngfx-bincap" => Self::NsightGraphics,
-            "utrace" => Self::Unreal,
-            "jfr" => Self::Jfr,
-            _ => Self::Attachment,
-        }
+        crate::registry::kind_from_path(path)
     }
 }
 
@@ -678,12 +613,14 @@ mod tests {
         fs::write(root.path().join("trace.csv"), "FrameTime\n12\n14\n").unwrap();
         let original = r#"{"schema_version":1,"name":"v1","vendor":"intact","assets":[
             {"kind":"csv","path":"trace.csv","primary":true},
-            {"kind":"rdc","path":"missing.rdc","binding":{"frame_id":0,"run_id":"rerun","event_id":17,"vendor_id":24}}
+            {"kind":"rdc","path":"missing.rdc","binding":{"frame_id":0,"run_id":"rerun","event_id":17,"vendor_id":24}},
+            {"kind":"legacy_capture","path":"scene.bin"}
         ]}"#;
         fs::write(&file, original).unwrap();
         let bundle = load_bundle(&file).unwrap();
         assert!(bundle.primary.path.ends_with("trace.csv"));
-        assert_eq!(bundle.linked_assets.len(), 1);
+        assert_eq!(bundle.linked_assets.len(), 2);
+        assert_eq!(bundle.linked_assets[1].kind, ManifestAssetKind::Attachment);
         let b = Binding {
             manual: true,
             frame_id: Some(1),
@@ -699,6 +636,7 @@ mod tests {
         assert_eq!(stored.run_id.as_deref(), Some("rerun"));
         let updated: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         assert_eq!(updated["vendor"], "intact");
+        assert_eq!(updated["assets"][2]["kind"], "legacy_capture");
         assert_eq!(updated["assets"][1]["binding"]["vendor_id"], 24);
         assert_eq!(updated["assets"][1]["binding"]["frame_id"], 1);
         assert!(updated["assets"][1]["binding"]["event_id"].is_null());
@@ -709,6 +647,95 @@ mod tests {
                 .len(),
             0
         );
+    }
+
+    #[test]
+    fn binding_requires_an_exact_marker_and_valid_renderdoc_event() {
+        use crate::binding::{MatchKind, bind_any_domain, resolve};
+        use insights_model::TrackDomain;
+
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("trace.json"),
+            r#"{"insights":{"run_id":"first"},"traceEvents":[
+                {"ph":"X","name":"Frame","cat":"insights.frame","tid":1,"ts":0,"dur":10000,"args":{"frame_id":3,"domain":"cpu"}},
+                {"ph":"X","name":"Draw","cat":"gpu","tid":2,"ts":100,"dur":9000,"args":{"frame_id":3,"domain":"gpu"}}
+            ]}"#,
+        )
+        .unwrap();
+        fs::write(root.path().join("linked.rdc"), "corrupt").unwrap();
+        let file = save_directory(root.path(), Some(Path::new("trace.json"))).unwrap();
+        assert!(save_directory(root.path(), None).is_err());
+        let bundle = load_bundle(&file).unwrap();
+        let save = |binding: &Binding| {
+            save_binding(
+                &file,
+                &bundle.linked_assets[0].path,
+                &bundle.session,
+                binding,
+            )
+        };
+        let mut binding = Binding {
+            manual: true,
+            run_id: bundle.session.metadata.run_id.clone(),
+            frame_id: Some(3),
+            marker_path: vec!["Frame".into()],
+            ..Default::default()
+        };
+        let frame = bind_any_domain(&bundle.session, &binding).unwrap();
+        assert_eq!(save(&frame).unwrap().domain, Some(TrackDomain::Cpu));
+
+        let before = fs::read(&file).unwrap();
+        binding.marker_path = vec!["CommandBuffer".into(), "Draw".into()];
+        binding.event_id = Some(90);
+        for err in [
+            bind_any_domain(&bundle.session, &binding).unwrap_err(),
+            save(&binding).unwrap_err(),
+        ] {
+            assert!(err.to_string().contains("exact marker path"));
+        }
+        binding.marker_path.remove(0);
+        for id in [0, u64::from(u32::MAX) + 1] {
+            binding.event_id = Some(id);
+            assert!(
+                save(&binding)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("RenderDoc event ID")
+            );
+        }
+        assert_eq!(fs::read(&file).unwrap(), before);
+        binding.event_id = Some(90);
+        save(&binding).unwrap();
+        let loaded = load_bundle(&file).unwrap();
+        let stored = loaded.linked_assets[0].binding.as_ref().unwrap();
+        assert_eq!(stored.event_id, Some(90));
+        assert_eq!(resolve(&loaded.session, stored).kind, MatchKind::Manual);
+        binding.frame_id = Some(90);
+        assert!(save(&binding).is_err());
+    }
+
+    #[test]
+    fn binding_a_preview_with_multiple_streams_leaves_the_manifest_intact() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("streams.csv"),
+            "Application,ProcessID,FrameTime\none,1,12\ntwo,2,10\n",
+        )
+        .unwrap();
+        fs::write(root.path().join("scene.rgp"), "test").unwrap();
+        let file = save_directory(root.path(), None).unwrap();
+        let before = fs::read(&file).unwrap();
+        let bundle = load_bundle(&file).unwrap();
+        let binding = Binding {
+            manual: true,
+            frame_id: Some(0),
+            ..Default::default()
+        };
+        let err =
+            save_binding(&file, Path::new("scene.rgp"), &bundle.session, &binding).unwrap_err();
+        assert!(err.to_string().contains("select one application stream"));
+        assert_eq!(fs::read(&file).unwrap(), before);
     }
 
     #[test]
@@ -769,7 +796,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         for file in [
             "demo.nsys-rep",
-            "demo.utrace",
             "demo.ngfx-bincap",
             "demo.ngfx-gputrace",
             "demo.wpix",
@@ -784,7 +810,7 @@ mod tests {
         fs::write(root.path().join("timing.csv"), "FrameTime\n10\n").unwrap();
         let preview = crate::open(root.path()).unwrap();
         assert!(preview.primary.path.ends_with("timing.csv"));
-        assert_eq!(preview.linked_assets.len(), 5);
+        assert_eq!(preview.linked_assets.len(), 4);
         assert!(!root.path().join(MANIFEST_FILE_NAME).exists());
     }
 

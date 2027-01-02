@@ -36,8 +36,10 @@ pub fn query_counter_lod(
     let Some((track_min, track_max)) = track.value_range() else {
         return CounterLodResult::default();
     };
-    let samples = track.samples_in(t_start, t_end);
-    let Some(first) = samples.first() else {
+    let range = track.sample_range(t_start, t_end);
+    let timestamps = &track.timestamps()[range.clone()];
+    let values = &track.values()[range];
+    let Some(&first_val) = values.first() else {
         return CounterLodResult {
             track_min,
             track_max,
@@ -47,32 +49,32 @@ pub fn query_counter_lod(
 
     let inv_duration = viewport_px as f64 / (t_end - t_start) as f64;
     let mut buckets: Vec<CounterBucket> =
-        Vec::with_capacity((viewport_px as usize).min(samples.len()));
-    let (mut visible_min, mut visible_max) = (first.value, first.value);
+        Vec::with_capacity((viewport_px as usize).min(values.len()));
+    let (mut visible_min, mut visible_max) = (first_val, first_val);
     let mut last_pixel = None;
 
-    for sample in samples {
-        visible_min = visible_min.min(sample.value);
-        visible_max = visible_max.max(sample.value);
-        let x = ((sample.timestamp_ns - t_start) as f64 * inv_duration) as f32;
-        let pixel = pixel_bucket(sample.timestamp_ns, t_start, inv_duration, viewport_px - 1);
+    for (&timestamp_ns, &value) in timestamps.iter().zip(values.iter()) {
+        visible_min = visible_min.min(value);
+        visible_max = visible_max.max(value);
+        let x = ((timestamp_ns - t_start) as f64 * inv_duration) as f32;
+        let pixel = pixel_bucket(timestamp_ns, t_start, inv_duration, viewport_px - 1);
         if last_pixel == Some(pixel)
             && let Some(bucket) = buckets.last_mut()
         {
             bucket.x_end = x;
-            bucket.timestamp_ns = sample.timestamp_ns;
-            bucket.min_value = bucket.min_value.min(sample.value);
-            bucket.max_value = bucket.max_value.max(sample.value);
-            bucket.last_value = sample.value;
+            bucket.timestamp_ns = timestamp_ns;
+            bucket.min_value = bucket.min_value.min(value);
+            bucket.max_value = bucket.max_value.max(value);
+            bucket.last_value = value;
             bucket.sample_count += 1;
         } else {
             buckets.push(CounterBucket {
                 x_start: x,
                 x_end: x,
-                timestamp_ns: sample.timestamp_ns,
-                min_value: sample.value,
-                max_value: sample.value,
-                last_value: sample.value,
+                timestamp_ns,
+                min_value: value,
+                max_value: value,
+                last_value: value,
                 sample_count: 1,
             });
             last_pixel = Some(pixel);

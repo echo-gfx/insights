@@ -5,7 +5,7 @@ use insights_i18n::{t, tf};
 use insights_query::{
     MarkerDiff,
     comparison::{Metric, Status},
-    diff_summaries,
+    diff_summaries, summarize_markers_in_range,
 };
 
 use insights_query::comparison::{context_warnings, measured_range};
@@ -215,7 +215,7 @@ impl Workspace {
             return;
         }
         let head = self.comparison.as_ref().unwrap();
-        let summaries = [self.base.markers.clone(), head.markers.clone()];
+        let analyses = [self.base.analysis.clone(), head.analysis.clone()];
         let sessions = [self.base.session.clone(), head.session.clone()];
         let generation = self.pair.generation;
         self.pair.warnings = context_warnings(&sessions[0], &sessions[1]);
@@ -228,7 +228,7 @@ impl Workspace {
                 if range.is_some() {
                     Arc::new(summarize_markers_in_range(&sessions[i], range, None))
                 } else {
-                    summaries[i].clone()
+                    analyses[i].exact_markers()
                 }
             });
             diff_summaries(&base, &head)

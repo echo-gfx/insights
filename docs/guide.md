@@ -162,8 +162,6 @@ A workspace manifest (`insights.manifest.json`, `schema_version: 1`) pairs one p
 3. Press `Ctrl+Enter` to open a unique match, or pick from the Inspector when multiple candidates match. **RenderDoc · EID N** instructs `qrenderdoc` to verify the loaded file, confirm the action exists, and confirm selection before Echo reports success. Verify separately that the event actually corresponds to your chosen pass.
 4. When no EID is bound, click the viewer button (e.g., **Open in RenderDoc**) to open the file and copy debug context. If EID confirmation times out or fails, use **Open & copy** for manual lookup, or press `Ctrl+Shift+C` to copy context without launching a viewer.
 
-The same workflow is available from the terminal via [`insights bundle`](cli.md#bundle), [`insights bind`](cli.md#bind), and [`insights links`](cli.md#links).
-
 ### Association rules
 
 - **Same-run bindings:** Match frame ID, pass ID, full marker path, and queue. When GPU work spans frames, engine-provided `frame_id` takes precedence. Marker path normalization strips only known outer wrappers.
@@ -182,14 +180,14 @@ In Compare view (`Ctrl+2` or `insights gui BASE --compare HEAD`), **Base** sits 
 6. **Search the comparison window.** Once you apply **Compare selection**, `Ctrl+F` offers a funnel to search each side's equal-length window. Compare and the timeline workspace share the search text. Each page keeps its own time range and filter setting.
 7. **Inspect a JFR hit.** The Inspector shows the active side's event times, annotations and recorded stack. Click a caller to search both recordings for that method. Sample points can be inspected and copied independently of the regression table.
 
-For comparison results in Markdown or JSON, use [`insights compare`](cli.md#compare).
+To export the comparison as JSON, use [`insights compare`](cli.md#compare).
 
 ## Import formats and source filters
 
 ### Frame tables and Chrome Trace
 
 - **CSV frame logs:** Map columns in a manifest using `columns.frame`, `duration`, `timestamp`, `unit`, and `counters` (see [pacing.manifest.json](../fixtures/pacing.manifest.json)). Auto-recognized frame-time headers include `MsBetweenPresents`, `FrameTime`, `FrameTimeMs`, `FrameMs`, `FrameTimeUs`, `FrameTimeNs`, `DisplayedTime`, and `fps`. Supported units are `ns`, `us`, `ms`, and `s`. When timestamps are absent, Echo accumulates frame durations sequentially.
-- **JSON frame logs & custom event tables:** JSON frame tables accept either a top-level array of row objects or an object with a `frames` array and optional `insights` metadata. Custom event tables additionally require timestamp and name columns and support `columns.name`, `track`, and `domain`.
+- **JSON frame logs & custom event tables:** JSON frame tables accept either a top-level array of row objects or an object with a `frames` array and optional `insights` metadata. For custom CSV or JSON events, map `columns.name`, `timestamp`, `duration` and `unit` in the manifest. Use `track` and `domain` to identify the event lane.
 - **Chrome Trace JSON:** Uses microsecond `ts` and `dur` values. Supports `X` / `B`+`E` slices, `C` counters, flows (`s`/`t`/`f`), `Frame` / `insights.frame` events with `args.frame_id`, `args.domain` (`cpu`/`gpu`), `args.submit_id`, `args.pass_id`, `insights.checkpoint`, and `insights.resource`. See [Engine Integration](capture.md) for the complete schema.
 
 ### PresentMon and Perfetto

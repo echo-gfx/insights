@@ -1,7 +1,9 @@
 //! JDK Flight Recorder JSON import through the official `jfr` command.
 
 use anyhow::{Context, Result, bail, ensure};
-use insights_model::{AnnotationValue, RawAnnotation, SourceFormat, TraceSession, TrackDomain};
+use insights_model::{
+    AnnotationValue, RawAnnotation, SampleKind, SourceFormat, TraceSession, TrackDomain,
+};
 use insights_tools::process::{CancelToken, RunError};
 use serde::{
     Deserialize, Deserializer,
@@ -74,6 +76,59 @@ pub fn parse_json(reader: impl Read) -> Result<TraceSession> {
     let events = doc.recording.events;
     ensure!(events.has_timestamps(), NoSupportedEvents);
     events.finish()
+}
+
+/// Parse one short batch from the live JFR helper's newline-delimited event stream.
+pub fn parse_live_lines(lines: impl IntoIterator<Item = String>) -> Result<Option<TraceSession>> {
+    let mut batch = LiveBatch::new();
+    for line in lines {
+        if !line.trim().is_empty() {
+            batch.push(&serde_json::from_str(&line).context("decode live JFR event")?)?;
+        }
+    }
+    batch.finish()
+}
+
+/// Normalize events as they arrive so a burst never queues a second copy of
+/// the raw stack traces until the next flush.
+pub(crate) struct LiveBatch {
+    events: Events,
+    samples: bool,
+}
+
+impl LiveBatch {
+    pub fn new() -> Self {
+        let mut events = Events::new(SourceFormat::Jfr);
+        events.session.metadata.clock_id = Some("unix_realtime".into());
+        events.session.metadata.clock_origin_ns = Some(0);
+        Self {
+            events,
+            samples: false,
+        }
+    }
+
+    pub fn push(&mut self, record: &Value) -> Result<()> {
+        let event_type = record
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("<missing type>");
+        self.samples |= import_event(&mut self.events, record)
+            .with_context(|| format!("normalize live JFR event {event_type}"))?;
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<Option<TraceSession>> {
+        if !self.events.has_timestamps() {
+            return Ok(None);
+        }
+        if self.samples {
+            self.events.session.warnings.push(
+                "JFR samples are point observations. Timing statistics exclude these samples."
+                    .into(),
+            );
+        }
+        self.events.finish().map(Some)
+    }
 }
 
 fn read_events<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Events, D::Error> {
@@ -243,20 +298,56 @@ fn import_event(events: &mut Events, record: &Value) -> Result<bool> {
             );
         }
     }
+    if sample {
+        let sample_kind = if category == "jfr.allocation.sample" {
+            SampleKind::Allocation
+        } else {
+            SampleKind::Cpu
+        };
+        if event_type == "jdk.NativeMethodSample" {
+            push_annotation(
+                events,
+                &mut annotations,
+                "sample_kind",
+                &Value::String(event_type.to_owned()),
+            );
+        }
+        let weight = values
+            .get("weight")
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_i64().and_then(|n| u64::try_from(n).ok()))
+            })
+            .unwrap_or(1)
+            .max(1);
+        let mut parent = None;
+        if stack.is_empty() {
+            let name_id = events.session.strings.intern(&name);
+            parent = Some(events.session.stacks.intern_frame(None, name_id));
+        } else {
+            for frame in stack.iter().rev() {
+                let frame_id = events.session.strings.intern(frame);
+                parent = Some(events.session.stacks.intern_frame(parent, frame_id));
+            }
+        }
+        let stack_id = parent.expect("non-empty sample stack");
+        events.sample(
+            TrackDomain::Cpu,
+            sample_kind,
+            &track,
+            start,
+            stack_id,
+            weight,
+            annotations,
+        )?;
+        return Ok(true);
+    }
     if !stack.is_empty() {
         push_annotation(
             events,
             &mut annotations,
             "stack",
             &Value::String(stack.join(" ← ")),
-        );
-    }
-    if sample {
-        push_annotation(
-            events,
-            &mut annotations,
-            "sample_kind",
-            &Value::String(event_type.to_owned()),
         );
     }
     let event = ZoneRecord {
@@ -400,7 +491,13 @@ fn push_annotation(
         Value::Number(value) => AnnotationValue::Double(value.as_f64().unwrap_or_default()),
         // The JDK exports missing timestamps and durations as the minima of
         // OffsetDateTime and Duration. They are common on untimed parks.
-        Value::String(value) if key == "until" && value == "-999999999-01-01T00:00+18:00" => return,
+        Value::String(value)
+            if key == "until"
+                && (value == "-999999999-01-01T00:00+18:00"
+                    || value == "-1000000000-01-01T00:00:00Z") =>
+        {
+            return;
+        }
         Value::String(value) => {
             let duration_key = match key {
                 "time" => Some("time_ns"),
@@ -462,14 +559,14 @@ mod tests {
         );
         assert_eq!(session.tracks.len(), 2);
         assert_eq!(session.counters.len(), 3);
-        assert_eq!(session.counters[0].samples[0].timestamp_ns, 10_000_000);
+        assert_eq!(session.counters[0].timestamps()[0], 10_000_000);
         assert_eq!(session.end_ns, 10_000_001);
 
         let gc = session
             .tracks
             .iter()
-            .flat_map(|track| track.lanes.iter())
-            .flat_map(|lane| lane.slices.iter())
+            .flat_map(|track| track.lanes().iter())
+            .flat_map(|lane| lane.iter())
             .find(|slice| {
                 session
                     .strings
@@ -480,26 +577,43 @@ mod tests {
             .unwrap();
         assert_eq!(gc.dur_ns, 2_500_000);
 
-        let sample = session
+        let sample_track = session
             .tracks
             .iter()
-            .flat_map(|track| track.lanes.iter())
-            .flat_map(|lane| lane.slices.iter())
-            .find(|slice| session.strings.get(slice.name_id) == Some("game.Renderer.draw"))
+            .find(|t| session.strings.get(t.name_id) == Some("Render thread · CPU samples/12"))
             .unwrap();
-        assert_eq!(sample.dur_ns, 0);
-        assert!(
-            session
-                .tracks
-                .iter()
-                .any(|t| session.strings.get(t.name_id) == Some("Render thread · CPU samples/12"))
-        );
+        let sample_lane = sample_track.as_samples().unwrap().1;
+        assert_eq!(sample_lane.len(), 1);
+        let frames: Vec<&str> = session
+            .stacks
+            .leaf_to_root(sample_lane.stack_id(0))
+            .filter_map(|id| session.strings.get(id))
+            .collect();
+        assert_eq!(frames, vec!["game.Renderer.draw"]);
         assert!(
             session
                 .warnings
                 .iter()
                 .any(|warning| warning.contains("point observations"))
         );
+    }
+
+    #[test]
+    fn live_jfr_batches_preserve_absolute_clock_origin() {
+        let lines = [
+            r#"{"type":"jdk.GarbageCollection","values":{"startTime":"2025-01-02T03:04:05.100Z","duration":"PT0.010S","name":"G1"}}"#.to_owned(),
+            r#"{"type":"jdk.ThreadPark","values":{"startTime":"2025-01-02T03:04:05.105Z","duration":"PT0.003S","eventThread":{"javaThreadId":7,"javaName":"Render"}}}"#.to_owned(),
+        ];
+        let session = parse_live_lines(lines).unwrap().unwrap();
+        assert_eq!(session.source_format, SourceFormat::Jfr);
+        assert_eq!(session.metadata.clock_id.as_deref(), Some("unix_realtime"));
+        assert_eq!(
+            session.metadata.clock_origin_ns,
+            Some(1_735_787_045_100_000_000)
+        );
+        assert_eq!(session.start_ns, 0);
+        assert_eq!(session.end_ns, 10_000_000);
+        assert_eq!(session.tracks.len(), 2);
     }
 
     #[test]
@@ -523,7 +637,7 @@ mod tests {
         assert_eq!(s.source_format, SourceFormat::Jfr);
         assert_eq!((s.start_ns, s.end_ns), (0, 1));
         assert_eq!(s.counters.len(), 1);
-        assert_eq!(s.counters[0].samples[0].value, 0.5);
+        assert_eq!(s.counters[0].values()[0], 0.5);
         assert_eq!(s.metadata.clock_origin_ns, Some(1_767_225_600_000_000_000));
         let cancel = CancelToken::new();
         cancel.cancel();
@@ -555,12 +669,19 @@ mod tests {
         .unwrap();
         assert_eq!(s.tracks.len(), 3);
         assert!(s.frames.is_empty());
-        assert_eq!(s.tracks.iter().filter(|t| s.is_sample_track(t)).count(), 2);
+        assert_eq!(s.tracks.iter().filter(|t| t.is_sample()).count(), 2);
         let alloc = s
             .tracks
             .iter()
-            .find(|t| s.strings.get(t.slice(0, 0).unwrap().name_id) == Some("demo.Scene.spawn"))
+            .find(|t| t.sample_kind() == Some(SampleKind::Allocation))
             .unwrap();
+        let alloc_lane = alloc.as_samples().unwrap().1;
+        let frames: Vec<&str> = s
+            .stacks
+            .leaf_to_root(alloc_lane.stack_id(0))
+            .filter_map(|id| s.strings.get(id))
+            .collect();
+        assert_eq!(frames, vec!["demo.Scene.spawn", "demo.Game.tick"]);
         let lookup = |name: &str| {
             &alloc
                 .annotations_for(0, 0)
@@ -574,15 +695,14 @@ mod tests {
             _ => panic!("expected string annotation"),
         };
         assert_eq!(text("objectClass"), "demo/Particle");
-        assert_eq!(text("stack"), "demo.Scene.spawn ← demo.Game.tick");
-        assert_eq!(text("sample_kind"), "jdk.ObjectAllocationSample");
         assert!(matches!(lookup("weight"), AnnotationValue::Int(512)));
+        assert_eq!(alloc_lane.weight(0), 512);
         assert!(
             s.tracks
                 .iter()
                 .all(|t| s.strings.get(t.name_id).unwrap().starts_with("Render"))
         );
-        let wait = s.tracks.iter().find(|t| !s.is_sample_track(t)).unwrap();
+        let wait = s.tracks.iter().find(|t| !t.is_sample()).unwrap();
         assert_eq!(wait.slice(0, 0).unwrap().dur_ns, 2012);
     }
 
@@ -703,5 +823,36 @@ mod tests {
             assert!(!error.is::<NoSupportedEvents>(), "{error:#}");
         }
         assert!(parse_timestamp_ns("not-a-time").is_err());
+    }
+
+    #[test]
+    fn preserves_native_method_sample_kind_annotation_in_offline_and_live_jfr() {
+        let native_line = r#"{"type":"jdk.NativeMethodSample","values":{"startTime":"2026-01-01T00:00:00Z","sampledThread":{"javaThreadId":1,"javaName":"Worker"},"stackTrace":{"frames":[{"method":{"type":{"name":"libc"},"name":"malloc"}}]}}}"#;
+        let exec_line = r#"{"type":"jdk.ExecutionSample","values":{"startTime":"2026-01-01T00:00:00.001Z","sampledThread":{"javaThreadId":1,"javaName":"Worker"},"stackTrace":{"frames":[{"method":{"type":{"name":"demo/App"},"name":"run"}}]}}}"#;
+        let doc = format!(r#"{{"recording":{{"events":[{native_line},{exec_line}]}}}}"#);
+
+        for session in [
+            parse_json(doc.as_bytes()).unwrap(),
+            parse_live_lines([native_line.to_owned(), exec_line.to_owned()])
+                .unwrap()
+                .unwrap(),
+        ] {
+            let track = &session.tracks[0];
+            assert_eq!(track.sample_kind(), Some(SampleKind::Cpu));
+            let native_kind = track
+                .annotations_for(0, 0)
+                .iter()
+                .find(|a| session.strings.get(a.key_id) == Some("sample_kind"))
+                .and_then(|a| match a.value {
+                    AnnotationValue::String(id) => session.strings.get(id),
+                    _ => None,
+                });
+            assert_eq!(native_kind, Some("jdk.NativeMethodSample"));
+            let exec_kind = track
+                .annotations_for(0, 1)
+                .iter()
+                .find(|a| session.strings.get(a.key_id) == Some("sample_kind"));
+            assert!(exec_kind.is_none());
+        }
     }
 }

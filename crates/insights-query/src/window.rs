@@ -138,12 +138,23 @@ pub fn clock_sensitivity(
     let mut spans = BoundaryCounts::default();
     let mut samples = BoundaryCounts::default();
     for track in &session.tracks {
-        let counts = if session.is_sample_track(track) {
-            &mut samples
-        } else {
-            &mut spans
-        };
-        for lane in &track.lanes {
+        if let Some((_, lane)) = track.as_samples() {
+            let possible = lane.interval_range(earliest.0, latest.1);
+            if possible.is_empty() {
+                continue;
+            }
+            let nominal = lane.interval_range(lo, hi).len();
+            let early = lane.interval_range(earliest.0, earliest.1);
+            let late = lane.interval_range(latest.0, latest.1);
+            let certain = early
+                .end
+                .min(late.end)
+                .saturating_sub(early.start.max(late.start));
+            samples.inside += nominal - certain;
+            samples.outside += possible.len() - nominal;
+            continue;
+        }
+        for lane in track.lanes() {
             // The union includes events visible at an intermediate offset
             // only. An event present at both extremes overlaps every shift,
             // even when the two extreme windows are disjoint.
@@ -158,8 +169,8 @@ pub fn clock_sensitivity(
                 .end
                 .min(late.end)
                 .saturating_sub(early.start.max(late.start));
-            counts.inside += nominal - certain;
-            counts.outside += possible.len() - nominal;
+            spans.inside += nominal - certain;
+            spans.outside += possible.len() - nominal;
         }
     }
     (spans != BoundaryCounts::default() || samples != BoundaryCounts::default()).then_some(
@@ -182,48 +193,55 @@ pub fn inspect_window(session: &TraceSession, (lo, hi): (u64, u64)) -> WindowEvi
     let mut cpu = Samples::default();
     let mut allocation = Samples::default();
     for track in &session.tracks {
-        let kind = session.sample_kind(track);
-        for (depth, lane) in track.lanes.iter().enumerate() {
+        if let Some((kind, lane)) = track.as_samples() {
+            let stream = match kind {
+                SampleKind::Cpu => &mut cpu,
+                SampleKind::Allocation => &mut allocation,
+            };
+            let range = lane.interval_range(lo, hi);
+            for index in range {
+                let leaf_name_id = session
+                    .stacks
+                    .frame_name(lane.stack_id(index))
+                    .unwrap_or(track.name_id);
+                let hit = Instance {
+                    track_id: track.id,
+                    depth: 0,
+                    slice_index: index,
+                    start_ns: lane.timestamp_ns(index),
+                };
+                stream.record(leaf_name_id, hit);
+            }
+            continue;
+        }
+        for (depth, lane) in track.lanes().iter().enumerate() {
             let Ok(depth) = u16::try_from(depth) else {
                 break;
             };
             let range = lane.interval_range(lo, hi);
-            let instance = |index| Instance {
-                track_id: track.id,
-                depth,
-                slice_index: index,
-                start_ns: lane.slices[index].start_ns,
-            };
-            if let Some(kind) = kind {
-                let stream = match kind {
-                    SampleKind::Cpu => &mut cpu,
-                    SampleKind::Allocation => &mut allocation,
-                };
-                for index in range {
-                    stream.record(lane.slices[index].name_id, instance(index));
-                }
-                continue;
-            }
             result.spans += range.len();
             for index in range {
-                let slice = lane.slices[index];
-                let duration_ns = slice
-                    .end_ns()
-                    .min(hi)
-                    .saturating_sub(lo.max(slice.start_ns));
+                let start_ns = lane.start_ns(index);
+                let end_ns = lane.end_ns(index);
+                let name_id = lane.name_id(index);
+                let category_id = lane.category_id(index);
+                let duration_ns = end_ns.min(hi).saturating_sub(lo.max(start_ns));
                 let overlap = Overlap {
-                    instance: instance(index),
+                    instance: Instance {
+                        track_id: track.id,
+                        depth,
+                        slice_index: index,
+                        start_ns,
+                    },
                     duration_ns,
                 };
                 if result.longest.is_none_or(|v| duration_ns > v.duration_ns)
-                    && !is_frame_container_name(
-                        session.strings.get(slice.name_id).unwrap_or_default(),
-                    )
+                    && !is_frame_container_name(session.strings.get(name_id).unwrap_or_default())
                 {
                     result.longest = Some(overlap);
                 }
                 if session.source_format == SourceFormat::Jfr {
-                    let target = match session.strings.get(slice.category_id) {
+                    let target = match session.strings.get(category_id) {
                         Some("jfr.gc.pause") => &mut result.gc_pause,
                         Some("jfr.thread.wait" | "jfr.thread.lock") => &mut result.wait,
                         Some("jfr.io") => &mut result.io,
@@ -239,7 +257,7 @@ pub fn inspect_window(session: &TraceSession, (lo, hi): (u64, u64)) -> WindowEvi
     result.cpu = cpu.peak();
     result.allocation = allocation.peak();
     for counter in &session.counters {
-        result.counter_samples += counter.samples_in(lo, hi).len();
+        result.counter_samples += counter.sample_range(lo, hi).len();
     }
     result
 }
@@ -331,7 +349,7 @@ mod tests {
         .unwrap();
         let track = &session.tracks[0];
         assert_eq!(session.end_ns, 1_000_001);
-        assert!(track.lanes[0].slices.iter().all(|s| s.dur_ns == 0));
+        assert!(track.is_sample());
         for (lo, hi) in [(0, 1_000_000), (1_000_000, 1_000_001)] {
             let window = inspect_window(&session, (lo, hi));
             assert_eq!(window.samples(), 1);

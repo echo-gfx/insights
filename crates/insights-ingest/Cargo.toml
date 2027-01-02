@@ -26,5 +26,12 @@ tempfile.workspace = true
 thiserror.workspace = true
 time.workspace = true
 
+[dev-dependencies]
+criterion = "0.8"
+
 [lints]
 workspace = true
+
+[[bench]]
+name = "live_window"
+harness = false

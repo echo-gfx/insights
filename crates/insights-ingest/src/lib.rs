@@ -4,21 +4,23 @@ pub mod binding;
 pub mod chrome;
 mod events;
 pub mod jfr;
+pub mod live;
 pub mod manifest;
 pub mod perfetto;
 pub mod rdc;
+pub mod registry;
 pub mod sqlite;
 #[cfg(feature = "synthetic")]
 pub mod synthetic;
 pub mod tabular;
-mod vendor_cli;
+mod vendors;
 
 use insights_model::{SourceFormat, TraceSession};
 use std::path::Path;
 
 use anyhow::{Context, bail};
-pub use manifest::SUPPORTED_TRACE_EXTENSIONS;
 use manifest::{ManifestAssetKind as Kind, SessionBundle};
+pub use registry::{FORMAT_SPECS, FormatSpec, SUPPORTED_TRACE_EXTENSIONS};
 use std::io::{BufRead, BufReader, Read};
 use tabular::Columns;
 
@@ -153,19 +155,24 @@ pub fn read_asset_with_options(
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase();
+    if path
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().ends_with(".insights.json"))
+    {
+        return Ok(serde_json::from_reader(input(path)?)?);
+    }
     // Native vendor recordings delegate to official CLI exporters (with caching) when
     // installed, and otherwise stay available as viewer-only captures.
     match (kind, extension.as_str()) {
-        (Kind::Unreal, "utrace") => return vendor_cli::open_utrace(path, use_cache),
-        (Kind::NsightSystems, "nsys-rep") => return vendor_cli::open_nsys_rep(path, use_cache),
+        (Kind::NsightSystems, "nsys-rep") => return vendors::open_nsys_rep(path, use_cache),
         (Kind::PresentMon, "etl") => {
-            return vendor_cli::open_presentmon_etl(path, use_cache, columns);
+            return vendors::open_presentmon_etl(path, use_cache, columns);
         }
         (Kind::Jfr, "jfr") => {
-            return vendor_cli::open_jfr(path, use_cache, options.cancel.as_ref());
+            return vendors::open_jfr(path, use_cache, options.cancel.as_ref());
         }
         (Kind::NsightGraphics, "ngfx-gputrace") => {
-            return vendor_cli::open_ngfx_gputrace(path, use_cache);
+            return vendors::open_ngfx_gputrace(path, use_cache);
         }
         (Kind::NsightGraphics, "ngfx-bincap" | "ngfx-capture") => {
             return viewer_only(
@@ -182,7 +189,7 @@ pub fn read_asset_with_options(
                 .fill_buf()?
                 .starts_with(b"SQLite format 3\0") =>
         {
-            return vendor_cli::open_pix_gpu_capture(path, use_cache);
+            return vendors::open_pix_gpu_capture(path, use_cache);
         }
         _ => {}
     }
@@ -207,7 +214,7 @@ pub fn read_asset_with_options(
                 Ok(s)
             }
             Err(insights_tracy::TracyError::VersionMismatch(detail)) => {
-                vendor_cli::open_tracy_via_csvexport(path, use_cache, &detail)
+                vendors::open_tracy_via_csvexport(path, use_cache, &detail)
             }
             Err(err) => Err(err).with_context(|| {
                 format!(
@@ -234,9 +241,7 @@ pub fn read_asset_with_options(
                 chrome::parse(r)
             }
         }
-        Kind::Csv | Kind::PresentMon | Kind::MangoHud | Kind::Unreal => {
-            tabular::csv(input(path)?, columns)
-        }
+        Kind::Csv | Kind::PresentMon | Kind::MangoHud => tabular::csv(input(path)?, columns),
         Kind::Pix | Kind::NsightSystems => sqlite::read_with_options(path, kind, use_cache),
         _ => bail!(
             "{} is not a timeline source. Use a supported trace or frame log, and link additional captures in a manifest",

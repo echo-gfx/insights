@@ -218,28 +218,25 @@ pub fn representative(
         .iter()
         .filter(|t| t.domain() == domain && !session.is_sample_track(t))
     {
-        for (d, lane) in track.lanes.iter().enumerate().skip(path.len() - 1) {
+        for (d, lane) in track.lanes().iter().enumerate().skip(path.len() - 1) {
             let Ok(depth) = u16::try_from(d) else { break };
             let range = match scope {
                 Some((lo, hi)) => lane.interval_range(lo, hi),
-                None => 0..lane.slices.len(),
+                None => 0..lane.len(),
             };
             for index in range {
-                let slice = lane.slices[index];
-                if session.strings.get(slice.name_id) != Some(leaf) {
+                if session.strings.get(lane.name_id(index)) != Some(leaf) {
                     continue;
                 }
+                let start_ns = lane.start_ns(index);
+                let end_ns = lane.end_ns(index);
                 let duration = match scope {
-                    Some((lo, hi)) => slice
-                        .end_ns()
-                        .min(hi)
-                        .saturating_sub(slice.start_ns.max(lo))
-                        as f64,
-                    None => slice.dur_ns as f64,
+                    Some((lo, hi)) => end_ns.min(hi).saturating_sub(start_ns.max(lo)) as f64,
+                    None => end_ns.saturating_sub(start_ns) as f64,
                 };
                 let score = target_ns.map_or(-duration, |target| (duration - target).abs());
                 let candidate = Instance {
-                    start_ns: slice.start_ns,
+                    start_ns,
                     track_id: track.id,
                     depth,
                     slice_index: index,

@@ -208,7 +208,7 @@ impl Render for SummaryPanel {
             (
                 Rows::Summary(ws.active_markers()),
                 ws.selection.clone(),
-                ws.active_time_range.is_some() && ws.scoped_markers.is_none(),
+                ws.active_time_range.is_some() && ws.scoped_analysis.is_none(),
             )
         };
         self.filters.unit = ws.prefs.time_unit;

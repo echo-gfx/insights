@@ -605,7 +605,7 @@ impl Workspace {
         self.schedule_layout_save(cx);
     }
     pub(super) fn show_panel(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index > 1 || self.page == AppPage::Settings {
+        if index > 1 || matches!(self.page, AppPage::Home | AppPage::Settings) {
             self.navigate(AppPage::Workspace, window, cx);
         }
         self.current_layout().show(index, window, cx);

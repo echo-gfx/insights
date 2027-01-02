@@ -105,7 +105,7 @@ fn external_captures() {
     ] {
         let s = open(&dir.join(file)).unwrap().session;
         assert_eq!(s.device.name.as_deref(), Some(name));
-        assert_eq!(s.tracks[0].lanes[0].slices[0].dur_ns, duration);
+        assert_eq!(s.tracks[0].lanes()[0].dur_ns(0), duration);
         assert!(s.frames.is_empty());
     }
 }

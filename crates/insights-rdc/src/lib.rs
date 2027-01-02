@@ -131,14 +131,15 @@ mod tests {
         assert_eq!(session.warnings, vec![SEQUENTIAL_TIMING_WARNING]);
 
         let track = &session.tracks[0];
-        assert_eq!(track.lanes.len(), 2);
-        assert_eq!(track.lanes[0].slices.len(), 1);
-        assert_eq!(track.lanes[0].slices[0].dur_ns, 400_000);
-        assert_eq!(track.lanes[1].slices.len(), 2);
-        assert_eq!(track.lanes[1].slices[0].start_ns, 0);
-        assert_eq!(track.lanes[1].slices[0].dur_ns, 250_000);
-        assert_eq!(track.lanes[1].slices[1].start_ns, 250_000);
-        assert_eq!(track.lanes[1].slices[1].dur_ns, 150_000);
+        let lanes = track.lanes();
+        assert_eq!(lanes.len(), 2);
+        assert_eq!(lanes[0].len(), 1);
+        assert_eq!(lanes[0].dur_ns(0), 400_000);
+        assert_eq!(lanes[1].len(), 2);
+        assert_eq!(lanes[1].start_ns(0), 0);
+        assert_eq!(lanes[1].dur_ns(0), 250_000);
+        assert_eq!(lanes[1].start_ns(1), 250_000);
+        assert_eq!(lanes[1].dur_ns(1), 150_000);
 
         // Verify EID and Draw/Dispatch annotations
         let draw_anns = track.annotations_for(1, 0);
@@ -158,7 +159,7 @@ mod tests {
 
         assert_eq!(session.counters.len(), 1);
         assert_eq!(session.counters[0].name, "PSInvocations");
-        assert_eq!(session.counters[0].samples[0].value, 1024.0);
+        assert_eq!(session.counters[0].values()[0], 1024.0);
     }
 
     #[test]
@@ -206,8 +207,8 @@ mod tests {
         assert_eq!(session.metadata.driver, None);
         assert_eq!(session.warnings, vec![NO_TIMING_WARNING]);
         assert_eq!(session.tracks[0].slice_count(), 2);
-        assert_eq!(session.tracks[0].lanes[0].slices[0].dur_ns, 0);
-        assert_eq!(session.tracks[0].lanes[1].slices[0].dur_ns, 0);
+        assert_eq!(session.tracks[0].lanes()[0].dur_ns(0), 0);
+        assert_eq!(session.tracks[0].lanes()[1].dur_ns(0), 0);
     }
 
     #[test]
@@ -250,10 +251,11 @@ mod tests {
         let header = scan_bytes(&sample_rdc_bytes()).unwrap();
         let session = to_trace_session(&capture, &header);
 
-        assert_eq!(session.tracks[0].lanes.len(), 1);
-        assert_eq!(session.tracks[0].lanes[0].slices.len(), 2);
-        assert_eq!(session.tracks[0].lanes[0].slices[0].dur_ns, 0);
-        assert_eq!(session.tracks[0].lanes[0].slices[1].dur_ns, 450_000);
+        let lanes = session.tracks[0].lanes();
+        assert_eq!(lanes.len(), 1);
+        assert_eq!(lanes[0].len(), 2);
+        assert_eq!(lanes[0].dur_ns(0), 0);
+        assert_eq!(lanes[0].dur_ns(1), 450_000);
     }
 
     #[test]
@@ -286,8 +288,9 @@ mod tests {
         let header = scan_bytes(&sample_rdc_bytes()).unwrap();
         let session = to_trace_session(&capture, &header);
 
-        assert_eq!(session.tracks[0].lanes.len(), depth_count as usize);
-        assert_eq!(session.tracks[0].lanes[0].slices[0].dur_ns, 1_000);
+        let lanes = session.tracks[0].lanes();
+        assert_eq!(lanes.len(), depth_count as usize);
+        assert_eq!(lanes[0].dur_ns(0), 1_000);
         assert_eq!(session.end_ns, 1_000);
     }
 }
