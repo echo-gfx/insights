@@ -106,7 +106,7 @@ impl Workspace {
         match self.page {
             AppPage::Workspace => self.sources.scope.map(|_| self.sources.filter_search),
             AppPage::Compare => self.pair.scope.map(|_| self.pair.filter_search),
-            AppPage::Settings => None,
+            AppPage::Home | AppPage::Settings => None,
         }
     }
 
@@ -117,7 +117,7 @@ impl Workspace {
         match self.page {
             AppPage::Workspace => self.sources.filter_search = !filtered,
             AppPage::Compare => self.pair.filter_search = !filtered,
-            AppPage::Settings => return,
+            AppPage::Home | AppPage::Settings => return,
         }
         self.recompute_search_matches(cx);
         self.focus_search(window, cx);
@@ -260,7 +260,7 @@ impl Workspace {
         match self.page {
             AppPage::Workspace => self.sources.filter_search = false,
             AppPage::Compare => self.pair.filter_search = false,
-            AppPage::Settings => {}
+            AppPage::Home | AppPage::Settings => {}
         }
         self.search_input
             .update(cx, |state, cx| state.set_value("", window, cx));

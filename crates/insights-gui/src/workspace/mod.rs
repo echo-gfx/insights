@@ -3,6 +3,7 @@ use insights_i18n::{t, tf};
 mod axis;
 mod chrome;
 mod commands;
+mod discovery;
 mod docking;
 mod evidence;
 mod live;
@@ -87,6 +88,9 @@ pub(crate) fn build_workspace(
     });
     workspace.update(cx, |ws, cx| {
         ws.initialize(window, cx);
+        if source.is_none() && compare.is_none() && live.is_none() {
+            ws.show_page(AppPage::Home, cx);
+        }
         if let Some(path) = source {
             ws.load_primary(path.to_owned(), additional, cx);
         }
@@ -103,6 +107,7 @@ pub(crate) fn build_workspace(
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AppPage {
+    Home,
     Workspace,
     Compare,
     Settings,
@@ -352,6 +357,7 @@ pub(crate) struct Workspace {
     pub(crate) downloads: Vec<ToolRow>,
     pub(crate) update_checks: Option<tools::UpdateChecks>,
     pub(crate) storage: storage::Storage,
+    discovery: discovery::Discovery,
     live: Option<live::LiveRuntime>,
     live_generation: u64,
     compare: Entity<ComparePage>,
@@ -459,6 +465,7 @@ impl Workspace {
             pending_tp_retries: Vec::new(),
             update_checks: None,
             storage: storage::Storage::new(),
+            discovery: Default::default(),
             live: None,
             live_generation: 0,
             compare: cx.new(|cx| ComparePage::new(workspace.clone(), window, cx)),
@@ -668,7 +675,13 @@ impl Workspace {
 
     fn show_page(&mut self, page: AppPage, cx: &mut Context<Self>) {
         if self.page != page {
+            if self.page == AppPage::Home {
+                self.leave_discovery();
+            }
             self.page = page;
+            if page == AppPage::Home {
+                self.scan_targets(cx);
+            }
             self.refresh_storage(cx);
             self.focus_generation += 1;
             self.search_cursor = None;
@@ -784,7 +797,7 @@ impl Workspace {
             && match self.page {
                 AppPage::Workspace => true,
                 AppPage::Compare => self.comparison.is_some(),
-                AppPage::Settings => false,
+                AppPage::Home | AppPage::Settings => false,
             }
     }
 
@@ -942,6 +955,7 @@ impl Render for Workspace {
         );
         // Data views keep a stable origin and full contrast during navigation.
         let content = match self.page {
+            AppPage::Home => self.render_welcome(cx).into_any_element(),
             AppPage::Workspace if !self.has_loaded_session => {
                 self.render_welcome(cx).into_any_element()
             }
@@ -993,6 +1007,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleTheme, window, cx| this.toggle_theme(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoHome, window, cx| {
+                    this.navigate(AppPage::Home, window, cx)
+                }),
             )
             .on_action(cx.listener(|this, _: &GoWorkspace, window, cx| {
                 this.navigate(AppPage::Workspace, window, cx)

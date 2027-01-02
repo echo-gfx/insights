@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use insights_i18n::{t, tf, tr};
 
-use crate::actions::{GoCompare, GoSettings, GoWorkspace, WORKSPACE_CONTEXT};
+use crate::actions::{GoCompare, GoHome, GoSettings, GoWorkspace, WORKSPACE_CONTEXT};
 use crate::session::{format_count, format_duration, format_source};
 use crate::style;
 use crate::views::SettingsSection;
@@ -127,7 +127,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let selection = [AppPage::Workspace, AppPage::Compare, AppPage::Settings].map(|page| {
+        let selection = [
+            AppPage::Home,
+            AppPage::Workspace,
+            AppPage::Compare,
+            AppPage::Settings,
+        ]
+        .map(|page| {
             style::control_progress(
                 (page as usize, "rail-selection"),
                 self.page == page,
@@ -265,6 +271,13 @@ impl Workspace {
                     .w(px(1.))
                     .bg(theme.sidebar_border),
             )
+            .child(item(
+                "rail-home",
+                AppPage::Home,
+                IconName::House,
+                t!("ui.live.home"),
+                &GoHome,
+            ))
             .child(item(
                 "rail-timeline",
                 AppPage::Workspace,
@@ -420,21 +433,20 @@ impl Workspace {
                     .child(directory)
             });
         let content = div()
+            .id("welcome-content")
+            .overflow_y_scrollbar()
             .w(px(548.))
             .max_h_full()
             .flex()
             .flex_col()
             .gap_2()
             .child(drop_area)
+            .when(self.page == AppPage::Home, |el| {
+                el.child(self.discovery_panel(cx))
+            })
             .when(!self.prefs.recent_files.is_empty(), |el| {
                 el.child(style::panel_label(theme, t!("ui.common.recent_files")))
-                    .child(
-                        div()
-                            .id("recent-list")
-                            .min_h_0()
-                            .overflow_y_scrollbar()
-                            .children(recent),
-                    )
+                    .child(div().id("recent-list").flex_shrink_0().children(recent))
             });
         div()
             .id("welcome")
@@ -464,7 +476,7 @@ impl Workspace {
         let selection_path = match self.page {
             AppPage::Workspace => self.selection.as_ref(),
             AppPage::Compare => self.pair.selected.as_ref(),
-            AppPage::Settings => None,
+            AppPage::Home | AppPage::Settings => None,
         }
         .map(|key| format!("{} · {}", tr(key.domain.label()), key.path.join(" / ")));
         let active_load = self
@@ -505,7 +517,7 @@ impl Workspace {
             AppPage::Compare => slot
                 .viewer_warning()
                 .or_else(|| self.comparison.as_ref()?.viewer_warning()),
-            AppPage::Settings => None,
+            AppPage::Home | AppPage::Settings => None,
         } {
             warning.to_owned()
         } else if compare {
@@ -526,7 +538,8 @@ impl Workspace {
             } else {
                 t!("ui.workspace.full_captures_marker_start").into()
             }
-        } else if self.page == AppPage::Settings || !self.has_loaded_session {
+        } else if matches!(self.page, AppPage::Home | AppPage::Settings) || !self.has_loaded_session
+        {
             t!("ui.workspace.ready").into()
         } else {
             format!(
@@ -694,7 +707,8 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .when(
-                        self.page != AppPage::Settings && self.has_loaded_session,
+                        matches!(self.page, AppPage::Compare | AppPage::Workspace)
+                            && self.has_loaded_session,
                         |row| {
                             row.child(
                                 div()

@@ -341,6 +341,13 @@
       "updated_path": "已更新 %{name} 的终端配置，重新打开终端后生效。"
     },
     "live": {
+      "home": "首页",
+      "targets": "Java 进程",
+      "scanning": "正在查找本机 JVM…",
+      "no_targets": "未发现本机 JVM。",
+      "scan_error": "扫描失败 · %{err}",
+      "attach": "开始采集",
+      "attach_target": "开始采集 %{target}",
       "connecting_jfr": "正在 Attach 到 JVM",
       "connecting_tracy": "正在连接 Tracy",
       "jfr_connected": "JFR 已连接",

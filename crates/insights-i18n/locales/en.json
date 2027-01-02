@@ -341,6 +341,13 @@
       "updated_path": "Updated terminal access for %{name}. Reopen your terminal to apply the change."
     },
     "live": {
+      "home": "Home",
+      "targets": "Java processes",
+      "scanning": "Looking for local JVMs…",
+      "no_targets": "No local JVMs found.",
+      "scan_error": "Discovery failed · %{err}",
+      "attach": "Start capture",
+      "attach_target": "Start capture for %{target}",
       "connecting_jfr": "Attaching to JVM",
       "connecting_tracy": "Connecting to Tracy",
       "jfr_connected": "JFR connected",

@@ -40,7 +40,7 @@ nix develop --no-write-lock-file
 
 | 手头的数据 | 推荐起步方式 |
 | --- | --- |
-| 实时 Tracy 与 JVM JFR | 运行 `insights gui --tracy 127.0.0.1:8086 --jfr-pid PID`。Tracy 目标需启用 `TRACY_ON_DEMAND`，JFR Attach 需要本机 JDK 17+。 |
+| 实时 Tracy 与 JVM JFR | 首页自动列出本机 Java 进程。点击「开始采集」可同时采集 JFR 和该进程已发现的 Tracy。也可运行 `insights gui --tracy 127.0.0.1:8086 --jfr-pid PID`。Tracy 目标需启用 `TRACY_ON_DEMAND`，JFR Attach 需要本机 JDK 17+。 |
 | PresentMon、MangoHud 或引擎导出的帧日志 | 打开日志，在检查器中点击**分析帧时间和队列**，定位超预算帧并对照正常帧查看计数器变化。 |
 | 同一次运行的 Tracy 和 JFR | 运行 `insights gui engine.tracy --add-source profile.jfr`。若显示「未校准」，先[对齐两边的同一时刻](docs/getting-started.zh-CN.md#查看同一帧内的-jfr-事件)，再选中慢帧。 |
 | JVM 应用的 JFR 录制 | 确保 JDK `jfr` 命令可用后运行 `insights gui PATH`，在时间线上查看 GC、等待、锁、I/O、CPU 负载计数器和采样堆栈。 |

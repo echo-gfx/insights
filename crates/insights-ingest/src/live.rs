@@ -1,5 +1,7 @@
 //! Bounded rolling windows for incremental analyzer output.
 
+pub mod discovery;
+
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};

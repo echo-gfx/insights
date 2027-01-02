@@ -40,7 +40,7 @@ The desktop app follows your system language and supports English and 简体中�
 
 | What you have | Where to start |
 | --- | --- |
-| Live Tracy and JVM JFR | Run `insights gui --tracy 127.0.0.1:8086 --jfr-pid PID`. The Tracy target must enable `TRACY_ON_DEMAND`, and JFR attach requires local JDK 17+. |
+| Live Tracy and JVM JFR | Choose **Start capture** beside a local Java process on **Home** to collect JFR and its discovered Tracy stream together. You can also run `insights gui --tracy 127.0.0.1:8086 --jfr-pid PID`. The Tracy target must enable `TRACY_ON_DEMAND`, and JFR attach requires local JDK 17+. |
 | Frame logs (PresentMon, MangoHud, or engine CSV/JSON) | Open the log and click **Analyze frame pacing and queues** in the Inspector to compare spikes with nearby normal frames. |
 | Tracy and JFR from one run | Run `insights gui engine.tracy --add-source profile.jfr`. [Align a known instant](docs/guide.md#multiple-recordings-from-one-run) if the clock is uncalibrated, then select a slow frame. |
 | A JVM Flight Recording (`.jfr`) | Open `insights gui PATH` with the JDK `jfr` command available to inspect GC, waits, locks, I/O, CPU-load counters, and sampled stacks alongside timeline evidence. |

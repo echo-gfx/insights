@@ -344,7 +344,7 @@ impl Workspace {
             thread::spawn(move || run_live_aggregator(source, receiver, output));
         }
 
-        self.page = super::AppPage::Workspace;
+        self.show_page(AppPage::Workspace, cx);
         self.has_loaded_session = true;
         if !active && startup_error.is_none() {
             startup_error = Some(t!("ui.live.no_analyzer").into());

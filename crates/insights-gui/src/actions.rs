@@ -23,6 +23,7 @@ actions!(
         ToggleInspector,
         ToggleBottomDrawer,
         ToggleTheme,
+        GoHome,
         GoWorkspace,
         GoCompare,
         GoSettings,

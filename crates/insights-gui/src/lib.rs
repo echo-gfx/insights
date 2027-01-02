@@ -69,31 +69,42 @@ pub fn run_with_live_sources(
             apply_language(prefs.language);
             theme::init(prefs.theme.resolve(cx.window_appearance()), cx);
             actions::bind_keys(cx);
-            let window_options = WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds {
-                    origin: point(px(20.), px(20.)),
-                    size: size(px(1280.), px(760.)),
-                })),
-                app_id: Some("echo-insights".to_owned()),
-                window_min_size: Some(size(px(720.), px(460.))),
-                window_decorations: Some(gpui_kit::WindowDecorations::Server),
-                ..gpui_kit::component::TitleBar::window_options()
-            };
-            gpui_kit::open_window(window_options, cx, move |window, cx| {
-                window.set_window_title("Echo Insights");
-                let workspace = build_workspace(
-                    window,
-                    cx,
-                    source.as_deref(),
-                    compare.as_deref(),
-                    additional,
-                    live,
-                    prefs,
-                );
-                cx.new(|cx| Root::new(workspace, window, cx))
-            })
-            .detach_and_log_err(cx);
+            open_workspace_window(source, compare, additional, live, prefs, cx);
         });
+}
+
+fn open_workspace_window(
+    source: Option<PathBuf>,
+    compare: Option<PathBuf>,
+    additional: Vec<AdditionalSource>,
+    live: Option<LiveConfig>,
+    prefs: theme::UserPreferences,
+    cx: &mut gpui_kit::App,
+) {
+    let window_options = WindowOptions {
+        window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds {
+            origin: point(px(20.), px(20.)),
+            size: size(px(1280.), px(760.)),
+        })),
+        app_id: Some("echo-insights".to_owned()),
+        window_min_size: Some(size(px(720.), px(460.))),
+        window_decorations: Some(gpui_kit::WindowDecorations::Server),
+        ..gpui_kit::component::TitleBar::window_options()
+    };
+    gpui_kit::open_window(window_options, cx, move |window, cx| {
+        window.set_window_title("Echo Insights");
+        let workspace = build_workspace(
+            window,
+            cx,
+            source.as_deref(),
+            compare.as_deref(),
+            additional,
+            live,
+            prefs,
+        );
+        cx.new(|cx| Root::new(workspace, window, cx))
+    })
+    .detach_and_log_err(cx);
 }
 
 fn apply_language(language: insights_i18n::Language) {
