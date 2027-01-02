@@ -102,8 +102,22 @@ impl Workspace {
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .gap_1()
-            .child(style::panel_label(theme, t!("ui.live.targets")))
+            .gap_2()
+            .p_2()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.sidebar)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(style::panel_label(theme, t!("ui.live.targets")))
+                    .when(scan.scanning, |row| {
+                        row.child(style::badge(theme, t!("ui.live.scanning"), theme.primary))
+                    }),
+            )
             .when(scan.targets.is_empty() && scan.errors.is_empty(), |el| {
                 el.child(
                     div()
@@ -125,19 +139,44 @@ impl Workspace {
             .children(scan.targets.iter().map(|target| {
                 let label = format!("PID {}  {}", target.pid, target.name);
                 let config = target.capture();
+                let name = if target.name.is_empty() {
+                    format!("PID {}", target.pid)
+                } else {
+                    target.name.clone()
+                };
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
+                    .p_2()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .hover(|row| row.border_color(theme.primary.opacity(0.35)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(style::TEXT)
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(label.clone()),
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_size(style::TEXT)
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_size(style::DETAIL)
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("PID {}", target.pid)),
+                            ),
                     )
                     .when(target.recording, |row| {
                         row.child(style::badge(theme, "JFR", theme.primary))
@@ -151,7 +190,7 @@ impl Workspace {
                     })
                     .child(
                         style::button(("capture-java", target.pid as usize))
-                            .secondary()
+                            .primary()
                             .label(t!("ui.live.attach"))
                             .accessibility_label(tf!("ui.live.attach_target", target = label))
                             .on_click(cx.listener(move |ws, _, _, cx| {

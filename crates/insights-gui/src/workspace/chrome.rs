@@ -435,7 +435,7 @@ impl Workspace {
         let content = div()
             .id("welcome-content")
             .overflow_y_scrollbar()
-            .w(px(548.))
+            .w(px(620.))
             .max_h_full()
             .flex()
             .flex_col()
