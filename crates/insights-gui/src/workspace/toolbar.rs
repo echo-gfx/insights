@@ -180,6 +180,15 @@ impl Workspace {
                                 .label(t!("ui.toolbar.stop_live"))
                                 .on_click(cx.listener(|ws, _, _, cx| ws.stop_live(cx))),
                         )
+                    })
+                    .when(self.live_can_save(), |row| {
+                        row.child(
+                            Button::new("live-save")
+                                .secondary()
+                                .small()
+                                .label(t!("ui.live.save"))
+                                .on_click(cx.listener(|ws, _, _, cx| ws.save_live_capture(cx))),
+                        )
                     }),
             )
         });

@@ -9,6 +9,8 @@ use insights_ingest::live::{
 };
 use insights_model::TraceSession;
 use insights_tools::process::{CancelToken, ProcessTreeGuard};
+use std::fs::File;
+use std::io::BufWriter;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -55,6 +57,7 @@ pub(super) struct LiveRuntime {
     cancel: Vec<CancelToken>,
     _target: Option<Task<()>>,
     pub(super) active: bool,
+    complete: bool,
     user_stopped: bool,
     preparing: [bool; 2],
     pending_snapshots: [Option<Arc<TraceSession>>; 2],
@@ -182,6 +185,9 @@ impl LiveRuntime {
     }
 
     fn stop_streams(&mut self) {
+        if self.active {
+            self.complete = false;
+        }
         for cancel in &self.cancel {
             cancel.cancel();
         }
@@ -359,6 +365,7 @@ impl Workspace {
             cancel,
             _target: target.map(|target| target.watch(cx)),
             active,
+            complete: !active,
             user_stopped: false,
             preparing: [false; 2],
             pending_snapshots: std::array::from_fn(|_| None),
@@ -412,19 +419,22 @@ impl Workspace {
 
     fn handle_live_delivery(&mut self, delivery: LiveOutput, cx: &mut Context<Self>) {
         let Some(live) = &mut self.live else { return };
+        let mut changed = false;
         if !live.user_stopped {
-            let mut changed = false;
             for status in delivery.statuses.into_iter().flatten() {
                 changed |= status.install(&mut live.statuses);
             }
-            if delivery.remaining == 0 {
-                live.active = false;
+        }
+        if delivery.remaining == 0 {
+            live.active = false;
+            live.complete = true;
+            if !live.user_stopped {
                 self.schedule_live_search_refresh(true, cx);
-                changed = true;
             }
-            if changed {
-                cx.notify();
-            }
+            changed = true;
+        }
+        if changed {
+            cx.notify();
         }
         for (index, session) in delivery.snapshots.into_iter().enumerate() {
             let Some(session) = session else {
@@ -602,6 +612,118 @@ impl Workspace {
     pub(super) fn live_active(&self) -> bool {
         self.live.as_ref().is_some_and(|live| live.active)
     }
+
+    pub(super) fn live_can_save(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| {
+            !live.active
+                && live.complete
+                && live.prepare_tasks.iter().all(Option::is_none)
+                && live.pending_snapshots.iter().all(Option::is_none)
+        }) && self.has_loaded_session
+    }
+
+    fn live_export_session(&self) -> anyhow::Result<TraceSession> {
+        let sources: Vec<_> = self
+            .source_views()
+            .map(|source| (source.slot.session.clone(), source.mapping))
+            .collect();
+        merge_live_sessions(sources)
+    }
+}
+
+fn merge_live_sessions(
+    sources: Vec<(Arc<TraceSession>, insights_model::TimeMapping)>,
+) -> anyhow::Result<TraceSession> {
+    anyhow::ensure!(
+        sources.iter().any(|(session, _)| {
+            session.total_slice_count() > 0
+                || !session.frames.is_empty()
+                || !session.counters.is_empty()
+        }),
+        "no live recording data is available"
+    );
+    let origin = sources
+        .iter()
+        .map(|(_, mapping)| mapping.to_axis(0))
+        .min()
+        .unwrap_or_default();
+    let mut merged = TraceSession::empty();
+    merged.source_format = sources[0].0.source_format;
+    merged.metadata = sources[0].0.metadata.clone();
+    merged.device = sources[0].0.device.clone();
+    let offsets = sources
+        .iter()
+        .map(|(_, mapping)| {
+            u64::try_from(mapping.to_axis(0).saturating_sub(origin))
+                .map_err(|_| anyhow::anyhow!("live recording timestamps exceed JSON limits"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    merged.start_ns = sources
+        .iter()
+        .map(|(session, mapping)| {
+            u64::try_from(
+                mapping
+                    .to_axis(i128::from(session.start_ns))
+                    .saturating_sub(origin),
+            )
+            .map_err(|_| anyhow::anyhow!("live recording timestamps exceed JSON limits"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?
+        .into_iter()
+        .min()
+        .unwrap_or_default();
+    merged.append_segments(
+        sources
+            .iter()
+            .zip(offsets)
+            .map(|((session, _), offset)| (session.as_ref(), offset)),
+    );
+    Ok(merged)
+}
+
+impl Workspace {
+    pub(super) fn save_live_capture(&mut self, cx: &mut Context<Self>) {
+        let session = match self.live_export_session() {
+            Ok(session) => session,
+            Err(error) => {
+                self.status_message = Some(tf!("ui.live.save_failed", error = error));
+                cx.notify();
+                return;
+            }
+        };
+        cx.spawn(async move |this, cx| {
+            let Some(file) = rfd::AsyncFileDialog::new()
+                .set_title(t!("ui.live.save_title"))
+                .set_file_name("live-capture.insights.json")
+                .add_filter(t!("ui.live.saved_trace"), &["json"])
+                .save_file()
+                .await
+            else {
+                return;
+            };
+            let path = file.path().to_owned();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let output = File::create(&path)?;
+                    serde_json::to_writer_pretty(BufWriter::new(output), &session)?;
+                    Ok::<_, anyhow::Error>(path)
+                })
+                .await;
+            let _ = this.update(cx, |ws, cx| {
+                ws.status_message = Some(match result {
+                    Ok(path) => {
+                        ws.prefs.record_recent_file(path.clone());
+                        ws.persist_preferences();
+                        tf!("ui.live.saved", path = path.display())
+                    }
+                    Err(error) => tf!("ui.live.save_failed", error = error),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 #[cfg(test)]
@@ -681,5 +803,58 @@ mod tests {
             assert_eq!(out.remaining, 1 - index);
             assert!(out.snapshots.iter().all(Option::is_none));
         }
+    }
+
+    #[test]
+    fn merge_live_sessions_projects_sources_to_one_axis() {
+        use insights_model::{RawSlice, SourceFormat, TimeMapping, Track, TrackKind};
+
+        fn session(format: SourceFormat, name: &str, start_ns: u64) -> Arc<TraceSession> {
+            let mut session = TraceSession {
+                source_format: format,
+                start_ns,
+                end_ns: start_ns + 100,
+                ..TraceSession::empty()
+            };
+            let category_id = session.strings.intern("cpu");
+            let name_id = session.strings.intern(name);
+            session.tracks.push(Track::from_raw_slices(
+                0,
+                name_id,
+                TrackKind::Thread { tid: 1 },
+                None,
+                vec![RawSlice {
+                    start_ns,
+                    dur_ns: 100,
+                    depth: 0,
+                    name_id,
+                    category_id,
+                    correlation_key: None,
+                }],
+            ));
+            Arc::new(session)
+        }
+
+        let merged = merge_live_sessions(vec![
+            (
+                session(SourceFormat::Tracy, "tracy", 100),
+                TimeMapping::new(100, 0),
+            ),
+            (
+                session(SourceFormat::Jfr, "jfr", 0),
+                TimeMapping::new(0, 50),
+            ),
+        ])
+        .unwrap();
+
+        assert_eq!(merged.start_ns, 100);
+        assert_eq!(merged.end_ns, 250);
+        assert_eq!(merged.tracks.len(), 2);
+        let starts: Vec<_> = merged
+            .tracks
+            .iter()
+            .map(|track| track.slice(0, 0).unwrap().start_ns)
+            .collect();
+        assert_eq!(starts, vec![100, 150]);
     }
 }

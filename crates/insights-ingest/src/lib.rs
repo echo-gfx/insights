@@ -155,6 +155,12 @@ pub fn read_asset_with_options(
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase();
+    if path
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().ends_with(".insights.json"))
+    {
+        return Ok(serde_json::from_reader(input(path)?)?);
+    }
     // Native vendor recordings delegate to official CLI exporters (with caching) when
     // installed, and otherwise stay available as viewer-only captures.
     match (kind, extension.as_str()) {
