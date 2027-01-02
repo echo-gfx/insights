@@ -25,6 +25,27 @@ fn json_cmd(dir: &Path, args: &[&str]) -> Value {
     serde_json::from_slice(&invoke(dir, args, 0).stdout).unwrap()
 }
 
+#[cfg(all(windows, feature = "gui"))]
+#[test]
+#[ignore = "requires an interactive Windows desktop"]
+fn windows_live_workspace_survives_initial_paint() {
+    use std::time::Duration;
+    let temp = tempfile::tempdir().unwrap();
+    // This opens the real live workspace without requiring a running target JVM.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_insights"))
+        .args(["gui", "--jfr-pid", "4294967294"])
+        .env("APPDATA", temp.path())
+        .env("XDG_CONFIG_HOME", temp.path())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(5));
+    if let Some(status) = child.try_wait().unwrap() {
+        panic!("live workspace exited during initial paint: {status}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
 #[test]
 #[cfg(feature = "gui")]
 fn related_recordings_require_a_primary_and_one_or_no_offsets_per_source() {
